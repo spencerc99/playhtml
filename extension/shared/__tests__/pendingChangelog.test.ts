@@ -1,11 +1,11 @@
 // ABOUTME: Covers how Beta changelog bullets follow their feature's stage.
-// ABOUTME: Also checks the real PENDING.md so a stale Beta label fails the PR that adds it.
+// ABOUTME: Also covers reading production stages and spotting catalog defaults that lag them.
 
-import { readFileSync } from "fs";
-import { resolve } from "path";
 import { describe, expect, it } from "vitest";
 import {
+  catalogDrift,
   catalogStages,
+  parseFeatureStages,
   resolvePendingChangelog,
   type FeatureStages,
 } from "../pendingChangelog";
@@ -75,16 +75,34 @@ describe("resolvePendingChangelog", () => {
   });
 });
 
-describe("extension/PENDING.md", () => {
-  it("labels Beta bullets with features that are still in beta", () => {
-    const pending = readFileSync(
-      resolve(__dirname, "../../PENDING.md"),
-      "utf8",
-    );
-    const result = resolvePendingChangelog(pending);
-    const released = result.released.map(
-      (id) => `${id} is released, so its bullet should not start with Beta.`,
-    );
-    expect([...result.problems, ...released]).toEqual([]);
+describe("parseFeatureStages", () => {
+  it("takes production stages and keeps catalog defaults for the rest", () => {
+    const parsed = parseFeatureStages({
+      stages: {
+        SCRAPS: "beta",
+        COMMUTE: "released",
+        NOPE: "beta",
+        EMOTES: "labs",
+      },
+    });
+    expect(parsed?.SCRAPS).toBe("beta");
+    expect(parsed?.COMMUTE).toBe("released");
+    expect(parsed?.EMOTES).toBe(catalogStages().EMOTES);
+    expect(parsed).not.toHaveProperty("NOPE");
+  });
+
+  it("rejects a body without stages", () => {
+    expect(parseFeatureStages(null)).toBeNull();
+    expect(parseFeatureStages({ error: "Not found" })).toBeNull();
+  });
+});
+
+describe("catalogDrift", () => {
+  it("lists features whose catalog default lags production", () => {
+    const production = { ...catalogStages(), COMMUTE: "released" as const };
+    expect(catalogDrift(production)).toEqual([
+      { id: "COMMUTE", catalog: "beta", production: "released" },
+    ]);
+    expect(catalogDrift(catalogStages())).toEqual([]);
   });
 });

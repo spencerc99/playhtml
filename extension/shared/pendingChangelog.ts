@@ -1,10 +1,11 @@
-// ABOUTME: Resolves "Beta [FEATURE_ID]:" changelog bullets against the feature catalog's stages.
-// ABOUTME: Shared by the PENDING.md check in tests and the release-prep workflow.
+// ABOUTME: Resolves "Beta [FEATURE_ID]:" changelog bullets against each feature's production stage.
+// ABOUTME: Shared by the changelog PR check and the release-prep workflow.
 
 import {
   FEATURE_CATALOG,
   FEATURE_IDS,
   isFeatureId,
+  isFeatureStage,
   type FeatureId,
   type FeatureStage,
 } from "./featureCatalog";
@@ -28,6 +29,36 @@ export function catalogStages(): FeatureStages {
   return Object.fromEntries(
     FEATURE_IDS.map((id) => [id, FEATURE_CATALOG[id].defaultStage]),
   ) as FeatureStages;
+}
+
+/**
+ * Reads the Worker's GET /feature-stages body. Features it leaves out keep the
+ * catalog's default; returns null when the body is not a stages object at all.
+ */
+export function parseFeatureStages(body: unknown): FeatureStages | null {
+  if (typeof body !== "object" || body === null) return null;
+  const raw = (body as { stages?: unknown }).stages;
+  if (typeof raw !== "object" || raw === null) return null;
+  const stages = catalogStages();
+  for (const [id, stage] of Object.entries(raw)) {
+    if (isFeatureId(id) && typeof stage === "string" && isFeatureStage(stage)) {
+      stages[id] = stage;
+    }
+  }
+  return stages;
+}
+
+/** Features whose catalog default no longer matches production. */
+export function catalogDrift(
+  stages: FeatureStages,
+): { id: FeatureId; catalog: FeatureStage; production: FeatureStage }[] {
+  return FEATURE_IDS.filter(
+    (id) => FEATURE_CATALOG[id].defaultStage !== stages[id],
+  ).map((id) => ({
+    id,
+    catalog: FEATURE_CATALOG[id].defaultStage,
+    production: stages[id],
+  }));
 }
 
 export function resolvePendingChangelog(

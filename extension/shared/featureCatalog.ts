@@ -9,9 +9,9 @@ type FeatureDefinition = {
   name: string;
   description: string;
   /**
-   * Keep this matching the production stage in the admin dashboard: change it
-   * in the same breath as the dashboard. Changelog "Beta [FEATURE_ID]:"
-   * bullets read it to decide their label.
+   * Used until the admin dashboard sets a stage, and by the extension before
+   * it has fetched feature access. The extension release PR lists any that lag
+   * production.
    */
   defaultStage: FeatureStage;
   requiresReload: boolean;

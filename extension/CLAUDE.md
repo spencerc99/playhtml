@@ -51,18 +51,20 @@ the impact sound larger than it is, omit it.
 
 Changes behind a feature in `FEATURE_CATALOG` follow its stage. A feature at
 the `beta` stage (the closed-beta cohort can reach it) gets a bullet that starts
-with `Beta [FEATURE_ID]: `, for example `- Beta [SCRAPS]: ...`, so beta testers
-know what's new for them. Release prep writes it as `Beta: ` while the feature
-is in beta, and drops the label if the feature was released before the version
-ships. A feature that is `internal` only gets no bullet; the public changelog
-should never describe a feature nobody outside the team can reach.
+with `Beta [FEATURE_ID]: `, for example `- Beta [COMMUTE]: ...`, so beta testers
+know what's new for them. A feature that is `internal` only gets no bullet; the
+public changelog should never describe a feature nobody outside the team can
+reach.
 
-`defaultStage` in `shared/featureCatalog.ts` mirrors the production stage set in
-the admin dashboard. When a feature's stage changes there, change
-`defaultStage` to match in a PR the same day. Read the stage from the catalog;
-`shared/__tests__/pendingChangelog.test.ts` fails a PR whose `PENDING.md`
-labels a released or internal feature as beta, or a `Beta:` bullet that names
-no feature.
+The label follows the production stage set in the admin dashboard, read from
+the Worker's public `GET /feature-stages`, so nobody has to keep it in sync by
+hand. The `Extension Changelog Check` workflow fails a PR whose `PENDING.md`
+labels a released or internal feature as beta, or has a `Beta:` bullet that
+names no feature. Release prep writes `Beta: ` while the feature is still in
+beta and drops the label if it was released before the version ships. Check a
+stage with `curl https://api.wewere.online/feature-stages`. `defaultStage` in
+`shared/featureCatalog.ts` is only the fallback before the extension fetches
+feature access; the release PR lists any that lag production.
 
 When a change adds, removes, or changes a manifest permission in
 `wxt.config.ts`, update the matching Chrome Web Store reviewer justification in
