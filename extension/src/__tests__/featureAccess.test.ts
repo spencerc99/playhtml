@@ -67,12 +67,12 @@ describe("parseFeatureAccess", () => {
       features: {
         COMMUTE: { stage: "beta", available: true },
         UNKNOWN: { stage: "released", available: true },
-        SCRAPS: { stage: "beta", available: "yes" },
+        INVENTORY: { stage: "beta", available: "yes" },
       },
       checkedAt: 123,
     });
     expect(access?.features.COMMUTE).toEqual({ stage: "beta", available: true });
-    expect(access?.features.SCRAPS).toEqual({ stage: "beta", available: false });
+    expect(access?.features.INVENTORY).toEqual({ stage: "internal", available: false });
     expect(access?.checkedAt).toBe(123);
   });
 

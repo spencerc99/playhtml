@@ -42,6 +42,11 @@ jobs:
           BODY=$(awk '/<!--/{c=1} c{if(/-->/)c=0; next} 1' extension/PENDING.md \
             | sed '/^# Unreleased[[:space:]]*$/d' \
             | sed '/^[[:space:]]*$/d')
+          if [ -n "$BODY" ]; then
+            # "Beta [FEATURE_ID]:" bullets become "Beta:" while the feature is in
+            # beta and lose the label once it is released.
+            BODY=$(printf '%s\n' "$BODY" | bun extension/scripts/resolvePendingChangelog.ts)
+          fi
           if [ -z "$BODY" ]; then
             echo "No pending changes — exiting."
             echo "has_changes=false" >> "$GITHUB_OUTPUT"
@@ -136,6 +141,10 @@ jobs:
           file back to just the header. Merge that PR to ship.
 
           Format suggestion: "- short user-facing description (#PR)"
+
+          For a feature still in beta, name it from extension/shared/featureCatalog.ts:
+          "- Beta [COMMUTE]: short user-facing description". Release prep writes "Beta:"
+          while the feature is in beta and drops the label once it is released.
 
           For public release-note media, add finished files under
           extension/website/public/changelog/media/ and reference them here:

@@ -128,7 +128,9 @@ describe("announcement-storage", () => {
   });
 
   it("hides the announcement backlog from fresh installs", async () => {
-    await recordAnnouncementInstall(Date.parse("2026-08-07T00:00:00Z"));
+    await recordAnnouncementInstall(
+      Math.max(...ANNOUNCEMENTS.map((announcement) => announcement.shippedAt)) + 1,
+    );
 
     expect(
       await getToastCandidates("https://en.wikipedia.org/wiki/Anything"),

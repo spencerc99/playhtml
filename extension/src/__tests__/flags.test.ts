@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import {
   FEATURE_CATALOG,
   FEATURE_IDS,
+  FLAGS,
   isFeatureId,
   resolveFeatureState,
   type FeatureAccessSnapshot,
@@ -33,11 +34,10 @@ describe("feature flags", () => {
     expect(isFeatureId("NOT_A_FEATURE")).toBe(false);
   });
 
-  it("starts with only Internal and Closed beta features", () => {
-    expect(FEATURE_IDS.every((feature) =>
-      FEATURE_CATALOG[feature].defaultStage === "internal" ||
-      FEATURE_CATALOG[feature].defaultStage === "beta",
-    )).toBe(true);
+  it("starts only released features on", () => {
+    for (const feature of FEATURE_IDS) {
+      expect(FLAGS[feature]).toBe(FEATURE_CATALOG[feature].defaultStage === "released");
+    }
   });
 
   it("keeps every feature unavailable to public users", () => {

@@ -42,7 +42,9 @@ describe("ExtensionPageNav", () => {
   });
 
   it("shows the shared public pages and identifies the current page", async () => {
-    vi.mocked(browser.storage.local.get).mockResolvedValue({});
+    vi.mocked(browser.storage.local.get).mockResolvedValue({
+      wwoFeatureAccess: { features: { SCRAPS: { stage: "beta", available: false } }, checkedAt: 1 },
+    });
     const { container, root } = await renderNavigation("portrait");
 
     try {

@@ -8,6 +8,11 @@ export type FeatureStage = (typeof FEATURE_STAGES)[number];
 type FeatureDefinition = {
   name: string;
   description: string;
+  /**
+   * Keep this matching the production stage in the admin dashboard: change it
+   * in the same breath as the dashboard. Changelog "Beta [FEATURE_ID]:"
+   * bullets read it to decide their label.
+   */
   defaultStage: FeatureStage;
   requiresReload: boolean;
   /**
@@ -45,7 +50,7 @@ const FEATURE_DEFINITIONS = {
   SCRAPS: {
     name: "Internet scraps",
     description: "Collect a local collage of distinctive things you encounter.",
-    defaultStage: "beta",
+    defaultStage: "released",
     requiresReload: true,
   },
   SCRAP_COLLAGES: {

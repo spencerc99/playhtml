@@ -51,11 +51,18 @@ the impact sound larger than it is, omit it.
 
 Changes behind a feature in `FEATURE_CATALOG` follow its stage. A feature at
 the `beta` stage (the closed-beta cohort can reach it) gets a bullet that starts
-with `Beta: `, so beta testers know what's new for them. A feature that is
-`internal` only gets no bullet; the public changelog should never describe a
-feature nobody outside the team can reach. Add the plain bullet (no `Beta: `)
-in the PR that releases the feature to everyone. The stage that counts is the
-production one in the admin dashboard, which can differ from `defaultStage`.
+with `Beta [FEATURE_ID]: `, for example `- Beta [SCRAPS]: ...`, so beta testers
+know what's new for them. Release prep writes it as `Beta: ` while the feature
+is in beta, and drops the label if the feature was released before the version
+ships. A feature that is `internal` only gets no bullet; the public changelog
+should never describe a feature nobody outside the team can reach.
+
+`defaultStage` in `shared/featureCatalog.ts` mirrors the production stage set in
+the admin dashboard. When a feature's stage changes there, change
+`defaultStage` to match in a PR the same day. Read the stage from the catalog;
+`shared/__tests__/pendingChangelog.test.ts` fails a PR whose `PENDING.md`
+labels a released or internal feature as beta, or a `Beta:` bullet that names
+no feature.
 
 When a change adds, removes, or changes a manifest permission in
 `wxt.config.ts`, update the matching Chrome Web Store reviewer justification in
