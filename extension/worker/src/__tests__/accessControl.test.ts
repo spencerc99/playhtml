@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Miniflare } from 'miniflare';
 import type { Env } from '../lib/supabase';
+import { FEATURE_CATALOG } from '../../../shared/featureCatalog';
 
 const mockAddContact = vi.fn();
 const mockSendUpdatesEmail = vi.fn();
@@ -25,6 +26,7 @@ import {
   handleAdminFeatureStageUpdate,
   handleAdminPeopleAdd,
   handleFeatureAccessCheck,
+  handleFeatureStages,
 } from '../routes/accessControl';
 
 import { bytesToHex } from '../../../src/utils/restoreRequest';
@@ -310,6 +312,26 @@ describe('feature access control', () => {
     expect(memberBody.features.COMMUTE.available).toBe(true);
     expect(publicBody.features.COMMUTE.available).toBe(false);
     expect(publicBody.features.EMOTES.available).toBe(true);
+  });
+
+  it('lists every feature\'s production stage publicly', async () => {
+    const stageUpdate = await handleAdminFeatureStageUpdate(
+      adminRequest('/admin/access-control/features/COMMUTE', {
+        method: 'PUT',
+        body: JSON.stringify({ stage: 'released' }),
+      }),
+      workerEnv,
+      'COMMUTE',
+    );
+    expect(stageUpdate.status).toBe(200);
+
+    const response = await handleFeatureStages(workerEnv);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('public, max-age=60');
+    const body = await response.json() as { stages: Record<string, string> };
+    expect(body.stages.COMMUTE).toBe('released');
+    expect(body.stages.COPRESENCE).toBe('internal');
+    expect(Object.keys(body.stages).sort()).toEqual(Object.keys(FEATURE_CATALOG).sort());
   });
 
   it('clears every explicit cohort feature grant while beta-stage access remains', async () => {

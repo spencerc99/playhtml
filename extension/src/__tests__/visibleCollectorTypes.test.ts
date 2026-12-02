@@ -3,11 +3,9 @@
 
 import { describe, expect, it } from "vitest";
 import { visibleCollectorTypes } from "../components/useVisibleCollectorTypes";
-import { FLAGS } from "../flags";
 
 describe("visibleCollectorTypes", () => {
-  it("hides the scrap collector while SCRAPS is unreleased", () => {
-    expect(FLAGS.SCRAPS).toBe(false);
+  it("hides the scrap collector when feature access turns SCRAPS off", () => {
     expect(visibleCollectorTypes(false)).not.toContain("element");
   });
 

@@ -1,0 +1,35 @@
+name: Extension Changelog Check
+
+# Fails a PR whose extension/PENDING.md labels a feature "Beta" when production
+# says it is released or internal, or names no feature. Stages come from the
+# Worker's public GET /feature-stages, which reads the admin dashboard's values.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - extension/PENDING.md
+      - extension/shared/featureCatalog.ts
+      - extension/shared/pendingChangelog.ts
+      - extension/scripts/resolvePendingChangelog.ts
+      - .github/workflows/extension-changelog-check.yml
+
+permissions:
+  contents: read
+
+jobs:
+  beta-labels:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.13
+
+      - name: Check Beta labels against production stages
+        run: |
+          bun extension/scripts/resolvePendingChangelog.ts --check \
+            --stages-url https://api.wewere.online/feature-stages \
+            < extension/PENDING.md

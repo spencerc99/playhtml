@@ -8,6 +8,10 @@ file back to just the header. Merge that PR to ship.
 
 Format suggestion: "- short user-facing description (#PR)"
 
+For a feature still in beta, name it from extension/shared/featureCatalog.ts:
+"- Beta [COMMUTE]: short user-facing description". Release prep writes "Beta:"
+while the feature is in beta and drops the label once it is released.
+
 For public release-note media, add finished files under
 extension/website/public/changelog/media/ and reference them here:
 
