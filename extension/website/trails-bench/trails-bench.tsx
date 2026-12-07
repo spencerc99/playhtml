@@ -1,7 +1,7 @@
 // ABOUTME: Frame-time bench for the page overlay's cursor trails, for comparing browsers (Safari especially).
 // ABOUTME: Renders a text-heavy page, the paper texture and the looping trails over synthetic history.
 
-import React, { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { AnimatedTrails } from "@movement/components/AnimatedTrails";
 import { useCursorTrails } from "@movement/hooks/useCursorTrails";

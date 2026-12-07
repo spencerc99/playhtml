@@ -1,7 +1,7 @@
 // ABOUTME: The page overlay's riso paper texture, painted from a pre-computed tile onto one canvas.
 // ABOUTME: Replaces live full-screen SVG turbulence filters, which Safari re-ran on every trail frame.
 
-import React, { useEffect, useRef } from "react";
+import { useEffect, useRef } from "react";
 import {
   PAPER_GRAIN_OPACITY,
   PAPER_GRAIN_TILE_CSS_PX,

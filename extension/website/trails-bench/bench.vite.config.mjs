@@ -1,8 +1,8 @@
 // ABOUTME: Builds only the trails bench as a static folder, to run in browsers without the dev server.
-// ABOUTME: BENCH_OUT=/tmp/bench npx vite build --config trails-bench/bench.vite.config.ts (from extension/website).
+// ABOUTME: BENCH_OUT=/tmp/bench npx vite build --config trails-bench/bench.vite.config.mjs (from extension/website).
 
 import path from "path";
-import base from "../vite.config";
+import base from "../vite.config.ts";
 
 export default {
   ...base,
