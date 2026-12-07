@@ -13,7 +13,10 @@ import {
   normalizeUrl,
   extractDomain as extractDomainUtil,
 } from "../utils/urlNormalization";
-import { getScrapEncounterKey } from "../collectors/scrapUtils";
+import {
+  getScrapEncounterKey,
+  scrapIdentityOfEncounterKey,
+} from "../collectors/scrapUtils";
 
 import { isImageContentHash } from "@movement/utils/scrapIdentity";
 
@@ -664,7 +667,10 @@ export class LocalEventStore {
 
         // v16: event_keys, filled from the existing history in the background
         // (backfillEventKeys) so the upgrade itself stays instant.
-        if (oldVersion < 16 && !db.objectStoreNames.contains(EVENT_KEYS_STORE_NAME)) {
+        if (
+          oldVersion < 16 &&
+          !db.objectStoreNames.contains(EVENT_KEYS_STORE_NAME)
+        ) {
           const keysStore = db.createObjectStore(EVENT_KEYS_STORE_NAME, {
             keyPath: "id",
           });
@@ -1565,6 +1571,56 @@ export class LocalEventStore {
         .count(IDBKeyRange.only(type));
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error);
+    });
+  }
+
+  /**
+   * Counts scraps once each, however many days or pages they were met on.
+   * Each stored encounter's key leads with the scrap's own identity, so the
+   * distinct leads are the distinct scraps; scraps stored without a key
+   * count one apiece.
+   */
+  async countDistinctScraps(): Promise<number> {
+    await this.ensureInitialized();
+
+    return new Promise((resolve, reject) => {
+      if (!this.db) {
+        reject(new Error("Database not initialized"));
+        return;
+      }
+      const store = this.db
+        .transaction(STORE_NAME, "readonly")
+        .objectStore(STORE_NAME);
+      const distinct = new Set<string>();
+      let keyed = 0;
+      let elements: number | undefined;
+      let cursorDone = false;
+      const finish = () => {
+        if (cursorDone && elements !== undefined) {
+          resolve(distinct.size + Math.max(0, elements - keyed));
+        }
+      };
+      const countRequest = store
+        .index("type")
+        .count(IDBKeyRange.only("element"));
+      countRequest.onsuccess = () => {
+        elements = countRequest.result;
+        finish();
+      };
+      countRequest.onerror = () => reject(countRequest.error);
+      const cursorRequest = store.index("canonicalScrapKey").openKeyCursor();
+      cursorRequest.onsuccess = () => {
+        const cursor = cursorRequest.result;
+        if (!cursor) {
+          cursorDone = true;
+          finish();
+          return;
+        }
+        keyed += 1;
+        distinct.add(scrapIdentityOfEncounterKey(String(cursor.key)));
+        cursor.continue();
+      };
+      cursorRequest.onerror = () => reject(cursorRequest.error);
     });
   }
 

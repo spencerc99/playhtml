@@ -338,6 +338,7 @@ describe("ScrapCollage examine view", () => {
     const panel = document.querySelector(".scrap-lightbox__panel");
     expect(panel?.textContent).toContain(item?.domain);
     expect(panel?.textContent).toContain("collected");
+    expect(panel?.textContent).toMatch(/seen(once|twice|\d+ times)/);
     expect(panel?.textContent).toContain("visit page");
   });
 
