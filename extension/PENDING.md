@@ -16,3 +16,4 @@ extension/website/public/changelog/media/ and reference them here:
 -->
 
 - Trails on pages and sites you have visited a lot now open right away instead of sitting on "loading..." for minutes. The first time after updating, the extension spends a few minutes in the background getting your history ready.
+- Cursor trails on a page now play smoothly in Safari instead of stuttering.
