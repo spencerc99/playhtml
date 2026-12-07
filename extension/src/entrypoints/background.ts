@@ -1071,7 +1071,7 @@ export default defineBackground(() => {
 
     if (message.type === 'GET_SCRAP_COUNT') {
       store
-        .countEventsOfType('element')
+        .countDistinctScraps()
         .then((total) => reply({ total }))
         .catch((e) => {
           console.error('[Background] GET_SCRAP_COUNT error:', e)

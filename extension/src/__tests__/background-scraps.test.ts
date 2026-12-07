@@ -397,11 +397,11 @@ describe("background scrap queries", () => {
 
 
   it("counts every scrap from the index for the new-tab card", async () => {
-    const countEventsOfType = vi.fn().mockResolvedValue(4321);
+    const countDistinctScraps = vi.fn().mockResolvedValue(4321);
     const onMessageAddListener = vi.fn();
 
     vi.doMock("../storage/LocalEventStore", () => ({
-      LocalEventStore: vi.fn(() => ({ countEventsOfType })),
+      LocalEventStore: vi.fn(() => ({ countDistinctScraps })),
     }));
     vi.doMock("../storage/sync", () => ({ uploadEvents: vi.fn() }));
     vi.doMock("../storage/restore", () => ({ restoreEventsFromServer: vi.fn() }));
@@ -441,7 +441,7 @@ describe("background scrap queries", () => {
       expect(listener({ type: "GET_SCRAP_COUNT" }, {}, resolve)).toBe(true);
     });
 
-    expect(countEventsOfType).toHaveBeenCalledWith("element");
+    expect(countDistinctScraps).toHaveBeenCalled();
     expect(response).toEqual({ total: 4321 });
   });
 });

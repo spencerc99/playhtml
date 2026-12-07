@@ -332,6 +332,22 @@ export function getScrapEncounterKey(
   return JSON.stringify([key, canonicalScrapPageUrl(pageUrl), day]);
 }
 
+/**
+ * The scrap an encounter key belongs to: its leading identity. Keys stored
+ * before encounters were counted per day are the bare identity already.
+ */
+export function scrapIdentityOfEncounterKey(encounterKey: string): string {
+  if (!encounterKey.startsWith("[")) return encounterKey;
+  try {
+    const parsed: unknown = JSON.parse(encounterKey);
+    return Array.isArray(parsed) && typeof parsed[0] === "string"
+      ? parsed[0]
+      : encounterKey;
+  } catch {
+    return encounterKey;
+  }
+}
+
 function getUseReference(use: SVGUseElement): string | null {
   return (
     use.getAttribute("href") ??

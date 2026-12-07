@@ -2167,6 +2167,8 @@ describe("LocalEventStore scrap deduplication", () => {
       "monday",
       "tuesday",
     ]);
+    expect(await store.countEventsOfType("element")).toBe(2);
+    expect(await store.countDistinctScraps()).toBe(1);
   });
 
   it("serializes concurrent canonical checks and writes", async () => {
