@@ -9,6 +9,12 @@ import {
   type FilterMode,
   type TrailSource,
 } from "../storage/historyLoader";
+import {
+  getCachedTrails,
+  sameTrails,
+  setCachedTrails,
+  trailsCacheKey,
+} from "../storage/trailsCache";
 import { isFeatureEnabled } from "../features/featureAccess";
 import { VERBOSE } from "../config";
 import type { CollectionEvent, CollectionEventType } from "../collectors/types";
@@ -236,9 +242,26 @@ export function HistoricalOverlay({
       );
 
     let cancelled = false;
+    const cacheKey = trailsCacheKey({
+      source,
+      mode: actualMode,
+      currentUrl,
+      types: requestedTypes,
+      forceServerBackfill,
+    });
+    // Trails this tab already loaded show at once; the read below refreshes
+    // them and only replaces them when something changed.
+    const cached = getCachedTrails(cacheKey);
     const loadData = async () => {
-      setLoading(true);
-      setError(null);
+      if (cached) {
+        setEvents(cached);
+        setLoadedSource(source);
+        setError(null);
+        setLoading(false);
+      } else {
+        setLoading(true);
+        setError(null);
+      }
 
       try {
         const historicalEvents = await loadHistoricalData(
@@ -257,7 +280,10 @@ export function HistoricalOverlay({
           console.log(
             `[HistoricalOverlay] Loaded ${historicalEvents.length} total events`,
           );
-        setEvents(historicalEvents);
+        setCachedTrails(cacheKey, historicalEvents);
+        if (!cached || !sameTrails(cached, historicalEvents)) {
+          setEvents(historicalEvents);
+        }
         setLoadedSource(source);
         setLoading(false);
       } catch (err) {
@@ -282,6 +308,7 @@ export function HistoricalOverlay({
     visible,
     currentUrl,
     filterMode,
+    actualMode,
     requestedTypes,
     forceServerBackfill,
     source,

@@ -18,9 +18,20 @@ import { getScrapEncounterKey } from "../collectors/scrapUtils";
 import { isImageContentHash } from "@movement/utils/scrapIdentity";
 
 const DB_NAME = "collection_events_db";
-const DB_VERSION = 15;
+const DB_VERSION = 16;
 const STORE_NAME = "events";
 const STATS_STORE_NAME = "domain_stats";
+// A small record per event (id, type, ts, site, page) with indexes for "the
+// newest events of one type on a site or page". It lives beside the events
+// rather than as indexes on them, because adding an index to the events store
+// rebuilds it over every stored event while the database is closed to
+// everything else; this store is filled in the background instead.
+const EVENT_KEYS_STORE_NAME = "event_keys";
+const DOMAIN_TYPE_TS_INDEX = "domainTypeTsId";
+const URL_TYPE_TS_INDEX = "normalizedUrlTypeTsId";
+// Not an event id: where the background fill of event_keys has reached.
+const EVENT_KEYS_BACKFILL_ID = "__event_keys_backfill__";
+const EVENT_KEYS_BACKFILL_BATCH = 1_000;
 const AGGREGATE_URLS_STORE_NAME = "aggregate_urls";
 const AGGREGATE_DAYS_STORE_NAME = "aggregate_days";
 const STATS_BACKFILL_STATE_KEY = "__stats_backfill_state__";
@@ -51,6 +62,32 @@ interface StoredCollectionEvent extends CollectionEvent {
   canonicalScrapKey?: string;
   uploaded?: boolean;
   uploadState?: UploadState;
+}
+
+/** event_keys record: what the newest-of-type reads need to find an event. */
+interface EventKey {
+  id: string;
+  type: CollectionEventType;
+  ts: number;
+  domain?: string;
+  normalizedUrl?: string;
+}
+
+interface EventKeysBackfillState {
+  id: typeof EVENT_KEYS_BACKFILL_ID;
+  state: "running" | "complete";
+  /** The last event id copied; the fill walks the events in id order. */
+  afterId?: string;
+}
+
+function eventKey(event: StoredCollectionEvent): EventKey {
+  return {
+    id: event.id,
+    type: event.type,
+    ts: event.ts,
+    domain: event.domain,
+    normalizedUrl: event.normalizedUrl,
+  };
 }
 
 interface AggregateUrl {
@@ -398,6 +435,8 @@ export class LocalEventStore {
   private isInitialized = false;
   private initPromise: Promise<void> | null = null;
   private statsBackfillPromise: Promise<void> | null = null;
+  private eventKeysBackfillPromise: Promise<void> | null = null;
+  private eventKeysComplete = false;
   private statsBackfillComplete = false;
   private daysBackfillPromise: Promise<void> | null = null;
   private daysBackfillComplete = false;
@@ -407,7 +446,11 @@ export class LocalEventStore {
   private eventIdsPendingStatsAfterBackfill = new Set<string>();
 
   constructor() {
-    this.init().catch(console.error);
+    // Once open, fill the trails lookup from history stored before it existed
+    // (resuming where an earlier start stopped).
+    this.init()
+      .then(() => this.ensureEventKeysBackfilled())
+      .catch(console.error);
   }
 
   /**
@@ -617,6 +660,28 @@ export class LocalEventStore {
           store.createIndex("typeTsId", ["type", "ts", "id"], {
             unique: true,
           });
+        }
+
+        // v16: event_keys, filled from the existing history in the background
+        // (backfillEventKeys) so the upgrade itself stays instant.
+        if (oldVersion < 16 && !db.objectStoreNames.contains(EVENT_KEYS_STORE_NAME)) {
+          const keysStore = db.createObjectStore(EVENT_KEYS_STORE_NAME, {
+            keyPath: "id",
+          });
+          keysStore.createIndex(
+            DOMAIN_TYPE_TS_INDEX,
+            ["domain", "type", "ts", "id"],
+            { unique: true },
+          );
+          keysStore.createIndex(
+            URL_TYPE_TS_INDEX,
+            ["normalizedUrl", "type", "ts", "id"],
+            { unique: true },
+          );
+          keysStore.put({
+            id: EVENT_KEYS_BACKFILL_ID,
+            state: oldVersion === 0 ? "complete" : "running",
+          } satisfies EventKeysBackfillState);
         }
 
         if (oldVersion < 9) {
@@ -1323,7 +1388,8 @@ export class LocalEventStore {
   }
 
   /**
-   * Query events by domain (extracted from meta.url)
+   * Query events by domain (extracted from meta.url). With a type, the
+   * newest `limit` events of that type, oldest first.
    */
   async queryByDomain(
     domain: string,
@@ -1333,6 +1399,21 @@ export class LocalEventStore {
 
     if (VERBOSE)
       console.log(`[LocalEventStore] Querying domain: ${domain}`, options);
+
+    if (options.type) {
+      if (await this.eventKeysReady()) {
+        return this.queryNewestOfType(
+          DOMAIN_TYPE_TS_INDEX,
+          domain,
+          options.type,
+          options,
+        );
+      }
+      // Until event_keys holds the whole history, walk the site's events.
+      void this.ensureEventKeysBackfilled().catch((error) =>
+        console.error("[LocalEventStore] event_keys backfill failed:", error),
+      );
+    }
 
     return new Promise((resolve, reject) => {
       if (!this.db) {
@@ -1562,8 +1643,200 @@ export class LocalEventStore {
   }
 
   /**
-   * Query events by URL (normalized - strips query params and hash)
-   * Uses the normalizedUrl index for direct key lookup
+   * The newest `limit` events of one type for a site or page, oldest first.
+   * Finds them through event_keys and reads only those events, so a site or
+   * page with a long history of other event types costs the same as an empty
+   * one. Without a limit, every event of that type in the scope.
+   */
+  private async queryNewestOfType(
+    indexName: typeof DOMAIN_TYPE_TS_INDEX | typeof URL_TYPE_TS_INDEX,
+    scope: string,
+    type: CollectionEventType,
+    options: Pick<QueryOptions, "limit" | "startTs" | "endTs">,
+  ): Promise<CollectionEvent[]> {
+    const limit =
+      options.limit !== undefined && options.limit > 0
+        ? Math.floor(options.limit)
+        : undefined;
+
+    return new Promise((resolve, reject) => {
+      if (!this.db) {
+        reject(new Error("Database not initialized"));
+        return;
+      }
+      const transaction = this.db.transaction(
+        [EVENT_KEYS_STORE_NAME, STORE_NAME],
+        "readonly",
+      );
+      const index = transaction
+        .objectStore(EVENT_KEYS_STORE_NAME)
+        .index(indexName);
+      const events = transaction.objectStore(STORE_NAME);
+      const lower =
+        options.startTs !== undefined
+          ? [scope, type, options.startTs]
+          : [scope, type];
+      // `[]` sorts after every number and string, so the upper key includes
+      // every event at endTs (or every event of this type in the scope).
+      const upper =
+        options.endTs !== undefined
+          ? [scope, type, options.endTs, []]
+          : [scope, type, []];
+      const range = IDBKeyRange.bound(lower, upper);
+
+      const readEvents = (ids: IDBValidKey[]) => {
+        const found: (StoredCollectionEvent | undefined)[] = new Array(
+          ids.length,
+        );
+        let pending = ids.length;
+        if (pending === 0) resolve([]);
+        ids.forEach((id, position) => {
+          const request = events.get(id);
+          request.onsuccess = () => {
+            found[position] = request.result as
+              | StoredCollectionEvent
+              | undefined;
+            pending -= 1;
+            if (pending > 0) return;
+            // A key whose event was deleted reads as undefined and is skipped.
+            resolve(
+              found
+                .filter((event): event is StoredCollectionEvent => !!event)
+                .map(toCollectionEvent),
+            );
+          };
+          request.onerror = () => reject(request.error);
+        });
+      };
+
+      if (limit === undefined) {
+        const request = index.getAllKeys(range);
+        request.onsuccess = () => readEvents(request.result);
+        request.onerror = () => reject(request.error);
+        return;
+      }
+
+      // Step back `limit` keys from the newest, then read the ids from there
+      // forward in one request.
+      const keyRequest = index.openKeyCursor(range, "prev");
+      let advanced = false;
+      keyRequest.onsuccess = () => {
+        const position = keyRequest.result;
+        if (position && !advanced) {
+          advanced = true;
+          position.advance(limit);
+          return;
+        }
+        const pageRange = position
+          ? IDBKeyRange.bound(position.key, upper, true, false)
+          : range;
+        const idsRequest = index.getAllKeys(pageRange, limit);
+        idsRequest.onsuccess = () => readEvents(idsRequest.result);
+        idsRequest.onerror = () => reject(idsRequest.error);
+      };
+      keyRequest.onerror = () => reject(keyRequest.error);
+      transaction.onabort = () => reject(transaction.error);
+    });
+  }
+
+  /** Whether event_keys covers every stored event, so reads can use it. */
+  private async eventKeysReady(): Promise<boolean> {
+    if (this.eventKeysComplete) return true;
+    const state = await this.readEventKeysBackfillState();
+    if (state?.state === "complete") this.eventKeysComplete = true;
+    return this.eventKeysComplete;
+  }
+
+  private async readEventKeysBackfillState(): Promise<EventKeysBackfillState | null> {
+    await this.ensureInitialized();
+    return new Promise((resolve, reject) => {
+      if (!this.db) {
+        reject(new Error("Database not initialized"));
+        return;
+      }
+      const request = this.db
+        .transaction(EVENT_KEYS_STORE_NAME, "readonly")
+        .objectStore(EVENT_KEYS_STORE_NAME)
+        .get(EVENT_KEYS_BACKFILL_ID);
+      request.onsuccess = () =>
+        resolve((request.result as EventKeysBackfillState | undefined) ?? null);
+      request.onerror = () => reject(request.error);
+    });
+  }
+
+  /**
+   * Copies every stored event's key into event_keys, a batch at a time, so a
+   * long history never holds the database for long. Each batch saves where it
+   * reached, so a service worker stopped partway resumes there. Events stored
+   * meanwhile write their own keys (addEvents), so the fill only has to reach
+   * the end once.
+   */
+  ensureEventKeysBackfilled(): Promise<void> {
+    if (this.eventKeysComplete) return Promise.resolve();
+    this.eventKeysBackfillPromise ??= this.backfillEventKeys().finally(() => {
+      this.eventKeysBackfillPromise = null;
+    });
+    return this.eventKeysBackfillPromise;
+  }
+
+  private async backfillEventKeys(): Promise<void> {
+    let state = await this.readEventKeysBackfillState();
+    while (state?.state !== "complete") {
+      const afterId = state?.afterId;
+      const batch = await new Promise<StoredCollectionEvent[]>(
+        (resolve, reject) => {
+          if (!this.db) {
+            reject(new Error("Database not initialized"));
+            return;
+          }
+          const request = this.db
+            .transaction(STORE_NAME, "readonly")
+            .objectStore(STORE_NAME)
+            .getAll(
+              afterId === undefined
+                ? null
+                : IDBKeyRange.lowerBound(afterId, true),
+              EVENT_KEYS_BACKFILL_BATCH,
+            );
+          request.onsuccess = () =>
+            resolve(request.result as StoredCollectionEvent[]);
+          request.onerror = () => reject(request.error);
+        },
+      );
+      const next: EventKeysBackfillState =
+        batch.length < EVENT_KEYS_BACKFILL_BATCH
+          ? { id: EVENT_KEYS_BACKFILL_ID, state: "complete" }
+          : {
+              id: EVENT_KEYS_BACKFILL_ID,
+              state: "running",
+              afterId: batch[batch.length - 1].id,
+            };
+      await new Promise<void>((resolve, reject) => {
+        if (!this.db) {
+          reject(new Error("Database not initialized"));
+          return;
+        }
+        const transaction = this.db.transaction(
+          EVENT_KEYS_STORE_NAME,
+          "readwrite",
+        );
+        const keysStore = transaction.objectStore(EVENT_KEYS_STORE_NAME);
+        for (const event of batch) keysStore.put(eventKey(event));
+        keysStore.put(next);
+        transaction.oncomplete = () => resolve();
+        transaction.onerror = () => reject(transaction.error);
+        transaction.onabort = () => reject(transaction.error);
+      });
+      state = next;
+      // Let other reads and writes in between batches.
+      await new Promise((done) => setTimeout(done, 0));
+    }
+    this.eventKeysComplete = true;
+  }
+
+  /**
+   * Query events by URL (normalized - strips query params and hash). With a
+   * type, the newest `limit` events of that type, oldest first.
    */
   async queryByUrl(
     url: string,
@@ -1572,6 +1845,21 @@ export class LocalEventStore {
     await this.ensureInitialized();
 
     const normalizedUrl = normalizeUrl(url);
+
+    if (options.type) {
+      if (await this.eventKeysReady()) {
+        return this.queryNewestOfType(
+          URL_TYPE_TS_INDEX,
+          normalizedUrl,
+          options.type,
+          options,
+        );
+      }
+      // Until event_keys holds the whole history, walk the page's events.
+      void this.ensureEventKeysBackfilled().catch((error) =>
+        console.error("[LocalEventStore] event_keys backfill failed:", error),
+      );
+    }
 
     return new Promise((resolve, reject) => {
       if (!this.db) {
@@ -2574,8 +2862,12 @@ export class LocalEventStore {
             return;
           }
 
-          const transaction = this.db.transaction([STORE_NAME], "readwrite");
+          const transaction = this.db.transaction(
+            [STORE_NAME, EVENT_KEYS_STORE_NAME],
+            "readwrite",
+          );
           const evtStore = transaction.objectStore(STORE_NAME);
+          const keysStore = transaction.objectStore(EVENT_KEYS_STORE_NAME);
           const canonicalScrapIndex = evtStore.index("canonicalScrapKey");
           const insertedEvents: StoredCollectionEvent[] = [];
 
@@ -2585,6 +2877,7 @@ export class LocalEventStore {
           const writeEvent = (event: StoredCollectionEvent) => {
             if (!canUpdateStats) {
               evtStore.put(event);
+              keysStore.put(eventKey(event));
               insertedEvents.push(event);
               return;
             }
@@ -2595,6 +2888,7 @@ export class LocalEventStore {
                 insertedEvents.push(event);
               }
               evtStore.put(event);
+              keysStore.put(eventKey(event));
             };
           };
 
@@ -3108,10 +3402,17 @@ export class LocalEventStore {
           STATS_STORE_NAME,
           AGGREGATE_URLS_STORE_NAME,
           AGGREGATE_DAYS_STORE_NAME,
+          EVENT_KEYS_STORE_NAME,
         ],
         "readwrite",
       );
       const evtStore = transaction.objectStore(STORE_NAME);
+      const keysStore = transaction.objectStore(EVENT_KEYS_STORE_NAME);
+      keysStore.clear();
+      keysStore.put({
+        id: EVENT_KEYS_BACKFILL_ID,
+        state: "complete",
+      } satisfies EventKeysBackfillState);
       const statsStore = transaction.objectStore(STATS_STORE_NAME);
       const aggregateUrlsStore = transaction.objectStore(
         AGGREGATE_URLS_STORE_NAME,
@@ -3148,13 +3449,18 @@ export class LocalEventStore {
       }
 
       let deleted = 0;
-      const transaction = this.db.transaction([STORE_NAME], "readwrite");
+      const transaction = this.db.transaction(
+        [STORE_NAME, EVENT_KEYS_STORE_NAME],
+        "readwrite",
+      );
       const store = transaction.objectStore(STORE_NAME);
+      const keysStore = transaction.objectStore(EVENT_KEYS_STORE_NAME);
       for (const id of new Set(ids)) {
         const getRequest = store.get(id);
         getRequest.onsuccess = () => {
           const evt = getRequest.result as StoredCollectionEvent | undefined;
           if (evt?.type !== "element") return;
+          keysStore.delete(id);
           const deleteRequest = store.delete(id);
           deleteRequest.onsuccess = () => {
             deleted++;
@@ -3188,7 +3494,11 @@ export class LocalEventStore {
         }
         let deleted = 0;
         const scrapIds: string[] = [];
-        const transaction = this.db.transaction([STORE_NAME], "readwrite");
+        const transaction = this.db.transaction(
+          [STORE_NAME, EVENT_KEYS_STORE_NAME],
+          "readwrite",
+        );
+        const keysStore = transaction.objectStore(EVENT_KEYS_STORE_NAME);
         const request = transaction.objectStore(STORE_NAME).openCursor();
         request.onsuccess = () => {
           const cursor = request.result;
@@ -3198,6 +3508,7 @@ export class LocalEventStore {
             (evt as { domain?: string }).domain ||
             extractDomain(evt.meta?.url ?? null);
           if (domain && matchesDomain(domain)) {
+            keysStore.delete(evt.id);
             cursor.delete();
             deleted++;
             if (evt.type === "element") scrapIds.push(evt.id);
@@ -3229,8 +3540,12 @@ export class LocalEventStore {
       }
 
       let deleted = 0;
-      const transaction = this.db.transaction([STORE_NAME], "readwrite");
+      const transaction = this.db.transaction(
+        [STORE_NAME, EVENT_KEYS_STORE_NAME],
+        "readwrite",
+      );
       const store = transaction.objectStore(STORE_NAME);
+      const keysStore = transaction.objectStore(EVENT_KEYS_STORE_NAME);
       const tsIndex = store.index("ts");
       const request = tsIndex.openCursor(
         IDBKeyRange.upperBound(cutoffTs, true),
@@ -3246,6 +3561,7 @@ export class LocalEventStore {
             return;
           }
 
+          keysStore.delete(evt.id);
           const deleteRequest = cursor.delete();
           deleteRequest.onsuccess = () => {
             deleted++;
