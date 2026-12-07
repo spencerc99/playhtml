@@ -43,6 +43,20 @@ export function scrapEncounters(item: ScrapItem): number {
   return Math.max(1, item.encounterCount ?? 1);
 }
 
+const DAY_KEY = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/**
+ * The calendar day a scrap was met on, as YYYY-MM-DD. Records carry the day
+ * in the timezone they were captured in, which is also the day their
+ * encounters are counted by; older inputs without one fall back to the
+ * viewer's own day.
+ */
+function scrapDayKey(item: ScrapItem): string {
+  return item.encounterDay && DAY_KEY.test(item.encounterDay)
+    ? item.encounterDay
+    : localDayKey(item.ts);
+}
+
 function localDayKey(timestamp: number): string {
   const date = new Date(timestamp);
   const month = String(date.getMonth() + 1).padStart(2, "0");
@@ -53,23 +67,26 @@ function localDayKey(timestamp: number): string {
 let dayFormatter: Intl.DateTimeFormat | undefined;
 let yearDayFormatter: Intl.DateTimeFormat | undefined;
 
-function formatDay(timestamp: number, now: number): string {
-  const sameYear =
-    new Date(timestamp).getFullYear() === new Date(now).getFullYear();
-  if (sameYear) {
+/** Names a YYYY-MM-DD day key, read as that calendar day wherever it is viewed. */
+function formatDay(dayKey: string, now: number): string {
+  const [, year, month, day] = DAY_KEY.exec(dayKey)!;
+  const date = Date.UTC(Number(year), Number(month) - 1, Number(day));
+  if (Number(year) === new Date(now).getFullYear()) {
     // Short enough that a day with one scrap still fits its label.
     dayFormatter ??= new Intl.DateTimeFormat("en-US", {
+      timeZone: "UTC",
       month: "short",
       day: "numeric",
     });
-    return dayFormatter.format(timestamp);
+    return dayFormatter.format(date);
   }
   yearDayFormatter ??= new Intl.DateTimeFormat("en-US", {
+    timeZone: "UTC",
     month: "short",
     day: "numeric",
     year: "numeric",
   });
-  return yearDayFormatter.format(timestamp);
+  return yearDayFormatter.format(date);
 }
 
 function groupKey(item: ScrapItem, groupBy: ScrapGroupBy): string {
@@ -77,7 +94,7 @@ function groupKey(item: ScrapItem, groupBy: ScrapGroupBy): string {
     case "site":
       return item.domain;
     case "day":
-      return localDayKey(item.ts);
+      return scrapDayKey(item);
     case "kind":
       return item.kind;
     case "none":
@@ -139,7 +156,7 @@ export function orderScrapArchive(
         groupBy === "site"
           ? key
           : groupBy === "day"
-            ? formatDay(first.ts, now)
+            ? formatDay(key, now)
             : KIND_LABELS[first.kind],
       count: group.length,
       first,

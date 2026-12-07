@@ -95,6 +95,24 @@ describe("orderScrapArchive", () => {
     ]);
   });
 
+  it("groups by the day a scrap was captured on, not the viewer's day", () => {
+    // Captured at 11:30 PM in Los Angeles, which is already Nov 20 in UTC.
+    const lateNight = Date.UTC(2026, 10, 20, 7, 30);
+    const order = orderScrapArchive(
+      [
+        button("late", "a.example", lateNight, {
+          encounterDay: "2026-11-19",
+        }),
+        button("legacy", "a.example", NOON - 2 * DAY),
+      ],
+      { groupBy: "day", sort: "newest", now: NOON },
+    );
+    expect(order.groups.map((group) => [group.key, group.label])).toEqual([
+      ["2026-11-19", "Nov 19"],
+      ["2026-11-17", "Nov 17"],
+    ]);
+  });
+
   it("groups by kind with plain names", () => {
     const order = orderScrapArchive(items, { groupBy: "kind", sort: "newest" });
     expect(order.groups.map((group) => [group.label, group.count])).toEqual([
