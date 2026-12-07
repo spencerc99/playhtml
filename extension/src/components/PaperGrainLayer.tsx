@@ -37,6 +37,9 @@ export function PaperGrainLayer() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
+    // Without canvas pixels (jsdom, very old engines) there is nothing to
+    // paint, and computing the tile would be wasted work.
+    if (typeof ImageData === "undefined") return;
     let cancelled = false;
     let tileCanvas: HTMLCanvasElement | null = null;
     const scale = tileScale();
