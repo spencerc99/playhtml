@@ -47,10 +47,19 @@ function formatBytes(bytes: number): string {
 
 // ── Export picker ────────────────────────────────────────────────────────────
 
+/** "counting" while the number is still being read, null if it couldn't be. */
+export type ExportCount = number | "counting" | null;
+
 export interface ExportCounts {
-  history: number;
-  scraps: number;
-  collages: number | null;
+  history: ExportCount;
+  scraps: ExportCount;
+  collages: ExportCount;
+}
+
+function countDetail(count: ExportCount, one: string): React.ReactNode {
+  if (count === "counting")
+    return <span className="transfer-card__counting">Counting…</span>;
+  return count === null ? "" : plural(count, one);
 }
 
 export function ExportPicker({
@@ -76,18 +85,17 @@ export function ExportPicker({
     {
       key: "history",
       name: "Browsing history",
-      detail: plural(counts.history, "event"),
+      detail: countDetail(counts.history, "event"),
     },
     {
       key: "scraps",
       name: "Scraps",
-      detail: plural(counts.scraps, "scrap"),
+      detail: countDetail(counts.scraps, "scrap"),
     },
     {
       key: "collages",
       name: "Collages",
-      detail:
-        counts.collages === null ? "" : plural(counts.collages, "collage"),
+      detail: countDetail(counts.collages, "collage"),
     },
     {
       key: "you",
@@ -96,6 +104,10 @@ export function ExportPicker({
     },
   ];
   const picked = rows.filter((row) => choices[row.key]).length;
+  // The file's header records these counts, so wait until they're read.
+  const counting = (["history", "scraps", "collages"] as const).some(
+    (key) => choices[key] && counts[key] === "counting",
+  );
 
   return (
     <div className="transfer-card" role="group" aria-label="Export data">
@@ -137,7 +149,7 @@ export function ExportPicker({
         <button
           className="transfer-card__primary"
           onClick={onExport}
-          disabled={picked === 0}
+          disabled={picked === 0 || counting}
         >
           {picked === 0 ? "Pick at least one thing" : `Export ${picked} of 4`}
         </button>

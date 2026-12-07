@@ -153,6 +153,15 @@
     overflow: hidden;
     text-overflow: clip;
     text-align: center;
+
+    &--counting {
+      color: $text-muted;
+      animation: collections-import-finishing 1.2s ease-in-out infinite;
+
+      @media (prefers-reduced-motion: reduce) {
+        animation: none;
+      }
+    }
   }
 
   &__stat-label {
