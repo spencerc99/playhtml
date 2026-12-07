@@ -160,7 +160,13 @@ const seeded = process.env.SKIP_SEED ? "skipped" : await worker.evaluate(
       return {
         id: crypto.randomUUID(),
         type,
-        ts: start + Math.floor((i / total) * 119 * 24 * 3600 * 1000),
+        // A visit's events are 50ms apart, so its cursor stroke plays as one trail.
+        ts:
+          stroke === null
+            ? start + Math.floor((i / total) * 119 * 24 * 3600 * 1000)
+            : start +
+              Math.floor((session / Math.ceil(total / mix.length)) * 119 * 24 * 3600 * 1000) +
+              step * 50,
         data:
           type === "cursor" && stroke !== null
             ? {
