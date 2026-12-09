@@ -150,7 +150,32 @@ interface ScrapCollageProps {
   onSearchChange?: (search: string) => void;
   /** Sits under the filters, for controls that change how search works. */
   searchTools?: React.ReactNode;
+  /**
+   * Saves the drifting arrangement as it stands. When given, the drift view's
+   * controls offer to export it.
+   */
+  onExportDrift?: (arrangement: DriftArrangement) => Promise<void>;
 }
+
+/** One scrap where the drift has it, in the stage's own pixels. */
+export interface DriftPlacement {
+  item: ScrapItem;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  rotation: number;
+  zIndex: number;
+}
+
+/** The drift view as it was on screen: the stage's size and every scrap on it. */
+export interface DriftArrangement {
+  width: number;
+  height: number;
+  scraps: DriftPlacement[];
+}
+
+type DriftExportStep = "idle" | "exporting" | "failed";
 
 export type ScrapView = "drift" | "archive";
 export type ScrapDisplay = "pile" | "grid";
@@ -2198,6 +2223,7 @@ export function ScrapCollage({
   meaningScore,
   onSearchChange,
   searchTools,
+  onExportDrift,
 }: ScrapCollageProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const archiveScrollRef = useRef<HTMLDivElement>(null);
@@ -2218,6 +2244,7 @@ export function ScrapCollage({
   const [archiveScrollTop, setArchiveScrollTop] = useState(0);
   const [controlsExpanded, setControlsExpanded] = useState(true);
   const [shuffleIndex, setShuffleIndex] = useState(0);
+  const [exportStep, setExportStep] = useState<DriftExportStep>("idle");
   const [failedScraps, setFailedScraps] = useState<Set<string>>(
     () => new Set(),
   );
@@ -3074,6 +3101,33 @@ export function ScrapCollage({
     renderedKeysRef.current = new Set(layout.map((scrap) => scrap.item.key));
   }
 
+  /** Hands the drift as it stands to the page to save, said out loud if it fails. */
+  const exportDrift = async () => {
+    if (!onExportDrift || archiveMode || layout.length === 0) return;
+    setExportStep("exporting");
+    try {
+      await onExportDrift({
+        width: containerSize.width,
+        height: containerSize.height,
+        scraps: layout.map(
+          ({ item, x, y, width, height, rotation, zIndex }) => ({
+            item,
+            x,
+            y,
+            width,
+            height,
+            rotation,
+            zIndex,
+          }),
+        ),
+      });
+      setExportStep("idle");
+    } catch (error) {
+      console.error("[scraps] could not export the drift", error);
+      setExportStep("failed");
+    }
+  };
+
   const tiles = layout.map((scrap) =>
     renderTile(
       scrap,
@@ -3216,26 +3270,45 @@ export function ScrapCollage({
                     {archiveScraps.length} of {uniqueItems.length}
                   </span>
                 ) : (
-                  <button
-                    type="button"
-                    className="scrap-collage__filter"
-                    onClick={() => {
-                      shufflePreviousKeysRef.current = new Set(
-                        tideRef.current?.ashore.filter(
-                          (key): key is string => key !== null,
-                        ) ?? [],
-                      );
-                      setShuffleIndex((current) => current + 1);
-                    }}
-                  >
-                    <span
-                      className="scrap-collage__shuffle-mark"
-                      aria-hidden="true"
+                  <>
+                    {onExportDrift && (
+                      <button
+                        type="button"
+                        className="scrap-collage__filter"
+                        title="Save these scraps as a picture"
+                        disabled={
+                          exportStep === "exporting" || layout.length === 0
+                        }
+                        onClick={() => void exportDrift()}
+                      >
+                        {exportStep === "exporting"
+                          ? "exporting..."
+                          : exportStep === "failed"
+                            ? "could not export"
+                            : "export"}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="scrap-collage__filter"
+                      onClick={() => {
+                        shufflePreviousKeysRef.current = new Set(
+                          tideRef.current?.ashore.filter(
+                            (key): key is string => key !== null,
+                          ) ?? [],
+                        );
+                        setShuffleIndex((current) => current + 1);
+                      }}
                     >
-                      ⟳
-                    </span>{" "}
-                    shuffle
-                  </button>
+                      <span
+                        className="scrap-collage__shuffle-mark"
+                        aria-hidden="true"
+                      >
+                        ⟳
+                      </span>{" "}
+                      shuffle
+                    </button>
+                  </>
                 )}
                 <button
                   type="button"

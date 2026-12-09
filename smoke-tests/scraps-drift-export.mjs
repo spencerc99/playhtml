@@ -1,0 +1,270 @@
+// ABOUTME: Verifies the scraps page's drift export end to end in isolated Chromium with the built extension.
+// ABOUTME: Collects real scraps by browsing, exports the drift, and checks the saved JPEG's format and size.
+
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { mkdtemp, mkdir, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { resolve, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { chromium } from "@playwright/test";
+
+const workspace = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const evidence = process.env.DRIFT_EXPORT_EVIDENCE_DIR || "/tmp/drift-export";
+await mkdir(evidence, { recursive: true });
+const profile = await mkdtemp(resolve(tmpdir(), "wwo-drift-export-"));
+const extension = resolve(workspace, "extension/dist/chrome-mv3");
+
+const FILLS = [
+  "#f0c77c",
+  "#aecfd3",
+  "#c4724e",
+  "#4a9a8a",
+  "#d9b8d0",
+  "#7a8f3c",
+  "#2b2724",
+  "#e8dcc8",
+];
+const SIZES = [
+  [600, 400],
+  [400, 600],
+  [500, 500],
+  [800, 300],
+];
+const PAGES = ["moss", "harbor", "kiln", "ledger", "orchard", "signal"];
+
+function photo(index) {
+  const [width, height] = SIZES[index % SIZES.length];
+  const fill = FILLS[index % FILLS.length];
+  const ink = FILLS[(index + 3) % FILLS.length];
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="${width}" height="${height}" fill="${fill}"/><circle cx="${width / 2}" cy="${height / 2}" r="${Math.min(width, height) / 3}" fill="${ink}"/><text x="24" y="60" font-size="44" font-family="sans-serif" fill="#fffdf9">${index}</text></svg>`;
+}
+
+function pageMarkup(slug, pageIndex) {
+  const photos = [0, 1, 2, 3]
+    .map(
+      (n) =>
+        `<img class="photo" alt="${slug} ${n}" src="/photo/${pageIndex * 4 + n}.svg">`,
+    )
+    .join("\n");
+  return `<!doctype html><html><head><title>${slug} notes</title>
+<style>
+body{margin:40px;font:20px sans-serif;background:#fff}
+img.photo{width:300px;display:inline-block;margin:6px}
+button.pill{width:200px;height:52px;margin:24px 0;background:#3d3833;color:#fffdf9;
+  border:0;border-radius:999px;font-size:17px;font-weight:600}
+</style></head><body>
+<h1>Field notes from ${slug}</h1>
+${photos}
+<button class="pill" type="button">Keep ${slug}</button>
+</body></html>`;
+}
+
+const server = createServer((request, response) => {
+  const path = request.url.split("?")[0];
+  const match = path.match(/^\/photo\/(\d+)\.svg$/);
+  if (match) {
+    response.setHeader("content-type", "image/svg+xml");
+    response.end(photo(Number(match[1])));
+    return;
+  }
+  if (path === "/favicon.ico") {
+    response.writeHead(404);
+    response.end();
+    return;
+  }
+  const slug = path.slice(1);
+  const pageIndex = PAGES.indexOf(slug);
+  response.setHeader("content-type", "text/html");
+  response.end(pageMarkup(slug, Math.max(0, pageIndex)));
+});
+await new Promise((ok, bad) => {
+  server.once("error", bad);
+  server.listen(0, "127.0.0.1", ok);
+});
+const origin = `http://127.0.0.1:${server.address().port}`;
+
+/** The width and height a baseline or progressive JPEG declares in its frame header. */
+function jpegSize(bytes) {
+  assert.equal(bytes[0], 0xff);
+  assert.equal(bytes[1], 0xd8, "export is not a JPEG");
+  let at = 2;
+  while (at < bytes.length) {
+    const marker = bytes[at + 1];
+    const length = bytes.readUInt16BE(at + 2);
+    if (marker >= 0xc0 && marker <= 0xc2) {
+      return {
+        height: bytes.readUInt16BE(at + 5),
+        width: bytes.readUInt16BE(at + 7),
+      };
+    }
+    at += 2 + length;
+  }
+  throw new Error("JPEG has no frame header");
+}
+
+let context;
+const pageErrors = [];
+try {
+  context = await chromium.launchPersistentContext(profile, {
+    channel: process.env.PLAYWRIGHT_CHROMIUM_PATH ? undefined : "chromium",
+    ...(process.env.PLAYWRIGHT_CHROMIUM_PATH
+      ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_PATH }
+      : {}),
+    headless: true,
+    acceptDownloads: true,
+    viewport: { width: 1440, height: 900 },
+    deviceScaleFactor: 2,
+    args: [
+      `--disable-extensions-except=${extension}`,
+      `--load-extension=${extension}`,
+      "--disable-background-networking",
+      "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1",
+    ],
+  });
+  await context.route("**/*", (route) => {
+    const url = new URL(route.request().url());
+    return url.protocol === "chrome-extension:" || url.hostname === "127.0.0.1"
+      ? route.continue()
+      : route.abort("blockedbyclient");
+  });
+  await context.routeWebSocket("**/*", (socket) => socket.close());
+  context.on("page", (page) =>
+    page.on("pageerror", (error) => pageErrors.push(error.message)),
+  );
+  const worker =
+    context.serviceWorkers()[0] ||
+    (await context.waitForEvent("serviceworker"));
+  const extensionOrigin = `chrome-extension://${new URL(worker.url()).host}`;
+  // Scraps only, as a beta tester has them; the collage studio stays off, so
+  // the export works without it.
+  await worker.evaluate(async () => {
+    await chrome.storage.local.set({
+      wwoFeatureAccess: {
+        features: { SCRAPS: { stage: "beta", available: true } },
+        checkedAt: Date.now(),
+      },
+      wwoFeatureOverrides: { SCRAPS: true, SCRAP_COLLAGES: false },
+    });
+  });
+
+  // Browse so the real collectors gather images, headings and buttons.
+  for (const slug of PAGES) {
+    const visit = await context.newPage();
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await visit.goto(`${origin}/${slug}`, { waitUntil: "load" });
+        break;
+      } catch (error) {
+        if (attempt >= 4) throw error;
+        await visit.waitForTimeout(500);
+      }
+    }
+    await visit.waitForTimeout(1500);
+    await visit.hover("button.pill");
+    await visit.waitForTimeout(1500);
+    await visit.mouse.wheel(0, 600);
+    await visit.waitForTimeout(2000);
+    await visit.close();
+  }
+  await new Promise((r) => setTimeout(r, 2500));
+
+  const counts = await worker.evaluate(async () => {
+    const response = await new Promise((ok) => {
+      const request = indexedDB.open("collection_events_db");
+      request.onsuccess = () => ok(request.result);
+    });
+    const rows = await new Promise((ok) => {
+      const r = response
+        .transaction("events")
+        .objectStore("events")
+        .index("type")
+        .getAll("element");
+      r.onsuccess = () => ok(r.result);
+    });
+    response.close();
+    const byKind = {};
+    for (const row of rows) {
+      byKind[row.data?.kind] = (byKind[row.data?.kind] ?? 0) + 1;
+    }
+    return byKind;
+  });
+  console.log(JSON.stringify({ collected: counts }));
+  assert.ok((counts.image ?? 0) >= 12, "browsing collected too few images");
+
+  // The image host goes away: the export has to draw from the copies the
+  // extension kept, as it would days later.
+  server.closeAllConnections();
+  await context.route(`${origin}/photo/**`, (route) => route.abort("failed"));
+
+  const page = await context.newPage();
+  await page.goto(`${extensionOrigin}/scraps.html`);
+  const tiles = page.locator(".scrap-collage__tile");
+  await tiles.first().waitFor({ state: "visible", timeout: 30000 });
+  await page.waitForTimeout(2500);
+  const exportButton = page.getByRole("button", {
+    name: "export",
+    exact: true,
+  });
+  await exportButton.waitFor({ state: "visible" });
+  await page.screenshot({ path: `${evidence}/1-drift-with-export.png` });
+  await page
+    .locator('[aria-label="Scrap controls"]')
+    .screenshot({ path: `${evidence}/2-controls.png` });
+
+  // Archive view has no export: it is a list, not an arrangement.
+  await page.getByRole("button", { name: "archive", exact: true }).click();
+  assert.equal(
+    await page.getByRole("button", { name: "export", exact: true }).count(),
+    0,
+  );
+  await page.getByRole("button", { name: "drift", exact: true }).click();
+  await exportButton.waitFor({ state: "visible" });
+  await page.waitForTimeout(1500);
+
+  const onScreen = await tiles.count();
+  const downloadPromise = page.waitForEvent("download", { timeout: 60000 });
+  await exportButton.click();
+  const download = await downloadPromise;
+  const name = download.suggestedFilename();
+  const saved = `${evidence}/3-${name}`;
+  await download.saveAs(saved);
+  await page
+    .getByRole("button", { name: "export", exact: true })
+    .waitFor({ state: "visible" });
+  const bytes = await readFile(saved);
+  const size = jpegSize(bytes);
+  console.log(JSON.stringify({ onScreen, name, bytes: bytes.length, ...size }));
+  assert.match(
+    name,
+    /^we were online - internet scraps - \d{4}-\d{2}-\d{2}\.jpg$/,
+  );
+  assert.ok(Math.max(size.width, size.height) <= 3000, "export over 3000px");
+  assert.ok(size.width > size.height, "drift export should be landscape here");
+
+  // A cold reload exports again.
+  await page.reload();
+  await tiles.first().waitFor({ state: "visible", timeout: 30000 });
+  await page.waitForTimeout(1500);
+  const again = page.waitForEvent("download", { timeout: 60000 });
+  await page.getByRole("button", { name: "export", exact: true }).click();
+  const second = await again;
+  await second.saveAs(`${evidence}/4-after-reload.jpg`);
+  jpegSize(await readFile(`${evidence}/4-after-reload.jpg`));
+
+  // Show the saved picture for the record.
+  const viewer = await context.newPage();
+  await viewer.setViewportSize({ width: 1440, height: 1000 });
+  await viewer.setContent(
+    `<body style="margin:0;background:#333;display:flex;align-items:center;justify-content:center;height:100vh"><img style="max-width:96vw;max-height:96vh" src="data:image/jpeg;base64,${bytes.toString("base64")}"></body>`,
+  );
+  await viewer.waitForTimeout(500);
+  await viewer.screenshot({ path: `${evidence}/5-saved-picture.png` });
+
+  assert.deepEqual(pageErrors, []);
+  console.log(JSON.stringify({ ok: true, evidence }));
+} finally {
+  await context?.close();
+  server.close();
+  await rm(profile, { recursive: true, force: true });
+}
