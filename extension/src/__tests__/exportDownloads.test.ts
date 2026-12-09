@@ -1,13 +1,14 @@
-// ABOUTME: Tests that back-to-back collage downloads start apart from each other.
+// ABOUTME: Tests that the downloads of one collage export start apart from each other.
 // ABOUTME: Safari keeps only the last of several downloads started together.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DOWNLOAD_SPACING_MS,
   downloadFile,
+  downloadFiles,
 } from "../entrypoints/scraps/ExportReady";
 
-describe("downloadFile", () => {
+describe("collage downloads", () => {
   const started: string[] = [];
 
   beforeEach(() => {
@@ -18,20 +19,29 @@ describe("downloadFile", () => {
         started.push(this.download);
       },
     );
-    URL.createObjectURL = vi.fn(() => "blob:test");
-    URL.revokeObjectURL = vi.fn();
+    Object.defineProperty(URL, "createObjectURL", {
+      value: () => "blob:test",
+      configurable: true,
+    });
+    Object.defineProperty(URL, "revokeObjectURL", {
+      value: () => {},
+      configurable: true,
+    });
   });
 
   afterEach(() => {
     vi.runOnlyPendingTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();
+    delete (URL as { createObjectURL?: unknown }).createObjectURL;
+    delete (URL as { revokeObjectURL?: unknown }).revokeObjectURL;
   });
 
-  it("starts the first download at once and the next one a moment later", () => {
-    vi.advanceTimersByTime(10_000);
-    downloadFile(new Blob(["a"]), "collage front.jpg");
-    downloadFile(new Blob(["b"]), "collage back.jpg");
+  it("starts an export's first file at once and the next a moment later", () => {
+    downloadFiles([
+      { file: new Blob(["a"]), name: "collage front.jpg" },
+      { file: new Blob(["b"]), name: "collage back.jpg" },
+    ]);
 
     expect(started).toEqual(["collage front.jpg"]);
     vi.advanceTimersByTime(DOWNLOAD_SPACING_MS - 1);
@@ -40,11 +50,9 @@ describe("downloadFile", () => {
     expect(started).toEqual(["collage front.jpg", "collage back.jpg"]);
   });
 
-  it("does not hold back a download asked for well after the last one", () => {
-    vi.advanceTimersByTime(10_000);
-    downloadFile(new Blob(["a"]), "one.jpg");
-    vi.advanceTimersByTime(DOWNLOAD_SPACING_MS * 3);
-    downloadFile(new Blob(["b"]), "two.jpg");
-    expect(started).toEqual(["one.jpg", "two.jpg"]);
+  it("starts a single download at once, even right after another", () => {
+    downloadFile(new Blob(["a"]), "one.json");
+    downloadFile(new Blob(["b"]), "two.json");
+    expect(started).toEqual(["one.json", "two.json"]);
   });
 });

@@ -24,16 +24,14 @@ export function canShareFile(file: File): boolean {
 }
 
 /**
- * How far apart back-to-back downloads start. Safari keeps only the last of
- * several downloads started together, so an export's front and back would
+ * How far apart the downloads of one export start. Safari keeps only the last
+ * of several downloads started together, so an export's front and back would
  * arrive as the back alone.
  */
 export const DOWNLOAD_SPACING_MS = 500;
 
-/** When the most recently asked-for download starts, so the next can wait its turn. */
-let lastDownloadAt = -Infinity;
-
-function startDownload(file: Blob, name: string) {
+/** Hands the browser a file to save under the given name, as a download. */
+export function downloadFile(file: Blob, name: string) {
   const url = URL.createObjectURL(file);
   const link = document.createElement("a");
   link.href = url;
@@ -44,18 +42,20 @@ function startDownload(file: Blob, name: string) {
 }
 
 /**
- * Hands the browser a file to save under the given name, as a download. A
- * download asked for right after another waits a moment before it starts.
+ * Downloads several files from one export: the first at once, each of the
+ * rest a moment after the one before.
  */
-export function downloadFile(file: Blob, name: string) {
-  const now = Date.now();
-  const startAt = Math.max(now, lastDownloadAt + DOWNLOAD_SPACING_MS);
-  lastDownloadAt = startAt;
-  if (startAt <= now) {
-    startDownload(file, name);
-    return;
-  }
-  window.setTimeout(() => startDownload(file, name), startAt - now);
+export function downloadFiles(
+  files: readonly { file: Blob; name: string }[],
+) {
+  files.forEach(({ file, name }, index) => {
+    if (index === 0) downloadFile(file, name);
+    else
+      window.setTimeout(
+        () => downloadFile(file, name),
+        index * DOWNLOAD_SPACING_MS,
+      );
+  });
 }
 
 /**
