@@ -29,6 +29,7 @@ import {
 import type { FilterChip } from "../utils/eventUtils";
 import { hasExactScrapSearch } from "../utils/scrapFilters";
 import { hashString, seededRandom } from "../utils/styleUtils";
+import { fitPacking } from "../utils/scrapPacking";
 import { ScrapLightbox, type ScrapOrigin } from "./ScrapLightbox";
 import {
   prioritizeScrapPreviews,
@@ -181,6 +182,23 @@ export type ScrapView = "drift" | "archive";
 export type ScrapDisplay = "pile" | "grid";
 /** The collage always piles its scraps; the layout helpers still accept "grid". */
 const COLLAGE_DISPLAY: ScrapDisplay = "pile";
+/**
+ * How the drift lays its scraps out: a loose, overlapping pile, or packed at
+ * their own sizes, newest first and grouped by page, to fill the screen.
+ */
+export type DriftLayout = "pile" | "packed";
+const DRIFT_LAYOUT_STORAGE_KEY = "scraps-drift-layout";
+function readDriftLayout(): DriftLayout {
+  try {
+    return localStorage.getItem(DRIFT_LAYOUT_STORAGE_KEY) === "packed"
+      ? "packed"
+      : "pile";
+  } catch {
+    return "pile";
+  }
+}
+/** Space the packed drift keeps clear around the stage's edge. */
+const PACKED_INSET = 8;
 const GROUP_STORAGE_KEY = "scraps-archive-group";
 const SORT_STORAGE_KEY = "scraps-archive-sort";
 /** Outlines that were turned on before grouping existed meant by site. */
@@ -1270,6 +1288,49 @@ function buildLayout(
   });
 }
 
+/**
+ * The drift packed instead of piled: the same scraps on shore, at their own
+ * sizes, newest first and grouped by the page they came from, scaled together
+ * so they fill the stage. Words keep the size the pile gives them.
+ */
+export function buildPackedLayout(
+  slots: (ScrapItem | null)[],
+  width: number,
+  height: number,
+  seed: number,
+): ScrapLayout[] {
+  if (width === 0 || height === 0) return [];
+  const slotOf = new Map<string, number>();
+  const ashore: ScrapItem[] = [];
+  slots.forEach((item, slotIndex) => {
+    if (item === null || slotOf.has(item.key)) return;
+    slotOf.set(item.key, slotIndex);
+    ashore.push(item);
+  });
+  if (ashore.length === 0) return [];
+  const newestFirst = ashore.sort((a, b) => b.ts - a.ts);
+  const { scraps } = fitPacking(newestFirst, {
+    width,
+    height,
+    seed,
+    inset: PACKED_INSET,
+    wordSize: (item) => itemSize(item, 0, seed + hashString(item.key)),
+  });
+  return scraps.map((scrap) => ({
+    item: scrap.item,
+    slotIndex: slotOf.get(scrap.item.key) ?? 0,
+    x: scrap.x,
+    y: scrap.y,
+    width: scrap.width,
+    height: scrap.height,
+    rotation: scrap.rotation,
+    zIndex:
+      Math.floor(seededRandom(seed + hashString(scrap.item.key), 5) * 80) + 1,
+    cardAbove: scrap.y > height * 0.58,
+    cardRightAligned: scrap.x > width * 0.68,
+  }));
+}
+
 export const COLLAGE_STYLES = `
   .scrap-collage__controls {
     position: absolute;
@@ -1616,6 +1677,24 @@ export const COLLAGE_STYLES = `
     transform: rotate(var(--scrap-rotation));
     transform-origin: center;
     transition: transform 160ms ease, filter 160ms ease;
+  }
+
+  /* Packed scraps glide to their places when the drift switches to packed or
+     the set on shore changes, rather than jumping. */
+  .scrap-collage__tile--packed {
+    transition:
+      left 420ms ease,
+      top 420ms ease,
+      width 420ms ease,
+      height 420ms ease,
+      transform 160ms ease,
+      filter 160ms ease;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .scrap-collage__tile--packed {
+      transition: none;
+    }
   }
 
   .scrap-collage__tile:hover,
@@ -2236,6 +2315,7 @@ export function ScrapCollage({
   const [controlsFocused, setControlsFocused] = useState(false);
   const [view, setView] = useState<ScrapView>(initialView);
   const display = COLLAGE_DISPLAY;
+  const [driftLayout, setDriftLayout] = useState<DriftLayout>(readDriftLayout);
   const [groupBy, setGroupBy] = useState<ScrapGroupBy>(readGroupBy);
   const [sort, setSort] = useState<ScrapSort>(readSort);
   const [hovered, setHovered] = useState(false);
@@ -2268,7 +2348,11 @@ export function ScrapCollage({
     key: string;
     origin: ScrapOrigin;
   } | null>(null);
+  // A packed drift holds still: every scrap washing in or out would move the
+  // rest of the packing around it. Shuffle brings a new set.
+  const packed = view !== "archive" && driftLayout === "packed";
   const tidePaused =
+    packed ||
     prefersReducedMotion ||
     hovered ||
     focused ||
@@ -2497,14 +2581,22 @@ export function ScrapCollage({
     () =>
       archiveMode
         ? archiveWindow.layout
-        : buildLayout(
-            slots,
-            containerSize.width,
-            containerSize.height,
-            layoutSeed,
-            display,
-          ),
+        : packed
+          ? buildPackedLayout(
+              slots,
+              containerSize.width,
+              containerSize.height,
+              layoutSeed,
+            )
+          : buildLayout(
+              slots,
+              containerSize.width,
+              containerSize.height,
+              layoutSeed,
+              display,
+            ),
     [
+      packed,
       archiveMode,
       archiveWindow.layout,
       containerSize,
@@ -2558,6 +2650,10 @@ export function ScrapCollage({
   const chooseSort = (next: ScrapSort) => {
     setSort(next);
     remember(SORT_STORAGE_KEY, next);
+  };
+  const chooseDriftLayout = (next: DriftLayout) => {
+    setDriftLayout(next);
+    remember(DRIFT_LAYOUT_STORAGE_KEY, next);
   };
 
   const layoutRef = useRef(layout);
@@ -3131,7 +3227,9 @@ export function ScrapCollage({
   const tiles = layout.map((scrap) =>
     renderTile(
       scrap,
-      washInKeys.has(scrap.item.key) ? " scrap-collage__tile--washing-in" : "",
+      `${packed ? " scrap-collage__tile--packed" : ""}${
+        washInKeys.has(scrap.item.key) ? " scrap-collage__tile--washing-in" : ""
+      }`,
     ),
   );
 
@@ -3195,6 +3293,30 @@ export function ScrapCollage({
                     archive
                   </button>
                 </div>
+                {!archiveMode && (
+                  <div
+                    className="scrap-collage__view-switch"
+                    role="group"
+                    aria-label="Drift layout"
+                  >
+                    <button
+                      type="button"
+                      className="scrap-collage__view-option"
+                      aria-pressed={!packed}
+                      onClick={() => chooseDriftLayout("pile")}
+                    >
+                      pile
+                    </button>
+                    <button
+                      type="button"
+                      className="scrap-collage__view-option"
+                      aria-pressed={packed}
+                      onClick={() => chooseDriftLayout("packed")}
+                    >
+                      packed
+                    </button>
+                  </div>
+                )}
                 {archiveMode && (
                   <>
                     <label

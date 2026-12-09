@@ -19,3 +19,4 @@ extension/website/public/changelog/media/ and reference them here:
 - Cursor trails on a page now play smoothly in Safari instead of stuttering.
 - Group your scraps archive by site, day or kind, sort by the ones you see most, and see how many times you came across each button, heading and icon.
 - Save the drifting scraps on the scraps page as a picture with the new export button.
+- Switch the drifting scraps to packed to see them side by side at their own sizes, filling the screen.

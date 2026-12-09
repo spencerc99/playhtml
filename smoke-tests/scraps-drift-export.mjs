@@ -1,5 +1,5 @@
 // ABOUTME: Verifies the scraps page's drift export end to end in isolated Chromium with the built extension.
-// ABOUTME: Collects real scraps by browsing, exports the drift, and checks the saved JPEG's format and size.
+// ABOUTME: Collects real scraps by browsing, exports the pile and packed drift, and checks the saved JPEGs and the packing.
 
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
@@ -252,6 +252,89 @@ try {
   await second.saveAs(`${evidence}/4-after-reload.jpg`);
   jpegSize(await readFile(`${evidence}/4-after-reload.jpg`));
 
+  // Packed: the same scraps fill the stage at their own sizes, side by side.
+  await page.getByRole("button", { name: "packed", exact: true }).click();
+  await page.waitForTimeout(900);
+  const stage = await page
+    .locator(".scraps-stage")
+    .evaluate((element) => element.getBoundingClientRect().toJSON());
+  const boxes = await tiles.evaluateAll((elements) =>
+    elements.map((element) => ({
+      left: element.offsetLeft,
+      top: element.offsetTop,
+      width: element.offsetWidth,
+      height: element.offsetHeight,
+      packed: element.classList.contains("scrap-collage__tile--packed"),
+    })),
+  );
+  assert.ok(boxes.length > 0 && boxes.every((box) => box.packed));
+  for (const box of boxes) {
+    assert.ok(box.left >= 0 && box.top >= 0, "packed scrap off the stage");
+    assert.ok(
+      box.left + box.width <= stage.width + 1,
+      "packed scrap past the right edge",
+    );
+    assert.ok(
+      box.top + box.height <= stage.height + 1,
+      "packed scrap past the bottom",
+    );
+  }
+  for (let i = 0; i < boxes.length; i += 1) {
+    for (let j = i + 1; j < boxes.length; j += 1) {
+      const a = boxes[i];
+      const b = boxes[j];
+      const overlap =
+        a.left < b.left + b.width - 1 &&
+        b.left < a.left + a.width - 1 &&
+        a.top < b.top + b.height - 1 &&
+        b.top < a.top + a.height - 1;
+      assert.ok(!overlap, "two packed scraps overlap");
+    }
+  }
+  const covered =
+    boxes.reduce((sum, box) => sum + box.width * box.height, 0) /
+    (stage.width * stage.height);
+  console.log(JSON.stringify({ packed: boxes.length, covered }));
+  await page.screenshot({ path: `${evidence}/6-packed.png` });
+  await page
+    .locator('[aria-label="Scrap controls"]')
+    .screenshot({ path: `${evidence}/7-packed-controls.png` });
+
+  // The packed drift holds still: no scrap washes in or out on its own.
+  const before = await tiles.evaluateAll((elements) =>
+    elements.map((element) => element.dataset.scrapKey).sort(),
+  );
+  await page.mouse.move(5, 5);
+  await page.waitForTimeout(6000);
+  const after = await tiles.evaluateAll((elements) =>
+    elements.map((element) => element.dataset.scrapKey).sort(),
+  );
+  assert.deepEqual(after, before, "packed drift changed on its own");
+
+  const packedDownload = page.waitForEvent("download", { timeout: 60000 });
+  await page.getByRole("button", { name: "export", exact: true }).click();
+  const packedFile = await packedDownload;
+  await packedFile.saveAs(`${evidence}/8-packed-export.jpg`);
+  const packedBytes = await readFile(`${evidence}/8-packed-export.jpg`);
+  jpegSize(packedBytes);
+
+  // The choice is kept across a reload.
+  await page.reload();
+  await tiles.first().waitFor({ state: "visible", timeout: 30000 });
+  assert.equal(
+    await page
+      .getByRole("button", { name: "packed", exact: true })
+      .getAttribute("aria-pressed"),
+    "true",
+  );
+  assert.ok(
+    await tiles
+      .first()
+      .evaluate((element) =>
+        element.classList.contains("scrap-collage__tile--packed"),
+      ),
+  );
+
   // Show the saved picture for the record.
   const viewer = await context.newPage();
   await viewer.setViewportSize({ width: 1440, height: 1000 });
@@ -260,6 +343,11 @@ try {
   );
   await viewer.waitForTimeout(500);
   await viewer.screenshot({ path: `${evidence}/5-saved-picture.png` });
+  await viewer.setContent(
+    `<body style="margin:0;background:#333;display:flex;align-items:center;justify-content:center;height:100vh"><img style="max-width:96vw;max-height:96vh" src="data:image/jpeg;base64,${packedBytes.toString("base64")}"></body>`,
+  );
+  await viewer.waitForTimeout(500);
+  await viewer.screenshot({ path: `${evidence}/9-packed-saved-picture.png` });
 
   assert.deepEqual(pageErrors, []);
   console.log(JSON.stringify({ ok: true, evidence }));
