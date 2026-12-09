@@ -1,6 +1,6 @@
 // ABOUTME: Renders the collaborative Neighborhood Internets workshop page.
 // ABOUTME: Stores attendee details and connects the page to playhtml cursors.
-import ReactDOM from "react-dom";
+import { createRoot } from "react-dom/client";
 import { PlayProvider } from "@playhtml/react";
 import { playhtml } from "playhtml";
 import { useStickyState } from "../../hooks/useStickyState";
@@ -292,4 +292,4 @@ function Main() {
   );
 }
 
-ReactDOM.render(<Main />, document.getElementById("react"));
+createRoot(document.getElementById("react")!).render(<Main />);

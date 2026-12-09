@@ -41,6 +41,8 @@ body {
 
   .testArea {
     width: 400px;
+    max-width: calc(100vw - 2em);
+    box-sizing: border-box;
     height: 150px;
     border: 2px dotted black;
     display: flex;
@@ -72,7 +74,10 @@ body {
   border-radius: 8px;
   cursor: pointer;
   padding: 0.2em;
-  transition: box-shadow 0.2s, background 0.2s, color 0.2s;
+  transition:
+    box-shadow 0.2s,
+    background 0.2s,
+    color 0.2s;
   position: relative;
 
   .count {
@@ -116,7 +121,11 @@ body {
   button {
     width: 240px;
     height: 40px;
-    transition: box-shadow 0.2s, background 0.2s, color 0.2s, opacity 0.3s;
+    transition:
+      box-shadow 0.2s,
+      background 0.2s,
+      color 0.2s,
+      opacity 0.3s;
     background: var(--background);
     border: 2px solid;
     border-color: var(--background-inverted);
