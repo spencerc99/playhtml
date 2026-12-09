@@ -3,11 +3,19 @@
 
 import { parseSpec } from "./utils/settingsSpec";
 import {
+  dayRangeLength,
+  MAX_LINKED_SPAN_DAYS,
+  parseDayRange,
+  type DayRange,
+} from "./utils/dayRange";
+import {
   DEFAULT_CINEMATIC_CONFIG,
   type CinematicConfig,
 } from "./utils/cinematicCamera";
 
-const DEFAULT_WORKER_URL = "https://playhtml-game-api.spencerc99.workers.dev";
+const DEFAULT_WORKER_URL = "https://api.wewere.online";
+/** The same Worker at its workers.dev address, which stays reachable if the wewere.online zone is not. */
+const WORKERS_DEV_URL = "https://playhtml-game-api.spencerc99.workers.dev";
 
 export const WORKER_URL: string =
   (import.meta.env.VITE_WORKER_URL as string | undefined) ?? DEFAULT_WORKER_URL;
@@ -29,7 +37,18 @@ export const COMMUTE_REVIEW_URL =
   `${WORKER_URL}/commute/review`;
 export const COMMUTE_TRAIN_BOARD_URL = `${WORKER_URL}/commute/trains/board`;
 export const DAILY_COUNTS_URL = `${WORKER_URL}/events/daily-counts`;
-export const PAGE_META_URL = `${WORKER_URL}/page-meta`;
+/**
+ * Page title and favicon lookups. Cloudflare's edge cache holds the answers on
+ * the wewere.online subdomain (the cache does nothing on workers.dev).
+ * PAGE_META_FALLBACK_URL is the same route on workers.dev, used when the
+ * subdomain cannot be reached.
+ */
+export const API_URL: string =
+  (import.meta.env.VITE_API_URL as string | undefined) ?? WORKER_URL;
+export const PAGE_META_URL = `${API_URL}/page-meta`;
+export const PAGE_META_FALLBACK_URL = `${
+  (import.meta.env.VITE_WORKER_URL as string | undefined) ?? WORKERS_DEV_URL
+}/page-meta`;
 export const PAGE_INSPECTION_URL =
   (import.meta.env.VITE_PAGE_INSPECTION_URL as string | undefined) ??
   PAGE_META_URL;
@@ -175,14 +194,16 @@ export function parseTimeRangeFromUrl():
   return { startMs, endMs };
 }
 
-/** `?day=YYYY-MM-DD` → the archive day to fetch, or undefined when absent.
- * Lets a capture URL pin a specific historical day (e.g. to source a past
- * midnight window) without clicking the calendar. */
-export function parseDayFromUrl(): string | undefined {
+/** `?day=YYYY-MM-DD` or `?day=YYYY-MM-DD..YYYY-MM-DD` → the archive days to
+ * fetch, or undefined when absent, malformed, or longer than a year. Lets a capture URL pin a
+ * specific historical day or span (e.g. to source a past midnight window)
+ * without clicking the calendar. */
+export function parseDaysFromUrl(): DayRange | undefined {
   if (typeof window === "undefined") return undefined;
   const raw = new URLSearchParams(window.location.search).get("day");
   if (raw === null) return undefined;
-  return /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : undefined;
+  const days = parseDayRange(raw);
+  return days && dayRangeLength(days) <= MAX_LINKED_SPAN_DAYS ? days : undefined;
 }
 
 /** A recurring time-of-day window, expressed in minutes from local midnight.

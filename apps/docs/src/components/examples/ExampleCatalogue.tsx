@@ -1,16 +1,13 @@
-// ABOUTME: Renders the searchable catalogue of canonical examples and external sites.
-// ABOUTME: Loads the curated Are.na channel without blocking repo-owned examples.
+// ABOUTME: Renders the searchable catalogue of canonical examples, plus the newest community
+// ABOUTME: sites from the Are.na channel. The full sites list lives in the playhtml.fun gallery.
 
 import { useEffect, useMemo, useState } from "react";
 import {
-  ARENA_CHANNEL_URL,
   ARENA_CONTENTS_URL,
   filterExamples,
-  filterSites,
   isArenaContentsResponse,
   mapArenaSites,
   type SiteSummary,
-  type SourceFilter,
 } from "./catalogue";
 import type { CatalogueExampleSummary } from "./examples";
 import styles from "./examples.module.css";
@@ -19,11 +16,9 @@ type ExampleCatalogueProps = {
   examples: readonly CatalogueExampleSummary[];
 };
 
-const SOURCE_FILTERS: Array<{ value: SourceFilter; label: string }> = [
-  { value: "all", label: "All" },
-  { value: "examples", label: "Examples" },
-  { value: "sites", label: "Sites" },
-];
+// A scrolling ribbon of the newest sites. Everything else is in the gallery.
+const NEWEST_SITES_SHOWN = 10;
+const GALLERY_URL = "https://playhtml.fun/gallery/";
 
 function SearchIcon() {
   return (
@@ -97,59 +92,42 @@ function ExampleCard({ example }: { example: CatalogueExampleSummary }) {
   );
 }
 
-function SiteCard({ site }: { site: SiteSummary }) {
+// One screenshot in the "Made with playhtml" ribbon; links to the site.
+function SiteThumb({ site }: { site: SiteSummary }) {
   return (
-    <article className={styles.card} data-source="site">
-      <div className={styles.siteMedia}>
+    <a
+      className={styles.ribbonItem}
+      data-source="site"
+      href={site.href}
+      target="_blank"
+      rel="noreferrer"
+    >
+      <span className={styles.ribbonShot}>
         {site.imageUrl ? (
           <img
             src={site.imageUrl}
-            alt={site.imageAlt ?? ""}
+            alt={site.imageAlt ?? `Screenshot of ${site.title}`}
             loading="lazy"
             referrerPolicy="no-referrer"
           />
         ) : (
-          <span className={styles.sitePlaceholder}>{site.hostname}</span>
+          <span className={styles.ribbonPlaceholder}>{site.hostname}</span>
         )}
-      </div>
-
-      <div className={styles.cardBody}>
-        <div className={styles.cardMeta}>
-          <span className={`${styles.sourceBadge} ${styles.siteBadge}`}>
-            Site
-          </span>
-          <span className={styles.hostname}>{site.hostname}</span>
-        </div>
-        <h2 className={styles.cardTitle}>{site.title}</h2>
-        {site.author && <p className={styles.author}>by {site.author}</p>}
-        {site.description && (
-          <p className={styles.cardDescription}>{site.description}</p>
-        )}
-      </div>
-
-      <div className={styles.cardActions}>
-        <a
-          className={`${styles.primaryAction} sl-link-button primary`}
-          href={site.href}
-          target="_blank"
-          rel="noreferrer"
-        >
-          Visit site
-          <ExternalIcon />
-        </a>
-      </div>
-    </article>
+      </span>
+      <span className={styles.ribbonTitle}>{site.title}</span>
+      {site.author && (
+        <span className={styles.ribbonAuthor}>by {site.author}</span>
+      )}
+    </a>
   );
 }
 
 export function ExampleCatalogue({ examples }: ExampleCatalogueProps) {
   const [query, setQuery] = useState("");
-  const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
   const [sites, setSites] = useState<SiteSummary[]>([]);
   const [sitesState, setSitesState] = useState<"loading" | "loaded" | "failed">(
     "loading",
   );
-  const [requestVersion, setRequestVersion] = useState(0);
 
   useEffect(() => {
     const abortController = new AbortController();
@@ -182,26 +160,39 @@ export function ExampleCatalogue({ examples }: ExampleCatalogueProps) {
 
     void loadSites();
     return () => abortController.abort();
-  }, [requestVersion]);
+  }, []);
 
   const visibleExamples = useMemo(
-    () => (sourceFilter === "sites" ? [] : filterExamples(examples, query)),
-    [examples, query, sourceFilter],
+    () => filterExamples(examples, query),
+    [examples, query],
   );
-  const visibleSites = useMemo(
-    () => (sourceFilter === "examples" ? [] : filterSites(sites, query)),
-    [query, sites, sourceFilter],
-  );
-  const resultCount = visibleExamples.length + visibleSites.length;
-  const sitesAreVisible = sourceFilter !== "examples";
-  const showEmptyState =
-    resultCount === 0 && !(sitesAreVisible && sitesState === "loading");
+  const newestSites = sites.slice(0, NEWEST_SITES_SHOWN);
+  const showEmptyState = visibleExamples.length === 0;
 
   return (
     <section
       className={`${styles.catalogue} not-content`}
       aria-label="Examples catalogue"
     >
+      {sitesState === "loaded" && newestSites.length > 0 && (
+        <section className={styles.ribbon} aria-labelledby="sites-heading">
+          <div className={styles.groupHeader}>
+            <h2 id="sites-heading" className={styles.groupTitle}>
+              Made with playhtml
+            </h2>
+            <a className={styles.showAll} href={GALLERY_URL}>
+              From the gallery
+              <ArrowIcon />
+            </a>
+          </div>
+          <div className={styles.ribbonRow}>
+            {newestSites.map((site) => (
+              <SiteThumb key={site.id} site={site} />
+            ))}
+          </div>
+        </section>
+      )}
+
       <div className={styles.controls}>
         <label className={styles.searchLabel}>
           <span>Search examples</span>
@@ -216,68 +207,7 @@ export function ExampleCatalogue({ examples }: ExampleCatalogueProps) {
             />
           </span>
         </label>
-
-        <fieldset
-          className={styles.filters}
-          aria-labelledby="examples-source-label"
-        >
-          <span id="examples-source-label" className={styles.filterLabel}>
-            Source
-          </span>
-          <div className={styles.filterButtons}>
-            {SOURCE_FILTERS.map((filter) => (
-              <button
-                key={filter.value}
-                type="button"
-                aria-pressed={sourceFilter === filter.value}
-                onClick={() => setSourceFilter(filter.value)}
-              >
-                {filter.label}
-              </button>
-            ))}
-          </div>
-        </fieldset>
       </div>
-
-      <div className={styles.resultsHeader}>
-        <p className={styles.resultCount} aria-live="polite">
-          {resultCount} {resultCount === 1 ? "result" : "results"}
-        </p>
-        <p className={styles.attribution}>
-          Sites are curated on{" "}
-          <a href={ARENA_CHANNEL_URL} target="_blank" rel="noreferrer">
-            Are.na
-            <ExternalIcon />
-          </a>
-        </p>
-      </div>
-
-      {sitesAreVisible && sitesState === "loading" && (
-        <p className={styles.sitesStatus} role="status">
-          Loading sites from Are.na…
-        </p>
-      )}
-
-      {sitesAreVisible && sitesState === "failed" && (
-        <aside className={styles.sitesError}>
-          <div>
-            <strong>Sites could not load.</strong>
-            <span>The examples in these docs are still available.</span>
-          </div>
-          <div className={styles.errorActions}>
-            <button
-              type="button"
-              onClick={() => setRequestVersion((v) => v + 1)}
-            >
-              Try again
-            </button>
-            <a href={ARENA_CHANNEL_URL} target="_blank" rel="noreferrer">
-              Browse on Are.na
-              <ExternalIcon />
-            </a>
-          </div>
-        </aside>
-      )}
 
       <div id="examples-catalogue-results" className={styles.resultGroups}>
         {visibleExamples.length > 0 && (
@@ -285,28 +215,18 @@ export function ExampleCatalogue({ examples }: ExampleCatalogueProps) {
             className={styles.resultGroup}
             aria-labelledby="examples-heading"
           >
-            <h2 id="examples-heading" className={styles.groupTitle}>
-              Examples
-            </h2>
+            <div className={styles.groupHeader}>
+              <h2 id="examples-heading" className={styles.groupTitle}>
+                Examples
+              </h2>
+              <p className={styles.resultCount} aria-live="polite">
+                {visibleExamples.length}{" "}
+                {visibleExamples.length === 1 ? "example" : "examples"}
+              </p>
+            </div>
             <div className={styles.cardGrid}>
               {visibleExamples.map((example) => (
                 <ExampleCard key={example.id} example={example} />
-              ))}
-            </div>
-          </section>
-        )}
-
-        {visibleSites.length > 0 && (
-          <section
-            className={styles.resultGroup}
-            aria-labelledby="sites-heading"
-          >
-            <h2 id="sites-heading" className={styles.groupTitle}>
-              Community sites
-            </h2>
-            <div className={styles.cardGrid}>
-              {visibleSites.map((site) => (
-                <SiteCard key={site.id} site={site} />
               ))}
             </div>
           </section>
@@ -316,7 +236,7 @@ export function ExampleCatalogue({ examples }: ExampleCatalogueProps) {
       {showEmptyState && (
         <div className={styles.emptyState}>
           <strong>No examples found.</strong>
-          <span>Try another search or source.</span>
+          <span>Try another search.</span>
         </div>
       )}
     </section>

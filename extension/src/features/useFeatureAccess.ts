@@ -9,7 +9,7 @@ import {
   FEATURE_OVERRIDES_STORAGE_KEY,
   getFeatureState,
   hasExperimentAccess,
-  hasPrivateExperimentAccess,
+  hasInternalAccess,
 } from "./featureAccess";
 
 const UNSETTLED_FEATURE_STATE: FeatureState = {
@@ -89,6 +89,6 @@ export function useExperimentAccess(): boolean {
   return useExperimentAccessCheck(hasExperimentAccess);
 }
 
-export function usePrivateExperimentAccess(): boolean {
-  return useExperimentAccessCheck(hasPrivateExperimentAccess);
+export function useInternalAccess(): boolean {
+  return useExperimentAccessCheck(hasInternalAccess);
 }

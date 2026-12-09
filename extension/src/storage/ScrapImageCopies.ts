@@ -36,7 +36,7 @@ export interface ImageCopy extends StoredCopySummary {
   previewByteLength?: number;
 }
 
-interface SourceRow {
+export interface SourceRow {
   src: string;
   hash: string;
 }
@@ -149,21 +149,6 @@ export async function hasImageCopy(src: string): Promise<boolean> {
       transaction.objectStore(SOURCES).getKey(src),
     );
     return key !== undefined;
-  });
-}
-
-/** The stored copy's metadata for a URL, if one is held. */
-export async function imageCopyFor(
-  src: string,
-): Promise<ImageCopy | undefined> {
-  return transact([SOURCES, COPIES], "readonly", async (transaction) => {
-    const source = (await requestResult(
-      transaction.objectStore(SOURCES).get(src),
-    )) as SourceRow | undefined;
-    if (!source) return undefined;
-    return (await requestResult(
-      transaction.objectStore(COPIES).get(source.hash),
-    )) as ImageCopy | undefined;
   });
 }
 
@@ -435,5 +420,33 @@ export async function writeImageCopyMeta(
 ): Promise<void> {
   await transact([META], "readwrite", async (transaction) => {
     transaction.objectStore(META).put({ key, value } satisfies MetaRow);
+  });
+}
+
+/** Every image URL with a copy, and the content hash it points at. */
+export async function listImageSources(): Promise<SourceRow[]> {
+  return transact(
+    [SOURCES],
+    "readonly",
+    async (transaction) =>
+      (await requestResult(
+        transaction.objectStore(SOURCES).getAll(),
+      )) as SourceRow[],
+  );
+}
+
+/** A held copy's metadata and full-quality bytes, by content hash. */
+export async function readImageCopy(
+  hash: string,
+): Promise<{ copy: ImageCopy; blob: Blob } | undefined> {
+  return transact([COPIES, BLOBS], "readonly", async (transaction) => {
+    const copy = (await requestResult(
+      transaction.objectStore(COPIES).get(hash),
+    )) as ImageCopy | undefined;
+    const row = (await requestResult(
+      transaction.objectStore(BLOBS).get(hash),
+    )) as BlobRow | undefined;
+    if (!copy || !row) return undefined;
+    return { copy, blob: row.blob };
   });
 }

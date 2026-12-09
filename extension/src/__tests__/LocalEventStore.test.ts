@@ -508,7 +508,7 @@ describe("LocalEventStore aggregates", () => {
 
     const upgradedDatabase = await new Promise<IDBDatabase>(
       (resolve, reject) => {
-        const request = fakeIndexedDB.open(DB_NAME, 16);
+        const request = fakeIndexedDB.open(DB_NAME, 17);
         request.onsuccess = () => resolve(request.result);
         request.onerror = () => reject(request.error);
       },
@@ -622,6 +622,159 @@ describe("LocalEventStore aggregates", () => {
     }
   });
 
+  it("stores batches of an import without counting them until the import finishes", async () => {
+    const store = createStore();
+    const focus = {
+      ...event("batch-focus", "navigation"),
+      ts: 1_000,
+      data: { event: "focus" },
+    };
+    const blur = {
+      ...event("batch-blur", "navigation"),
+      ts: 7_000,
+      data: { event: "blur" },
+    };
+
+    expect(await store.addImportedEventBatch([blur])).toHaveLength(1);
+    expect(await store.addImportedEventBatch([focus, blur])).toEqual([
+      expect.objectContaining({ id: "batch-focus" }),
+    ]);
+    expect(await store.getSessionStats("example.com")).toBeNull();
+
+    await store.rebuildStatsAfterImport();
+
+    expect(await store.getSessionStats("example.com")).toMatchObject({
+      totalTimeMs: 6_000,
+      sessionCount: 1,
+      eventsByType: { navigation: 2 },
+    });
+  });
+
+  it("counts a failed import's saved batches on the next start", async () => {
+    const firstDay = Date.parse("2026-07-20T12:00:00-04:00");
+    const secondDay = Date.parse("2026-07-21T12:00:00-04:00");
+    const store = createStore();
+    await store.getAllDomains();
+    await store.addImportedEventBatch([
+      {
+        ...event("partial-focus", "navigation"),
+        ts: firstDay,
+        data: { event: "focus" },
+      },
+      {
+        ...event("partial-blur", "navigation"),
+        ts: firstDay + 6_000,
+        data: { event: "blur" },
+      },
+    ]);
+    expect(await store.getSessionStats("example.com")).toBeNull();
+    (store as unknown as { db: IDBDatabase | null }).db?.close();
+
+    const restarted = createStore();
+    await restarted.addEvents([
+      {
+        ...event("live-event", "navigation"),
+        ts: secondDay,
+        data: { event: "focus" },
+      },
+    ]);
+    await waitForBackgroundDatabaseWork();
+
+    expect(await restarted.getSessionStats("example.com")).toMatchObject({
+      totalTimeMs: 6_000,
+      eventsByType: { navigation: 3 },
+      activeDayCount: 2,
+    });
+  });
+
+  it("counts live events recorded while the restart rebuild runs", async () => {
+    const firstDay = Date.parse("2026-07-20T12:00:00-04:00");
+    const secondDay = Date.parse("2026-07-21T12:00:00-04:00");
+    const thirdDay = Date.parse("2026-07-22T12:00:00-04:00");
+    const store = createStore();
+    await store.getAllDomains();
+    await store.addImportedEventBatch([
+      {
+        ...event("partial-focus", "navigation"),
+        ts: firstDay,
+        data: { event: "focus" },
+      },
+    ]);
+    (store as unknown as { db: IDBDatabase | null }).db?.close();
+
+    const restarted = createStore();
+    const internals = restarted as unknown as {
+      rebuildAggregateDays: () => Promise<void>;
+    };
+    const rebuildAggregateDays = internals.rebuildAggregateDays.bind(restarted);
+    let browsedDuringRebuild = false;
+    internals.rebuildAggregateDays = async () => {
+      if (!browsedDuringRebuild) {
+        browsedDuringRebuild = true;
+        await restarted.addEvents([
+          {
+            ...event("during-days-rebuild", "navigation"),
+            ts: thirdDay,
+            data: { event: "focus" },
+          },
+          {
+            ...event("first-visit-during-days-rebuild", "navigation"),
+            ts: thirdDay,
+            data: { event: "focus" },
+            domain: "new.example",
+            meta: {
+              ...event("first-visit-during-days-rebuild", "navigation").meta,
+              url: "https://new.example/page",
+            },
+          },
+        ]);
+      }
+      return rebuildAggregateDays();
+    };
+    await restarted.addEvents([
+      {
+        ...event("live-event", "navigation"),
+        ts: secondDay,
+        data: { event: "focus" },
+      },
+    ]);
+    await waitForBackgroundDatabaseWork();
+
+    expect(await restarted.getSessionStats("example.com")).toMatchObject({
+      eventsByType: { navigation: 3 },
+      activeDayCount: 3,
+    });
+    expect(await restarted.getSessionStats("new.example")).toMatchObject({
+      eventsByType: { navigation: 1 },
+      activeDayCount: 1,
+    });
+    expect(browsedDuringRebuild).toBe(true);
+  });
+
+  it("rebuilds on a retry that adds nothing when an earlier import stopped partway", async () => {
+    const store = createStore();
+    const focus = {
+      ...event("retry-focus", "navigation"),
+      ts: 1_000,
+      data: { event: "focus" },
+    };
+    const blur = {
+      ...event("retry-blur", "navigation"),
+      ts: 7_000,
+      data: { event: "blur" },
+    };
+
+    await store.addImportedEventBatch([focus, blur]);
+    expect(await store.addImportedEventBatch([focus, blur])).toEqual([]);
+
+    expect(await store.finishImport()).toBe(true);
+    expect(await store.getSessionStats("example.com")).toMatchObject({
+      totalTimeMs: 6_000,
+      eventsByType: { navigation: 2 },
+    });
+    expect(await store.finishImport()).toBe(false);
+  });
+
   it("restores active-day counts after a bulk import rebuilds domain stats", async () => {
     const store = createStore();
     const firstDay = Date.parse("2026-07-20T12:00:00-04:00");
@@ -672,6 +825,45 @@ describe("LocalEventStore aggregates", () => {
     const stats = await store.getSessionStats("example.com");
 
     expect(stats?.activeDayCount).toBe(2);
+  });
+});
+
+describe("LocalEventStore site deletion", () => {
+  function on(id: string, type: CollectionEvent["type"], url: string) {
+    const base = contentScriptEvent(id, type);
+    return { ...base, meta: { ...base.meta, url } };
+  }
+
+  it("deletes a site's events and its subdomains, keeps others, and recounts stats", async () => {
+    const store = createStore();
+    await store.addEvents([
+      on("a", "navigation", "https://www.chase.com/home"),
+      on("b", "cursor", "https://secure.chase.com/login"),
+      on("c", "element", "https://chase.com/offers"),
+      on("d", "cursor", "https://notchase.com/"),
+      on("e", "navigation", "https://example.com/page"),
+    ]);
+    expect((await store.getAllDomains()).map((d) => d.domain).sort()).toEqual(
+      ["chase.com", "example.com", "notchase.com", "secure.chase.com"],
+    );
+
+    const { siteCovers } = await import("../storage/siteSettings");
+    const result = await store.deleteEventsForSite((domain) =>
+      siteCovers("chase.com", domain),
+    );
+
+    expect(result).toEqual({ deleted: 3, scrapIds: ["c"] });
+    expect((await store.getAllEvents()).map((e) => e.id).sort()).toEqual([
+      "d",
+      "e",
+    ]);
+    expect((await store.getAllDomains()).map((d) => d.domain).sort()).toEqual(
+      ["example.com", "notchase.com"],
+    );
+    expect((await store.getGlobalStats())?.eventsByType).toEqual(
+      expect.objectContaining({ cursor: 1, navigation: 1 }),
+    );
+    expect((await store.getGlobalStats())?.eventsByType.element ?? 0).toBe(0);
   });
 });
 
@@ -1439,6 +1631,45 @@ describe("LocalEventStore pending uploads", () => {
     },
   );
 
+  it("pages only the events inside a time range", async () => {
+    const store = createStore();
+    await store.addEvents([
+      { ...scrapEvent("after", "https://assets.example/after.png"), ts: 5_000 },
+      { ...scrapEvent("end-a", "https://assets.example/end-a.png"), ts: 4_000 },
+      { ...scrapEvent("end-b", "https://assets.example/end-b.png"), ts: 4_000 },
+      { ...buttonScrapEvent("middle"), ts: 3_000 },
+      { ...scrapEvent("start", "https://assets.example/start.png"), ts: 2_000 },
+      {
+        ...scrapEvent("before", "https://assets.example/before.png"),
+        ts: 1_000,
+      },
+      { ...event("cursor", "cursor"), ts: 3_000 },
+    ]);
+    const range = { startTs: 2_000, endTs: 4_000 };
+
+    const first = await store.queryEventPage("element", 3, undefined, range);
+    const second = await store.queryEventPage(
+      "element",
+      3,
+      first.nextCursor!,
+      range,
+    );
+
+    expect(first.events.map(({ id }) => id)).toEqual([
+      "end-b",
+      "end-a",
+      "middle",
+    ]);
+    expect(second.events.map(({ id }) => id)).toEqual(["start"]);
+    expect(second.nextCursor).toBeNull();
+    await expect(
+      store.queryEventPage("element", 3, undefined, {
+        startTs: 4_000,
+        endTs: 2_000,
+      }),
+    ).rejects.toThrow("Invalid event page time range");
+  });
+
   it("deletes scrap events by id and leaves other events alone", async () => {
     const store = createStore();
     await store.addEvents([
@@ -1521,6 +1752,103 @@ describe("LocalEventStore pending uploads", () => {
     ]);
   });
 
+  it("reads a page's newest events of one type without counting other types", async () => {
+    const store = createStore();
+    const at = (id: string, type: CollectionEvent["type"], ts: number, url = "https://example.com/page") => ({
+      ...contentScriptEvent(id, type),
+      ts,
+      meta: { ...contentScriptEvent(id, type).meta, url },
+    });
+    await store.addEvents([
+      ...Array.from({ length: 50 }, (_, i) => at(`scroll-${i}`, "viewport", 100 + i)),
+      at("cursor-1", "cursor", 10),
+      at("cursor-2", "cursor", 20),
+      at("cursor-3", "cursor", 30),
+      at("cursor-4", "cursor", 40),
+      at("other-page", "cursor", 50, "https://example.com/other"),
+      at("other-site", "cursor", 60, "https://elsewhere.example/page"),
+    ]);
+
+    const page = await store.queryByUrl("https://example.com/page#section", {
+      type: "cursor",
+      limit: 3,
+    });
+    const site = await store.queryByDomain("example.com", {
+      type: "cursor",
+      limit: 3,
+    });
+    const everyOnPage = await store.queryByUrl("https://example.com/page", {
+      type: "cursor",
+    });
+    const window = await store.queryByUrl("https://example.com/page", {
+      type: "cursor",
+      startTs: 20,
+      endTs: 30,
+    });
+
+    expect(page.map(({ id }) => id)).toEqual(["cursor-2", "cursor-3", "cursor-4"]);
+    expect(site.map(({ id }) => id)).toEqual(["cursor-3", "cursor-4", "other-page"]);
+    expect(everyOnPage.map(({ id }) => id)).toEqual([
+      "cursor-1",
+      "cursor-2",
+      "cursor-3",
+      "cursor-4",
+    ]);
+    expect(window.map(({ id }) => id)).toEqual(["cursor-2", "cursor-3"]);
+  });
+
+  it("fills the newest-of-type lookup from version 15 history after upgrading", async () => {
+    const database = await openScrapDatabase(
+      [
+        { ...event("older", "cursor"), ts: 1_000 },
+        { ...event("newer", "cursor"), ts: 2_000 },
+        { ...event("scroll", "viewport"), ts: 3_000 },
+      ],
+      15,
+    );
+    database.close();
+
+    const store = createStore();
+    // Before the background fill reaches the end, reads walk the page.
+    const beforeFill = await store.queryByUrl("https://example.com/page", {
+      type: "cursor",
+    });
+    expect(beforeFill.map(({ id }) => id).sort()).toEqual(["newer", "older"]);
+
+    await store.ensureEventKeysBackfilled();
+    const page = await store.queryByUrl("https://example.com/page", {
+      type: "cursor",
+      limit: 1,
+    });
+    const site = await store.queryByDomain("example.com", {
+      type: "cursor",
+      limit: 5,
+    });
+
+    expect(page.map(({ id }) => id)).toEqual(["newer"]);
+    expect(site.map(({ id }) => id)).toEqual(["older", "newer"]);
+  });
+
+  it("leaves deleted events out of newest-of-type reads", async () => {
+    const store = createStore();
+    await store.addEvents([
+      { ...contentScriptEvent("kept", "element"), ts: 1, data: { kind: "image", src: "https://a.example/1.png", naturalWidth: 100, naturalHeight: 100, pageTitle: "A" } },
+      { ...contentScriptEvent("removed", "element"), ts: 2, data: { kind: "image", src: "https://a.example/2.png", naturalWidth: 100, naturalHeight: 100, pageTitle: "A" } },
+    ]);
+    await store.deleteScrapEvents(["removed"]);
+
+    const page = await store.queryByUrl("https://example.com/page", {
+      type: "element",
+      limit: 5,
+    });
+    expect(page.map(({ id }) => id)).toEqual(["kept"]);
+
+    await store.clearAll();
+    expect(
+      await store.queryByDomain("example.com", { type: "element", limit: 5 }),
+    ).toEqual([]);
+  });
+
   it("scopes page portrait cursor events by URL while domain portraits keep the domain", async () => {
     const store = createStore();
     const siblingPage = {
@@ -1581,6 +1909,28 @@ describe("LocalEventStore pending uploads", () => {
     await expect(store.getPendingEvents(100)).resolves.toEqual([
       expect.objectContaining({ id: "offline-cursor" }),
     ]);
+  });
+
+  it("reads every event exactly once across export pages", async () => {
+    const store = createStore();
+    const ids = Array.from({ length: 7 }, (_, i) => `page-event-${i}`);
+    await store.addEvents(ids.map((id) => event(id, "cursor")));
+
+    const seen: string[] = [];
+    let afterId: string | null = null;
+    let pages = 0;
+    do {
+      const page = await store.getEventPage(afterId, 3);
+      expect(page.events.length).toBeLessThanOrEqual(3);
+      seen.push(...page.events.map(({ id }) => id));
+      afterId = page.nextAfterId;
+      pages++;
+    } while (afterId !== null);
+
+    expect(seen.sort()).toEqual([...ids].sort());
+    expect(pages).toBe(3);
+    const [firstPage] = (await store.getEventPage(null, 1)).events;
+    expect((firstPage as StoredTestEvent).uploadState).toBeUndefined();
   });
 
   it("does not return trusted restored history as pending", async () => {
@@ -1797,6 +2147,28 @@ describe("LocalEventStore scrap deduplication", () => {
       "example-first",
       "other-domain",
     ]);
+  });
+
+  it("keeps a button once per day, on any page, so repeat days count", async () => {
+    const store = createStore();
+    const day = Date.UTC(2026, 10, 19, 20);
+
+    await store.addEvents([
+      { ...buttonScrapEvent("monday"), ts: day },
+      {
+        ...buttonScrapEvent("monday-other-page", "https://example.com/other"),
+        ts: day + 60_000,
+      },
+      { ...buttonScrapEvent("tuesday"), ts: day + 86_400_000 },
+    ]);
+
+    const scraps = await store.queryByType("element");
+    expect(scraps.map((storedEvent) => storedEvent.id).sort()).toEqual([
+      "monday",
+      "tuesday",
+    ]);
+    expect(await store.countEventsOfType("element")).toBe(2);
+    expect(await store.countDistinctScraps()).toBe(1);
   });
 
   it("serializes concurrent canonical checks and writes", async () => {

@@ -21,7 +21,14 @@ import {
 } from "@movement/components/ScrapCollage";
 import { toScrapItem, type ScrapRecord } from "./scrapItems";
 import { useSettledFeatureState } from "../../features/useFeatureAccess";
+import { useMeaningSearch } from "./meaning/useMeaningSearch";
+import { MeaningSearchControl } from "./meaning/MeaningSearchControl";
 import { parsePlaceHash, placeHash, type ScrapsPlace } from "./scrapsPlace";
+import {
+  closingStudios,
+  resumeStudio,
+  type ClosingStudios,
+} from "./studioResume";
 import type { CollageRecord } from "./collageRecord";
 import {
   inBackground,
@@ -76,6 +83,13 @@ export function ScrapsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
+  /**
+   * True once the archive has been gathered. Scraps collected in another tab
+   * gather it again, and the page keeps showing what it has meanwhile: taking
+   * the studio down for the reload would reopen it on the collage it was
+   * first opened with, which looked like every newer piece had vanished.
+   */
+  const [gathered, setGathered] = useState(false);
   const [mode, setMode] = useState<ScrapsMode>("browse");
   const [editing, setEditing] = useState<CollageRecord | null>(null);
   const [studioOpen, setStudioOpen] = useState(false);
@@ -123,6 +137,7 @@ export function ScrapsPage() {
   );
   // Deleting before the whole archive has loaded would miss older encounters
   // of the same scrap, which would then reappear once they arrive.
+  const ready = gathered || (!loading && !error);
   const archiveComplete = !loading && !error && nextCursor === null && !historyError;
   const [createMode, setCreateMode] = useState<
     typeof import("./CreateMode") | null
@@ -131,6 +146,8 @@ export function ScrapsPage() {
   const seed = useMemo(() => Math.floor(Date.now() / 86_400_000), []);
   const collagesFeature = useSettledFeatureState("SCRAP_COLLAGES");
   const canCreate = collagesFeature?.enabled ?? false;
+  const meaningFeature = useSettledFeatureState("SCRAP_MEANING_SEARCH");
+  const meaning = useMeaningSearch(items, meaningFeature?.enabled ?? false);
   /** The saved collage open in the studio, once it has an id to name. */
   const [openCollageId, setOpenCollageId] = useState<string | null>(null);
   /**
@@ -144,22 +161,111 @@ export function ScrapsPage() {
     if (collagesFeature && !canCreate && mode === "create") setMode("browse");
   }, [collagesFeature, canCreate, mode]);
 
+  /** The studio session on screen, read by a save that lands after it left. */
+  const studioSessionRef = useRef(studioSession);
+  studioSessionRef.current = studioSession;
+
+  /**
+   * Bumped by every place applied and every studio opened or closed, so a
+   * collage that finishes loading after a newer move is not opened over it.
+   */
+  const placeGenerationRef = useRef(0);
+
+  /** The open collage's id, read by a reopen that waited on a closing save. */
+  const openCollageIdRef = useRef<string | null>(null);
+  /**
+   * Every studio that has closed but is still storing. Reopening waits for all
+   * of them, so it reads the newest copy and no closing studio's late writes
+   * land over the reopened one's.
+   */
+  const closingRef = useRef<ClosingStudios | null>(null);
+  closingRef.current ??= closingStudios();
+  const closing = closingRef.current;
+  /** True while a collage is being read back to reopen the studio on it. */
+  const [resuming, setResuming] = useState(false);
+  /** A collage that could not be reopened, said over the collage list. */
+  const [listNotice, setListNotice] = useState<string | null>(null);
+  /** A last change that could not be stored, kept until the list has shown it. */
+  const [unsavedNotice, setUnsavedNotice] = useState<string | null>(null);
+  const unsavedNoticeShownRef = useRef(false);
+  const listShowing =
+    mode === "create" && ready && Boolean(createMode) && !resuming && !studioOpen;
+  useEffect(() => {
+    if (unsavedNotice && listShowing) unsavedNoticeShownRef.current = true;
+  }, [unsavedNotice, listShowing]);
+
   const openStudio = (record: CollageRecord | null) => {
+    placeGenerationRef.current += 1;
     if (record) inBackground(keepCollageImages(record));
     setEditing(record);
+    openCollageIdRef.current = record?.id ?? null;
     setOpenCollageId(record?.id ?? null);
     setStudioSession((value) => value + 1);
     setStudioOpen(true);
+    setResuming(false);
+    setListNotice(null);
+    if (unsavedNoticeShownRef.current) {
+      unsavedNoticeShownRef.current = false;
+      setUnsavedNotice(null);
+    }
   };
 
   const closeStudio = () => {
+    placeGenerationRef.current += 1;
     setEditing(null);
+    openCollageIdRef.current = null;
     setOpenCollageId(null);
     setStudioOpen(false);
+    setResuming(false);
+  };
+
+  /**
+   * Opens the studio on the newest stored copy of a collage, once the studio
+   * that closed last has finished storing. A collage that cannot be read back
+   * is not opened from an older copy; the list says why instead.
+   */
+  const reopenStudio = async (collageId: () => string | null) => {
+    const generation = ++placeGenerationRef.current;
+    setResuming(true);
+    setListNotice(null);
+    const { loadCollage } = await import("./collageStore");
+    const resumed = await resumeStudio({
+      closing: closing.settled(),
+      collageId,
+      load: loadCollage,
+    });
+    if (generation !== placeGenerationRef.current) return;
+    if (resumed.kind === "new") {
+      openStudio(null);
+    } else if (resumed.kind === "stored") {
+      openStudio(resumed.record);
+    } else {
+      closeStudio();
+      setListNotice(`could not open that collage — ${resumed.reason}`);
+    }
+  };
+
+  const noteStudioClosing = (stored: Promise<void>) => {
+    closing.note(stored);
+  };
+
+  /** Back to create: an open studio comes back on its newest stored copy. */
+  const enterCreate = () => {
+    if (mode === "create") return;
+    setMode("create");
+    if (studioOpen) void reopenStudio(() => openCollageIdRef.current);
+  };
+
+  const enterBrowse = () => {
+    // A reopen still reading is abandoned rather than landing after this.
+    placeGenerationRef.current += 1;
+    setResuming(false);
+    setMode("browse");
   };
 
   /** Puts the page where a URL says, loading a named collage first. */
   const applyPlace = useCallback(async (place: ScrapsPlace, creatable: boolean) => {
+    const generation = ++placeGenerationRef.current;
     if (place.mode === "browse" || !creatable) {
       setMode("browse");
       closeStudio();
@@ -174,14 +280,21 @@ export function ScrapsPage() {
       openStudio(null);
       return;
     }
+    const id = place.collage.id;
+    setResuming(true);
     const { loadCollage } = await import("./collageStore");
-    const record = await loadCollage(place.collage.id);
-    if (!record) {
-      console.warn(`No collage ${place.collage.id} to reopen; showing the list`);
+    const resumed = await resumeStudio({
+      closing: closing.settled(),
+      collageId: () => id,
+      load: loadCollage,
+    });
+    if (generation !== placeGenerationRef.current) return;
+    if (resumed.kind !== "stored") {
+      console.warn(`Collage ${id} could not be reopened; showing the list`);
       closeStudio();
       return;
     }
-    openStudio(record);
+    openStudio(resumed.record);
   }, []);
 
   // Once it is known whether collages can be made, go back to where the URL
@@ -270,12 +383,33 @@ export function ScrapsPage() {
     return () => browser.runtime.onMessage.removeListener(onMessage);
   }, []);
 
+  // On iPhone, Safari's copy of the extension and the app's share scraps.
+  // Opening the page brings in what the other one collected or deleted since
+  // their last sync, then lists the scraps again. Elsewhere nothing syncs.
+  useEffect(() => {
+    let cancelled = false;
+    browser.runtime
+      .sendMessage({ type: "SYNC_DEVICES" })
+      .then((result) => {
+        const synced =
+          typeof result === "object" && result !== null && "synced" in result
+            ? result.synced === true
+            : false;
+        if (synced && !cancelled) setRevision((value) => value + 1);
+      })
+      .catch((syncError) => {
+        console.warn("Could not sync scraps with this iPhone's other copy:", syncError);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     requestGeneration.current += 1;
     setLoading(true);
     setHistoryError(null);
-    setRecords([]);
     setNextCursor(null);
     const loadScraps = async () => {
       try {
@@ -290,6 +424,7 @@ export function ScrapsPage() {
           setRecords(response.scraps);
           setNextCursor(response.nextCursor);
           setError(null);
+          setGathered(true);
         }
       } catch (loadError) {
         const message =
@@ -459,14 +594,14 @@ export function ScrapsPage() {
             <button
               type="button"
               className={`collage-chip${mode === "browse" ? " collage-chip--active" : ""}`}
-              onClick={() => setMode("browse")}
+              onClick={enterBrowse}
             >
               browse
             </button>
             <button
               type="button"
               className={`collage-chip${mode === "create" ? " collage-chip--active" : ""}`}
-              onClick={() => setMode("create")}
+              onClick={enterCreate}
             >
               create
             </button>
@@ -474,7 +609,7 @@ export function ScrapsPage() {
         )}
       </header>
 
-      {mode === "browse" && !loading && !error && items.length > 0 && (
+      {mode === "browse" && ready && items.length > 0 && (
         <div
           className="scraps-stage"
           style={{
@@ -487,6 +622,19 @@ export function ScrapsPage() {
             seed={seed}
             showKindFilter={true}
             onDeleteScraps={archiveComplete ? deleteScraps : undefined}
+            meaningScore={meaning.scoreFor}
+            onSearchChange={
+              meaning.supported ? meaning.onSearchChange : undefined
+            }
+            searchTools={
+              meaning.supported ? (
+                <MeaningSearchControl
+                  status={meaning.status}
+                  onEnable={meaning.enable}
+                  onRemove={() => void meaning.remove()}
+                />
+              ) : undefined
+            }
           />
         </div>
       )}
@@ -497,34 +645,59 @@ export function ScrapsPage() {
         </div>
       )}
 
-      {mode === "create" && !loading && !error && createMode && (
+      {/* An open studio stays mounted while the scraps reload (as they do
+          whenever another tab collects some), or it would reopen as it was
+          when first opened and lose everything since, its link included. */}
+      {mode === "create" && ready && createMode && !resuming && (
         <createMode.CreateMode
           items={items}
           editing={editing}
           studioOpen={studioOpen}
           studioSession={studioSession}
           savedRevision={savedRevision}
-          onEdit={(record) => openStudio(record)}
+          onEdit={(record) =>
+            // While a closing studio is still storing, the list's copy may be
+            // older than what is about to land, so it is read again after.
+            closing.pending()
+              ? void reopenStudio(() => record.id)
+              : openStudio(record)
+          }
           onStartNew={() => openStudio(null)}
+          settling={closing.settled}
           onSaved={(record) => {
             inBackground(keepCollageImages(record));
-            setOpenCollageId(record.id);
+            // A studio that has been left still writes what was pending; that
+            // late save must not rename the place of a studio opened since.
+            if (studioSessionRef.current === studioSession) {
+              openCollageIdRef.current = record.id;
+              setOpenCollageId(record.id);
+            }
             setSavedRevision((value) => value + 1);
           }}
           onLeave={closeStudio}
+          onClosed={noteStudioClosing}
+          onUnsaved={({ title }) => {
+            unsavedNoticeShownRef.current = false;
+            setUnsavedNotice(
+              `could not save the last change to ${title || "untitled"}`,
+            );
+          }}
+          notice={
+            [listNotice, unsavedNotice].filter(Boolean).join("\n") || null
+          }
         />
       )}
-      {mode === "create" && !loading && !error && !createMode && (
+      {mode === "create" && ready && (!createMode || resuming) && (
         <div style={centeredMessageStyle}>
           {createError ? "collage tools could not be opened" : "opening collage tools..."}
         </div>
       )}
 
-      {loading && <div style={centeredMessageStyle}>gathering scraps...</div>}
-      {!loading && error && (
+      {!ready && loading && <div style={centeredMessageStyle}>gathering scraps...</div>}
+      {!ready && !loading && error && (
         <div style={centeredMessageStyle}>scraps could not be gathered</div>
       )}
-      {mode === "browse" && !loading && !error && items.length === 0 && (
+      {mode === "browse" && ready && !loading && items.length === 0 && (
         <div style={centeredMessageStyle}>
           nothing has washed up yet - browse a while
         </div>

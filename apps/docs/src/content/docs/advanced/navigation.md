@@ -2,7 +2,7 @@
 title: "Navigation & SPAs"
 description: "How playhtml handles client-side navigation: React Router, Next.js, Astro ViewTransitions, htmx boost, Turbo."
 sidebar:
-  order: 4
+  order: 6
 ---
 
 playhtml works out of the box on full-page-reload sites. For single-page apps (SPAs) and frameworks with client-side navigation (React Router, Next.js, Astro ViewTransitions, htmx boost, Turbo), you'll want the patterns on this page so cursors, rooms, and element handlers stay consistent across navigation.
@@ -142,6 +142,23 @@ The default auto-detection handles this because Astro fires `popstate`. You only
 ## Events
 
 - `playhtml:navigated`: fires on `document` after each successful navigation handling, with `event.detail.room` set to the current room ID.
+- `playhtml:loading-change`: fires on `document` whenever `playhtml.isLoading` changes, with `event.detail.isLoading`.
+
+## Waiting for the new room
+
+When navigation moves to a different room, playhtml has to load that room's data before its elements are live. While it loads:
+
+- `playhtml.isLoading` is `true`, and in React so is `usePlayContext().isLoading`.
+- `playhtml.ready` is a new promise that resolves once the new room has synced.
+
+If you call `handleNavigation()` yourself, its promise also resolves once the new room has synced. Code elsewhere should read `playhtml.ready` again rather than reuse a promise it saved earlier, because the saved one already resolved for the old room:
+
+```js
+// Somewhere that didn't trigger the navigation
+await playhtml.ready; // the current room's data is in
+```
+
+Navigating within the same room changes neither.
 
 ## Handles held across navigation
 

@@ -1,5 +1,73 @@
 # Change Log
 
+## 2.17.0
+
+### Minor Changes
+
+- aaba74d: Removed the `debounceMs` element option and `setDataDebounced`, which never had any effect; delete them from your code if TypeScript flags them.
+
+### Patch Changes
+
+- cc47b96: `can-mirror` elements now share presence only while someone is hovering or focusing them, instead of publishing an idle `{ hover: false, focus: false }` for every element on load. Pages with hundreds of mirrored elements no longer hit the element presence limit, so hover and focus sync on every element again, and the "Element awareness exceeded 8 shards" console error is logged once instead of on every hover.
+- 433b275: Each playhtml element's random `--jiggle-delay` animation offset is now a valid value, so the staggered jiggle actually applies in browsers. `can-mirror` treats it as local to each visitor: it isn't shared or saved, and applying someone else's styles keeps your own offset.
+- 0158f72: `can-mirror` sends and computes much less. Typing in an input inside a mirrored element now syncs only that input's value, instead of re-sending the whole element on every keystroke (about 38KB per key with 200 siblings, now a few dozen bytes). Adding or removing a child syncs only the children that changed, instead of the whole list, and adding many children at once no longer freezes the page (200 appends went from about 1s to about 40ms).
+- 597445b: When a `can-mirror` element contains other playhtml elements, updates to the outer element no longer rebuild every inner element's handler. Inner elements that are still bound just re-apply their own shared data, which cuts the work done on each update of the outer element by about a third on a page with 200 nested elements.
+- ca14850: Cursor and cursor chat fixes: typing in a page's own fields no longer opens cursor chat, chat shows `<` and `&` as typed, cursors no longer flicker on scrolled pages or ignore a zone's own cursor styles, and teardown removes the `window.cursors` it installed and restores the page cursor.
+- 9c31f89: playhtml now ships a single-file browser build (`dist/playhtml.browser.js`) and points the package's `jsdelivr` and `unpkg` fields at it, so `import { playhtml } from "https://cdn.jsdelivr.net/npm/playhtml/dist/playhtml.es.js"` works directly in a `<script type="module">`. The default stylesheet also loads from jsDelivr instead of unpkg. Bundlers and npm installs keep using the existing code-split build.
+- 1879b6e: When someone changes their color, everyone else now sees their cursor redrawn in the new color right away.
+- a8fb827: Fix a room reset (an admin hard reset or compaction) getting undone right away. When the server reset a room, the old connection could reconnect on its own with the page's pre-reset copy of the room before playhtml swapped in a fresh one, which merged all the deleted history back into the room and stopped it from saving. playhtml now drops the old connection before it records the new reset.
+- 1ee1b8b: Setup and dev tools fixes: playhtml starts when `localStorage` is blocked, a built-in capability given its own update callback now sets up (which fixes `<CanHoverElement>` in `@playhtml/react`), dev mode cleans up on teardown, and `listSharedElements()` reports `shared="ro"` as read-only.
+- 10044b9: In `developmentMode`, playhtml now warns once for each element that has no `id` or `selector-id`. Those elements get an id from a hash of their HTML, so any change to their markup loses their saved data, and the warning names the element so you can add an `id`. playhtml also does less work per update: reading shared element and page data no longer throws and catches an error internally on every remote change, and each cursor frame now checks only the people it came from for expired presence, leaving everyone else to the once-a-second check.
+- aaba74d: Teardown and listener fixes: `deleteElementData` and `resetPlayHTML()` now fully tear down elements and play event listeners, `element.reset()` restores the default data, `can-mirror` and `can-hover` remove their listeners, `can-grow` shows the not-allowed cursor at its maximum size, and a throwing listener no longer stops the others.
+- Updated dependencies [cc47b96]
+- Updated dependencies [433b275]
+- Updated dependencies [0158f72]
+- Updated dependencies [aaba74d]
+- Updated dependencies [1ee1b8b]
+- Updated dependencies [aaba74d]
+  - @playhtml/common@0.12.0
+
+## 2.16.0
+
+### Minor Changes
+
+- e82fb56: `playhtml.isLoading` and `playhtml.ready` now follow room switches. When client-side navigation moves to a different room (or the server resets the room), `isLoading` turns `true` and `ready` becomes a new promise until the new room has synced, instead of reporting the old room as ready while the new one is still loading. playhtml also dispatches a `playhtml:loading-change` event on `document` whenever `isLoading` flips. In React, `usePlayContext().isLoading` follows the same switch.
+
+  This also fixes loading styles that never applied: `loading-behavior="hidden"`, `loading-behavior="animate"` on custom elements, and `loading-style="pulse"` / `"breathing"` now take effect while an element loads. Setting `loading-style` or `loading-class` on a custom element (`can-play`, `withSharedState`) now turns its loading treatment on; before, custom elements ignored them unless `loading-behavior` was also set.
+
+- cfa607a: Adds `playhtml.people`, one place to see who's here and what they're doing. `playhtml.people.everyone` is everyone on the page (including you) as `Person` objects, `{ pid, name, color, isMe, presence }`. `people.me` is you: set `me.name` or `me.color` to save and show a new name or color. `people.setMyPresence(key, value)` sets one key of your page presence (`null` clears it), and `people.onChange(keys?, callback)` calls back now and when people join, leave, change their name or color, or change the watched presence keys. Cursor moves are skipped unless you pass `"cursor"`, and each person's cursor is at `person.presence.cursor`. Presence rooms expose the same API at `room.people`.
+
+  Elements use the same names. Give an element a `defaultPresence`, then read `everyone` and `me` and call `setMyPresence(value)` (or a mutator, like `setData`) in its callbacks. Handles add `everyone`, `me`, `setMyPresence()`, and `onEveryoneChange(keys?, callback)`, which works before the element exists. In React, `usePeople(keys?)` returns `{ everyone, me, setMyPresence }`, the same object is on `usePlayContext().people`, and `withSharedState` / `<CanPlayElement>` take `defaultPresence` and pass `everyone`, `me`, and `setMyPresence` to render.
+
+  Presence views and the presence objects passed to `shouldRenderCursor` / `getCursorStyle` now include `user` (`{ pid, name, color, isMe }`), and `onProximityEntered` receives it as a fourth argument. `user`, `playerIdentity`, `cursor`, and `isMe` are reserved presence keys. The earlier names keep working as deprecated aliases: `playhtml.users`, the `User` type, `playhtml.presence`, `room.presence`, `useUsers`, `usePresence`, `useCursorPresences`, `usePlayerIdentity`, `getMyPlayerIdentity`, `playerIdentity` on views, and the element `live` / `users` / `setLive` and awareness names. Nothing about stored or synced data changes.
+
+### Patch Changes
+
+- 3c3fe69: Person colors now read back as hex. New identities save their default colors as `#rrggbb` instead of `hsl()`, and `playhtml.people` (`me.color` and each person's `color`), the deprecated `playhtml.users`, `window.cursors.color` and cursor color events convert colors saved as `hsl()` or `rgb()` to hex. You can pass a person's color straight to `<input type="color">`, which only accepts hex. See-through colors keep their alpha as `#rrggbbaa`. Adds a `toHexColor()` helper to `@playhtml/common`.
+- aae4796: Idle and background tabs send far less presence traffic. A tab now re-announces its presence once a minute instead of every 10 seconds, and stops while it is hidden, so a page nobody is actively using can go quiet. A hidden tab drops out of other people's presence after about two and a half minutes and reappears when it becomes visible. Cursor positions are no longer sent while nobody else is in the room; your cursor is sent as soon as someone joins.
+- ecbcb0b: Person names are now trimmed and capped at 32 characters, and a blank name clears it. This applies when you set `people.me.name` and when reading names from other people or older saved identities. Setting `people.me.color` to something that isn't a CSS color (like `"banana"` or `"inherit"`) now throws an error and keeps the old color, and a saved color that isn't valid is replaced with a new default on load. Adds `normalizePersonName` and `isValidPersonColor` helpers to `@playhtml/common`.
+- Updated dependencies [3c3fe69]
+- Updated dependencies [cfa607a]
+- Updated dependencies [ecbcb0b]
+  - @playhtml/common@0.11.0
+
+## 2.15.1
+
+### Patch Changes
+
+- 429e950: Avoid rendering live elements twice when a user's name, color, or identity changes.
+- bd63ccf: Elements and page data keep syncing when several people create them at the same moment. Before, if a shared element first appeared on multiple pages at once (for example, a React `withSharedState` component that mounts after shared state changes), some pages would stop seeing updates and their own changes would not reach anyone else. The same could happen to a `createPageData` channel opened on several pages at once. Those pages now switch to the shared copy and stay in sync.
+- 3c05934: The cursor client can now tell you whose cursor is drawn at a point on screen (`getCursorIdAt(x, y, slop)`). Other people's cursors ignore pointer events, so this lets a tap or click pick a person, for example to open a menu next to their cursor on a phone.
+- 1ab8866: Less network traffic and a smaller download. `setData` on a list now sends only the items that changed, so editing one entry in a long list no longer resends the whole list or grows the room's saved history by a full copy each time. Rapid `setData` calls, such as updates on every pointer move, are batched into at most 20 messages a second; the first change still goes out right away. The build is minified with source maps, and the cursor code only downloads on pages that enable cursors, which cuts the default download from 110 KB to 65 KB gzipped.
+- b619ac1: Fix the `PlayEvent.onEvent` type so listeners receive the dispatched `eventPayload` directly, matching what playhtml already passes at runtime. Typed listeners such as `onEvent: ({ emoji }: { emoji: string }) => ...` now type-check without casts.
+- ab3a57c: Reduce page setup and navigation work on pages with many elements unrelated to PlayHTML.
+- d294c84: Clearing a cursor render filter with `configure({ shouldRenderCursor: undefined })` now shows previously hidden remote cursors right away instead of waiting for their next movement.
+- 95d2dbc: Avoid rebuilding the room's user list when updating elements without local or remote live state.
+- bfe0120: Reconnects are steadier. After a room is reset, a reconnecting page now always sends the room's latest reset marker, even when the browser blocks localStorage, and a fresh page that joins with an older marker stays connected instead of reloading its room. Presence reconnects are spread out over a few seconds after a server restart, and other people's cursors stay put through a brief reconnect instead of fading out and back in.
+- Updated dependencies [1ab8866]
+- Updated dependencies [b619ac1]
+  - @playhtml/common@0.10.1
+
 ## 2.15.0
 
 ### Minor Changes

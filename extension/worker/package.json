@@ -10,22 +10,17 @@
     "secret": "wrangler --config wrangler.toml secret",
     "secrets": "wrangler --config wrangler.toml secret list",
     "test": "vitest run",
-    "test:db": "../../supabase/tests/page_metadata_history_atomic.test.sh",
+    "test:db": "../../supabase/tests/page_metadata_history_atomic.test.sh && ../../supabase/tests/participant_events_restore.test.sh && ../../supabase/tests/page_events_page.test.sh",
     "upload-internet-map": "./scripts/upload-internet-map.sh"
   },
   "dependencies": {
     "@playhtml/extension-types": "workspace:*",
-    "@react-email/components": "^0.0.31",
-    "@react-email/render": "^1.0.5",
     "@supabase/supabase-js": "^2.39.0",
-    "react": "^18.3.1",
-    "react-dom": "^18.3.1",
     "resend": "^6.9.2",
     "tldts": "^7.0.19"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20240208.0",
-    "@types/react": "^18.3.17",
     "miniflare": "^4.20260409.0",
     "vitest": "^2.1.8",
     "wrangler": "^4.81.1"

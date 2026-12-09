@@ -2,6 +2,7 @@
 // ABOUTME: the namespaces a message touched, replaying snapshots to subscribers.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { PRESENCE_STALE_MS } from "../presence-utils";
 import type { PresenceServerMessage } from "@playhtml/common";
 import { PEER_SYNC_GRACE_MS, PeerStore } from "../peer-store";
 import { RealtimePresenceTransport } from "../presence-transport";
@@ -357,10 +358,69 @@ describe("PeerStore", () => {
 
     // No further message arrives (killed tab). After the window, the periodic
     // sweep drops the stale channel; identity (unstamped) survives.
-    vi.advanceTimersByTime(31_000);
+    vi.advanceTimersByTime(PRESENCE_STALE_MS + 1_000);
     const ghost = store.getPeers().get("conn-ghost")!;
     expect("presence:status" in ghost).toBe(false);
     expect("identity" in ghost).toBe(true);
+  });
+
+  it("prunes a touched peer's already-stale channels on the message that folds them", () => {
+    const source = makeSource();
+    const store = new PeerStore(source);
+    const cb = vi.fn();
+    store.subscribe("presence", cb);
+    cb.mockClear();
+    source.emit({
+      type: "presence-changes",
+      updates: {
+        "conn-late": {
+          identity: identity("pk_late"),
+          "presence:status": { at: Date.now() - PRESENCE_STALE_MS - 1, value: { t: 1 } },
+        },
+      },
+      removes: {},
+    });
+    const peer = store.getPeers().get("conn-late")!;
+    expect("presence:status" in peer).toBe(false);
+    expect("identity" in peer).toBe(true);
+    expect(cb).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves untouched stale peers to the sweep instead of pruning them on every message", () => {
+    const source = makeSource();
+    const store = new PeerStore(source);
+    const start = Date.now();
+    source.emit({
+      type: "presence-sync",
+      peers: {
+        "conn-quiet": {
+          identity: identity("pk_quiet"),
+          "presence:status": { at: start, value: { t: 1 } },
+        },
+      },
+    });
+    const cb = vi.fn();
+    store.subscribe("presence", cb);
+    cb.mockClear();
+
+    // The quiet peer ages out between sweep ticks; another peer's cursor frame
+    // arrives before the next tick.
+    vi.setSystemTime(start + PRESENCE_STALE_MS + 1);
+    source.emit({
+      type: "presence-changes",
+      updates: { "conn-busy": { cursor: { at: Date.now(), value: { x: 1, y: 1 } } } },
+      removes: {},
+    });
+    expect("presence:status" in store.getPeers().get("conn-quiet")!).toBe(true);
+    expect(cb).not.toHaveBeenCalled();
+
+    // The next sweep tick expires it and notifies, as it would for a silent room.
+    vi.advanceTimersByTime(1_000);
+    const quiet = store.getPeers().get("conn-quiet")!;
+    expect("presence:status" in quiet).toBe(false);
+    expect("identity" in quiet).toBe(true);
+    expect("cursor" in store.getPeers().get("conn-busy")!).toBe(true);
+    expect(cb).toHaveBeenCalledTimes(1);
   });
 
   it("does not notify when a periodic sweep expires nothing", () => {
@@ -374,7 +434,7 @@ describe("PeerStore", () => {
     store.subscribe("presence", cb);
     cb.mockClear();
     // Advancing time with only an unstamped identity channel expires nothing.
-    vi.advanceTimersByTime(31_000);
+    vi.advanceTimersByTime(PRESENCE_STALE_MS + 1_000);
     expect(cb).not.toHaveBeenCalled();
   });
 

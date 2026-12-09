@@ -266,14 +266,15 @@ When set, every clone is appended to this container element instead of being ins
 
 ### Deleting clones
 
-To delete a clone and remove it from shared state, call `playhtml.deleteElementData("can-duplicate", cloneId)` and remove the element from the DOM:
+The list of clone ids is stored on the trigger element, keyed by the trigger's id. To delete all of its clones for everyone, remove them from the DOM and call `playhtml.deleteElementData("can-duplicate", triggerId)`:
 
 ```js
-document.querySelectorAll("[id^='bunny-template-']").forEach((el) => {
-  playhtml.deleteElementData("can-duplicate", el.id);
-  el.remove();
-});
+document.querySelectorAll("[id^='bunny-template-']").forEach((el) => el.remove());
+playhtml.deleteElementData("can-duplicate", "clone-btn");
+playhtml.setupPlayElement(document.getElementById("clone-btn"));
 ```
+
+`deleteElementData` also detaches the trigger, so the last line sets it up again to keep cloning.
 
 ### Reset
 
@@ -283,15 +284,15 @@ No built-in reset shortcut. Deleting all clones (as above) is the equivalent.
 
 ## `can-hover`
 
-Surfaces hover state from any visitor on the page. This is **presence-only** — state is not persisted and clears when a user leaves.
+Surfaces hover state from any visitor on the page. This is **presence-only** — state is not persisted and clears when that person leaves.
 
 **Guide page:** [can-hover](/docs/capabilities/#can-hover)
 
 ### Data
 
-`can-hover` stores no persistent shared data. Hover state is transmitted as ephemeral live user data scoped to this element.
+`can-hover` stores no persistent shared data. Hover state is element presence: each person's `{ hover: boolean }` on this element, gone when they leave.
 
-**Awareness shape (per visitor):** `{ hover: boolean }`
+**Presence shape (per person):** `{ hover: boolean }`
 
 ### DOM effect
 
@@ -334,7 +335,7 @@ Syncs an element's **attributes**, **direct child list**, and **form / contented
 | Contenteditable content | Yes, via `input` and `change` events |
 | Descendant mutations (arbitrary depth) | **No** — `can-mirror` only observes the element itself, not its subtree |
 
-Ephemeral attributes (`data-playhtml-hover`, `data-playhtml-focus`) are not stored in the shared snapshot. They are driven by live user state instead.
+Ephemeral attributes (`data-playhtml-hover`, `data-playhtml-focus`) are not stored in the shared snapshot. They are driven by presence instead.
 
 ### Data
 

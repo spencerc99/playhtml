@@ -1,6 +1,8 @@
 // ABOUTME: Background service worker — holds the extension-origin event store and
 // ABOUTME: coordinates event writes, uploads, and data reads for all extension surfaces
 import browser from 'webextension-polyfill'
+import { relaySameDocumentNavigations } from '../utils/sameDocumentNavigation'
+import type { Alarms } from 'webextension-polyfill'
 import { scrapEncounterDay } from '@movement/utils/scrapEncounterDay'
 import type { ScrapSource } from '@movement/utils/scrapPhotoGroups'
 import { LocalEventStore } from '../storage/LocalEventStore'
@@ -11,8 +13,18 @@ import type {
   WalkingRecordTraceTarget,
 } from '../storage/LocalEventStore'
 import { uploadEvents } from '../storage/sync'
-import { fetchEventsByPid } from '../storage/restore'
-import type { CollectionEvent } from '@playhtml/extension-types'
+import { restoreEventsFromServer } from '../storage/restore'
+import {
+  getValidEventTypes,
+  type CollectionEvent,
+  type CollectionEventType,
+} from '@playhtml/extension-types'
+import {
+  FETCH_SERVER_EVENTS_MESSAGE,
+  fetchRecentServerEvents,
+} from '../storage/historyLoader'
+import { formatUrlHashes, parseUrlHashes } from '../utils/pageEventUrls'
+import { removeSiteMigrationMarkers } from '../storage/siteMigrationMarkers'
 import type { ScrapEventData, ScrapPosition } from '../collectors/types'
 import { getScrapKey } from '../collectors/scrapUtils'
 import {
@@ -21,16 +33,24 @@ import {
   supportsSharedCollection,
 } from '../collectors/modes'
 import {
+  SITE_SETTINGS_KEY,
+  normalizeSiteHost,
+  parseSiteSettings,
+  siteCovers,
+  siteLevelFor,
+} from '../storage/siteSettings'
+import { deleteSiteEventsFromServer } from '../storage/siteDelete'
+import {
   ensurePlayerIdentity,
   getPlayerProfile,
   getPublicPlayerIdentity,
+  getStoredPlayerIdentity,
   recordDiscoveredSite,
 } from '../storage/playerIdentity'
 import { syncStoredPlayerColor } from '../storage/playerColor'
 import { VERBOSE } from '../config'
-import { gzipEventExport, gunzipToString } from '../utils/dataTransfer'
+import { EXPORT_PAGE_SIZE } from '../utils/dataTransfer'
 import { normalizeUrl, extractDomain } from '../utils/urlNormalization'
-import { FRAME_ACTIVITY_MESSAGE } from '../features/frameActivity'
 import {
   loadState,
   saveState,
@@ -75,6 +95,12 @@ import {
   updateSlowModeRide,
 } from '../features/slowMode/slowMode'
 import { initSlowModeInterception } from '../features/slowMode/slowModeBackground'
+import {
+  DEVICE_SYNC_ALARM,
+  DEVICE_SYNC_PERIOD_MINUTES,
+  recordScrapDeletions,
+} from '../sync/deviceSync'
+import { sharedContainer, syncDevices } from '../sync/deviceSyncRuntime'
 import { isHostedCommuteUrl } from '../features/slowMode/slowModeHostedBridge'
 import {
   ALLOW_LOCAL_SESSION_SCRAPS_PAGES,
@@ -204,6 +230,7 @@ function toScrapRecord(event: CollectionEvent): ScrapRecord | undefined {
     domain: event.domain,
     pageUrl: event.meta.url,
     ts: event.ts,
+    encounterDay: scrapEncounterDay(event.ts, event.meta.tz),
     pageTitle: data.pageTitle,
     ...(data.faviconUrl ? { faviconUrl: data.faviconUrl } : {}),
     ...(data.position ? { position: data.position } : {}),
@@ -215,7 +242,6 @@ function toScrapRecord(event: CollectionEvent): ScrapRecord | undefined {
         ...base,
         kind: data.kind,
         src: data.src,
-        encounterDay: scrapEncounterDay(event.ts, event.meta.tz),
         ...(data.contentHash ? { contentHash: data.contentHash } : {}),
         ...(data.alt ? { alt: data.alt } : {}),
         naturalWidth: data.naturalWidth,
@@ -258,8 +284,12 @@ function toScrapRecord(event: CollectionEvent): ScrapRecord | undefined {
 }
 
 const store = new LocalEventStore()
-const imageFingerprints = new ImageFingerprints(store)
 const imageCopier = new ImageCopier(store)
+// The fingerprint pass hands its downloads to the copier, so a new image
+// scrap is downloaded once for both.
+const imageFingerprints = new ImageFingerprints(store, (src, image) =>
+  imageCopier.handDownload(src, image),
+)
 
 const LOCAL_RAW_EVENT_RETENTION_ENABLED = false
 const LOCAL_RAW_EVENT_RETENTION_DAYS = 30
@@ -310,17 +340,49 @@ async function getExtensionLocalUsageBytes(): Promise<number | null> {
   return usageParts.reduce((sum, bytes) => sum + bytes, 0)
 }
 
-async function flushPendingUploads(): Promise<void> {
+function isCollectionEventType(value: unknown): value is CollectionEventType {
+  return (
+    typeof value === 'string' &&
+    (getValidEventTypes() as string[]).includes(value)
+  )
+}
+
+let uploadFlush: Promise<void> | null = null
+let uploadFlushFollowUp: Promise<void> | null = null
+
+// Single-flight: every tab asks for a flush, and two concurrent drains would
+// read and upload the same pending events. A request that arrives during a
+// drain shares one follow-up drain that starts after the current one ends.
+function flushPendingUploads(): Promise<void> {
+  if (!uploadFlush) {
+    uploadFlush = drainPendingUploads().finally(() => {
+      uploadFlush = null
+    })
+    return uploadFlush
+  }
+  uploadFlushFollowUp ??= uploadFlush.then(() => {
+    uploadFlushFollowUp = null
+    return flushPendingUploads()
+  })
+  return uploadFlushFollowUp
+}
+
+async function drainPendingUploads(): Promise<void> {
   try {
     const pending = await store.getPendingEvents(500)
     if (pending.length === 0) return
 
     const types = Array.from(new Set(pending.map((e) => e.type)))
     const keys = types.map((t) => collectionModeStorageKey(t))
-    const result = await browser.storage.local.get(keys)
+    const result = await browser.storage.local.get([...keys, SITE_SETTINGS_KEY])
 
+    const siteSettings = parseSiteSettings(result[SITE_SETTINGS_KEY])
     const uploadable = pending.filter((e) => {
       if (!supportsSharedCollection(e.type)) return false
+      // Sites set to "just me" (or off) keep their events on this device.
+      if (siteLevelFor(siteSettings, e.meta?.url ?? '') !== 'everyone') {
+        return false
+      }
       const mode = normalizeCollectionMode(
         e.type,
         result[collectionModeStorageKey(e.type)],
@@ -332,7 +394,9 @@ async function flushPendingUploads(): Promise<void> {
       await uploadEvents(uploadable)
     }
 
-    // Mark all pending events uploaded (local-mode events are marked too so they don't pile up)
+    // Mark all pending events uploaded. Local-mode events and batches the
+    // worker rejected outright are marked too: they stay in local history
+    // but are not sent again.
     await store.markEventsAsUploaded(pending.map((e) => e.id))
   } catch (e) {
     console.error('[Background] flushPendingUploads error:', e)
@@ -381,6 +445,24 @@ async function runLocalRetention(
   }
 }
 
+let identityInitialization: Promise<void> | null = null
+
+// Creating an alarm replaces any alarm with the same name and restarts its
+// schedule. The service worker starts often, so alarms are created only when
+// missing or when their period changed; otherwise long-period alarms would be
+// pushed back on every start and rarely fire.
+function ensureAlarm(name: string, info: Alarms.CreateAlarmInfoType): void {
+  browser.alarms
+    .get(name)
+    .then((existing) => {
+      if (existing && existing.periodInMinutes === info.periodInMinutes) return
+      browser.alarms.create(name, info)
+    })
+    .catch((e) => {
+      console.error(`[Background] failed to schedule alarm ${name}:`, e)
+    })
+}
+
 export default defineBackground(() => {
   // Storage durability is provided by the `unlimitedStorage` permission
   // declared in wxt.config.ts — Chromium's quota manager exempts extensions
@@ -413,6 +495,12 @@ export default defineBackground(() => {
     }
   })
 
+  // Single-page apps change URL through the History API, which the content
+  // script cannot observe from its isolated world.
+  relaySameDocumentNavigations(browser.webNavigation, (tabId, message, options) =>
+    browser.tabs.sendMessage(tabId, message, options),
+  )
+
   // Extension lifecycle
   browser.runtime.onInstalled.addListener((details) => {
     if (details.reason === 'install') {
@@ -420,17 +508,28 @@ export default defineBackground(() => {
         console.warn('Failed to record extension install time', e)
       })
       // First time installation - setup default identity
-      initializePlayerIdentity().then(() => initializeIdentityServices())
-      // Open setup page in a new tab
-      const url = browser.runtime.getURL('setup.html')
-      browser.tabs.create({ url }).catch((e) => {
-        console.warn('Failed to open setup page on install', e)
-      })
+      initializePlayerIdentity()
+        .then(() => runDeviceSyncPass())
+        .then((synced) => {
+          initializeIdentityServices()
+          // On iPhone, the other copy of the extension may already be set up;
+          // taking its identity means there is nothing left to set up here.
+          if (synced?.adoptedIdentity) return
+          const url = browser.runtime.getURL('setup.html')
+          browser.tabs.create({ url }).catch((e) => {
+            console.warn('Failed to open setup page on install', e)
+          })
+        })
     } else if (details.reason === 'update') {
       // Extension updated — ensure key is upgraded, then sync
       initializePlayerIdentity().then(() => initializeIdentityServices())
       grandfatherNewTabTakeover(details.previousVersion).catch((e) => {
         console.warn('Failed to carry over the new tab preference', e)
+      })
+      // Earlier versions wrote a migration marker for every site visited;
+      // they are removed once, on the first update that no longer writes them.
+      removeSiteMigrationMarkers(browser.storage.local).catch((e) => {
+        console.warn('Failed to remove site migration markers', e)
       })
     } else {
       initializePlayerIdentity().then(() => initializeIdentityServices())
@@ -440,23 +539,36 @@ export default defineBackground(() => {
   // Set up 5-minute milestone check alarm (backstop for non-navigation
   // milestones like cursor distance and screen time). Domain milestones
   // additionally fire on navigation — see scheduleMilestoneCheck.
-  browser.alarms.create('checkMilestones', { periodInMinutes: 5 })
-  browser.alarms.create(FEATURE_ACCESS_REFRESH_ALARM, { periodInMinutes: 60 })
+  ensureAlarm('checkMilestones', { periodInMinutes: 5 })
+  ensureAlarm(FEATURE_ACCESS_REFRESH_ALARM, { periodInMinutes: 60 })
   // Copies images for scraps collected before local copies existed. The pass
   // finishes once; later alarms only read that it is done.
-  browser.alarms.create(IMAGE_COPY_BACKFILL_ALARM, {
+  ensureAlarm(IMAGE_COPY_BACKFILL_ALARM, {
     delayInMinutes: 1,
     periodInMinutes: 10,
   })
+  sharedContainer()
+    .then(async (shared) => {
+      if (!shared) return
+      ensureAlarm(DEVICE_SYNC_ALARM, {
+        delayInMinutes: 1,
+        periodInMinutes: DEVICE_SYNC_PERIOD_MINUTES,
+      })
+      // The identity is settled first, so a sync that takes the other side's
+      // identity is never overwritten by one minted here a moment later.
+      await initializePlayerIdentity()
+      return runDeviceSyncPass({ skipIfRanWithinMs: 2 * 60 * 1000 })
+    })
+    .catch((e) => console.warn('[Background] device sync startup error:', e))
   if (LOCAL_RAW_EVENT_RETENTION_ENABLED) {
-    browser.alarms.create(LOCAL_RETENTION_ALARM, {
+    ensureAlarm(LOCAL_RETENTION_ALARM, {
       periodInMinutes: LOCAL_RETENTION_ALARM_PERIOD_MINUTES,
     })
   }
 
   browser.alarms.onAlarm.addListener(async (alarm) => {
     if (alarm.name === 'checkMilestones') {
-      await runMilestoneCheck()
+      await runGuardedMilestoneCheck()
       return
     }
 
@@ -467,6 +579,11 @@ export default defineBackground(() => {
 
     if (alarm.name === IMAGE_COPY_BACKFILL_ALARM) {
       await imageCopier.backfill()
+      return
+    }
+
+    if (alarm.name === DEVICE_SYNC_ALARM) {
+      await runDeviceSyncPass()
       return
     }
 
@@ -486,38 +603,51 @@ export default defineBackground(() => {
 
   // Single-flight + 1s trailing debounce. Rapid navigation events coalesce
   // into one check, and we never run two checks concurrently (the function
-  // reads-modifies-writes shared state).
+  // reads-modifies-writes shared state). The milestone alarm goes through the
+  // same guard.
   let milestoneCheckRunning = false
   let milestoneCheckQueued = false
   let milestoneCheckTimer: ReturnType<typeof setTimeout> | null = null
   function scheduleMilestoneCheck() {
     if (milestoneCheckTimer) return
-    milestoneCheckTimer = setTimeout(async () => {
+    milestoneCheckTimer = setTimeout(() => {
       milestoneCheckTimer = null
-      if (milestoneCheckRunning) {
-        milestoneCheckQueued = true
-        return
-      }
-      milestoneCheckRunning = true
-      try {
-        await runMilestoneCheck()
-      } finally {
-        milestoneCheckRunning = false
-        if (milestoneCheckQueued) {
-          milestoneCheckQueued = false
-          scheduleMilestoneCheck()
-        }
-      }
+      runGuardedMilestoneCheck().catch((e) => {
+        console.error('[Background] milestone check error:', e)
+      })
     }, 1000)
   }
 
-  // Ensure player identity has an ECDSA keypair.
-  async function initializePlayerIdentity() {
-    try {
-      await ensurePlayerIdentity()
-    } catch (error) {
-      console.error('Failed to initialize player identity:', error)
+  async function runGuardedMilestoneCheck() {
+    if (milestoneCheckRunning) {
+      milestoneCheckQueued = true
+      return
     }
+    milestoneCheckRunning = true
+    try {
+      await runMilestoneCheck()
+    } finally {
+      milestoneCheckRunning = false
+      if (milestoneCheckQueued) {
+        milestoneCheckQueued = false
+        scheduleMilestoneCheck()
+      }
+    }
+  }
+
+  // Ensure player identity has an ECDSA keypair. Single-flight, because
+  // install and the startup device sync both ask at once, and two callers
+  // would each mint a different identity.
+  function initializePlayerIdentity() {
+    identityInitialization ??= ensurePlayerIdentity()
+      .then(() => undefined)
+      .catch((error) => {
+        console.error('Failed to initialize player identity:', error)
+      })
+      .finally(() => {
+        identityInitialization = null
+      })
+    return identityInitialization
   }
 
   // Sync participant identity color to server on startup.
@@ -558,6 +688,30 @@ export default defineBackground(() => {
     ])
   }
 
+  // Shares identity, history, scraps and collages with the other copy of the
+  // extension on this iPhone (Safari's, or the one inside the app). A no-op
+  // everywhere else.
+  async function runDeviceSyncPass(
+    options: { skipIfRanWithinMs?: number } = {},
+  ) {
+    try {
+      const result = await syncDevices(store, options)
+      if (!result) return null
+      if (result.adoptedIdentity) await initializeIdentityServices()
+      if (result.importedScraps.length > 0) {
+        imageCopier.noteCollected(result.importedScraps)
+        await imageFingerprints.process(result.importedScraps).catch(() => {})
+        await browser.runtime
+          .sendMessage({ type: 'SCRAP_PHOTOS_UPDATED' })
+          .catch(() => {})
+      }
+      return result
+    } catch (e) {
+      console.warn('[Background] device sync failed:', e)
+      return null
+    }
+  }
+
   updateExperimentBadge().catch(() => {})
 
   browser.storage.onChanged?.addListener((changes, areaName) => {
@@ -567,6 +721,11 @@ export default defineBackground(() => {
         changes[FEATURE_OVERRIDES_STORAGE_KEY])
     ) {
       updateExperimentBadge().catch(() => {})
+    }
+    // Finishing setup here is what the other copy of the extension on this
+    // iPhone waits for, so it hears now rather than on the next alarm.
+    if (areaName === 'local' && changes.onboarding_complete?.newValue) {
+      runDeviceSyncPass().catch(() => {})
     }
   })
 
@@ -589,17 +748,6 @@ export default defineBackground(() => {
   // Cross-site messaging coordination
   browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const reply = sendResponse as (response?: any) => void
-    if (message.type === FRAME_ACTIVITY_MESSAGE) {
-      // Forward an embedded frame's activity to the tab's top frame, where the
-      // navigation collector keeps the screen-time clock
-      const tabId = sender.tab?.id
-      if (tabId !== undefined && sender.frameId !== 0) {
-        browser.tabs
-          .sendMessage(tabId, { type: FRAME_ACTIVITY_MESSAGE }, { frameId: 0 })
-          .catch(() => {})
-      }
-      return
-    }
     if (message.type === 'GET_SLOW_MODE_HOSTED_RIDE') {
       if (
         typeof message.rideId !== 'string' ||
@@ -738,7 +886,8 @@ export default defineBackground(() => {
       store
         .addEvents(events)
         .then((inserted) => {
-          imageCopier.noteCollected(inserted)
+          // Copies are queued once fingerprinting has handed over its
+          // downloads, whether or not it succeeded.
           void imageFingerprints
             .process(inserted)
             .then(({ checked }) => {
@@ -753,6 +902,7 @@ export default defineBackground(() => {
                 error,
               ),
             )
+            .finally(() => imageCopier.noteCollected(inserted))
           // A navigation focus is the canonical "user is now looking at this
           // domain" signal — the moment a domain-visit milestone could fire
           // with the right tab in front. Trigger an immediate check (cooldown
@@ -781,14 +931,42 @@ export default defineBackground(() => {
       return true
     }
 
-    if (message.type === 'GET_PENDING_COUNT') {
-      store
-        .getPendingEvents(10000)
-        .then((events) => reply({ count: events.length }))
-        .catch((e) => {
-          console.error('[Background] GET_PENDING_COUNT error:', e)
-          reply({ count: 0 })
-        })
+    if (message.type === FETCH_SERVER_EVENTS_MESSAGE) {
+      // Content scripts read shared events through here: their own fetch
+      // carries the page's Origin, which the Worker refuses.
+      // Exactly one scope: a whole site (domain) or one page (urlHashes).
+      const hasDomain = typeof message.domain === 'string'
+      const hasUrlHashes =
+        Array.isArray(message.urlHashes) &&
+        message.urlHashes.every((hash: unknown) => typeof hash === 'string') &&
+        parseUrlHashes(formatUrlHashes(message.urlHashes)) !== null
+      if (
+        hasDomain === hasUrlHashes ||
+        (message.domain !== undefined && !hasDomain) ||
+        (message.urlHashes !== undefined && !hasUrlHashes) ||
+        !isCollectionEventType(message.eventType) ||
+        typeof message.limit !== 'number' ||
+        !Number.isFinite(message.limit) ||
+        message.limit <= 0
+      ) {
+        reply({ ok: false, error: 'Could not load shared trails: bad request' })
+        return
+      }
+      fetchRecentServerEvents(
+        hasUrlHashes
+          ? { urlHashes: message.urlHashes, type: message.eventType, limit: message.limit }
+          : { domain: message.domain, type: message.eventType, limit: message.limit },
+      )
+        .then((events) => reply({ ok: true, events }))
+        .catch((error: unknown) =>
+          reply({
+            ok: false,
+            error:
+              error instanceof Error
+                ? error.message
+                : 'Could not load shared trails',
+          }),
+        )
       return true
     }
 
@@ -808,8 +986,9 @@ export default defineBackground(() => {
     if (message.type === 'GET_SCRAPS') {
       const limit = message.options?.limit ?? 200
       const cursor = message.options?.cursor
+      const range = message.options?.range
       store
-        .queryEventPage('element', limit, cursor)
+        .queryEventPage('element', limit, cursor, range)
         .then(({ events, nextCursor }) =>
           reply({
             scraps: events.flatMap((event): ScrapRecord[] => {
@@ -860,7 +1039,14 @@ export default defineBackground(() => {
       }
       store
         .deleteScrapEvents(ids)
-        .then((deleted) => reply({ deleted }))
+        .then(async (deleted) => {
+          await recordScrapDeletions(ids).catch((e) =>
+            console.warn('[Background] could not record scrap deletions:', e),
+          )
+          reply({ deleted })
+          // Tells the other copy of the extension on this iPhone right away.
+          runDeviceSyncPass().catch(() => {})
+        })
         .catch((e) => {
           console.error('[Background] DELETE_SCRAPS error:', e)
           reply({ error: String(e) })
@@ -868,9 +1054,24 @@ export default defineBackground(() => {
       return true
     }
 
+    // Pages ask before showing what may have changed on the other copy of the
+    // extension on this iPhone: the popup before offering setup, and the
+    // scraps page before listing scraps. Elsewhere there is nothing to sync.
+    if (message.type === 'SYNC_DEVICES') {
+      runDeviceSyncPass()
+        .then((result) =>
+          reply({
+            synced: result !== null,
+            adoptedIdentity: result?.adoptedIdentity ?? false,
+          }),
+        )
+        .catch((e) => reply({ error: String(e) }))
+      return true
+    }
+
     if (message.type === 'GET_SCRAP_COUNT') {
       store
-        .countEventsOfType('element')
+        .countDistinctScraps()
         .then((total) => reply({ total }))
         .catch((e) => {
           console.error('[Background] GET_SCRAP_COUNT error:', e)
@@ -1169,49 +1370,111 @@ export default defineBackground(() => {
       return true
     }
 
-    if (message.type === 'EXPORT_EVENTS') {
+    if (message.type === 'EXPORT_EVENT_PAGE') {
+      // Export reads history a page at a time: one message holding every
+      // event (or the whole compressed file) exceeds the browser's message
+      // size limit for large profiles.
+      const afterId =
+        typeof message.afterId === 'string' ? message.afterId : null
+      const limit = Math.min(
+        Math.max(Number(message.limit) || EXPORT_PAGE_SIZE, 1),
+        EXPORT_PAGE_SIZE,
+      )
+      store
+        .getEventPage(afterId, limit)
+        .then((page) => reply({ success: true, ...page }))
+        .catch((e) => {
+          console.error('[Background] EXPORT_EVENT_PAGE error:', e)
+          reply({ success: false, error: String(e) })
+        })
+      return true
+    }
+
+    if (message.type === 'IMPORT_EVENT_BATCH') {
       ;(async () => {
         try {
-          const events = await store.getAllEvents()
-          const identity = await getPublicPlayerIdentity()
-          const compressed = await gzipEventExport(
-            events,
-            identity,
-            Date.now(),
-          )
-          reply({ success: true, data: Array.from(compressed) })
+          const events = message.events as CollectionEvent[]
+          const stored = await store.addImportedEventBatch(events)
+          reply({
+            success: true,
+            imported: stored.length,
+            alreadyHeld: events.length - stored.length,
+            scrapsAdded: stored.some((event) => event.type === 'element'),
+          })
         } catch (e) {
-          console.error('[Background] EXPORT_EVENTS error:', e)
+          console.error('[Background] IMPORT_EVENT_BATCH error:', e)
           reply({ success: false, error: String(e) })
         }
       })()
       return true
     }
 
-    if (message.type === 'IMPORT_EVENTS') {
+    if (message.type === 'FINISH_IMPORT') {
       ;(async () => {
         try {
-          const json = await gunzipToString(
-            new Uint8Array(message.data as number[]),
-          )
-          const parsed = JSON.parse(json)
-          if (parsed.version !== 1)
-            throw new Error('Unsupported export version')
-          const events = parsed.events as CollectionEvent[]
-          const stored = await store.addImportedEvents(events)
-          const imported = stored.length
-          const alreadyHeld = events.length - imported
-          if (
-            stored.some((event) => event.type === 'element') &&
-            imported > 0
-          ) {
+          // Report to the settings page at most four times a second, and on every step change.
+          let lastStep = ''
+          let lastSentAt = 0
+          await store.finishImport((progress) => {
+            const now = Date.now()
+            if (progress.step === lastStep && now - lastSentAt < 250) return
+            lastStep = progress.step
+            lastSentAt = now
+            browser.runtime
+              .sendMessage({ type: 'IMPORT_STATS_PROGRESS', ...progress })
+              .catch(() => {})
+          })
+          if (message.scrapsAdded) {
             await browser.runtime
               .sendMessage({ type: 'SCRAP_PHOTOS_UPDATED' })
               .catch(() => {})
           }
-          reply({ success: true, imported, alreadyHeld })
+          reply({ success: true })
         } catch (e) {
-          console.error('[Background] IMPORT_EVENTS error:', e)
+          console.error('[Background] FINISH_IMPORT error:', e)
+          reply({ success: false, error: String(e) })
+        }
+      })()
+      return true
+    }
+
+    if (message.type === 'DELETE_SITE_DATA') {
+      // Only the extension's own pages may delete history.
+      if (!sender.url?.startsWith(browser.runtime.getURL('/'))) {
+        reply({ success: false, error: 'DELETE_SITE_DATA is only accepted from extension pages' })
+        return true
+      }
+      const host = normalizeSiteHost(String(message.host ?? ''))
+      if (!host) {
+        reply({ success: false, error: 'DELETE_SITE_DATA needs a site' })
+        return true
+      }
+      ;(async () => {
+        try {
+          // Server first: if it fails, the local copy is still there to retry from.
+          let serverDeleted = 0
+          const identity = await getStoredPlayerIdentity()
+          if (identity) {
+            serverDeleted = await deleteSiteEventsFromServer(
+              {
+                publicKey: identity.public.publicKey,
+                privateKey: identity.privateKey,
+              },
+              host,
+            )
+          }
+          const { deleted, scrapIds } = await store.deleteEventsForSite(
+            (domain) => siteCovers(host, domain),
+          )
+          if (scrapIds.length > 0) {
+            await recordScrapDeletions(scrapIds).catch((e) =>
+              console.warn('[Background] could not record scrap deletions:', e),
+            )
+            runDeviceSyncPass().catch(() => {})
+          }
+          reply({ success: true, localDeleted: deleted, serverDeleted })
+        } catch (e) {
+          console.error('[Background] DELETE_SITE_DATA error:', e)
           reply({ success: false, error: String(e) })
         }
       })()
@@ -1221,30 +1484,24 @@ export default defineBackground(() => {
     if (message.type === 'RESTORE_FROM_SERVER') {
       ;(async () => {
         try {
-          const identity = await getPublicPlayerIdentity()
-          const pid = identity?.publicKey
-          if (!pid) {
+          const identity = await getStoredPlayerIdentity()
+          if (!identity) {
             reply({ success: false, error: 'No player identity found' })
             return
           }
           console.log(
             '[Background] RESTORE_FROM_SERVER starting, pid:',
-            pid.slice(0, 20) + '...',
-            'fetching all server events',
+            identity.public.publicKey.slice(0, 20) + '...',
           )
-          const { events, countsByType } = await fetchEventsByPid(pid)
-          console.log(
-            '[Background] Fetched',
-            events.length,
-            'events, writing to IDB...',
+          const { imported, countsByType } = await restoreEventsFromServer(
+            {
+              publicKey: identity.public.publicKey,
+              privateKey: identity.privateKey,
+            },
+            (events) => store.addRestoredEvents(events),
           )
-          await store.addRestoredEvents(events)
           console.log('[Background] RESTORE_FROM_SERVER complete')
-          reply({
-            success: true,
-            imported: events.length,
-            countsByType,
-          })
+          reply({ success: true, imported, countsByType })
         } catch (e) {
           console.error('[Background] RESTORE_FROM_SERVER error:', e)
           reply({ success: false, error: String(e) })

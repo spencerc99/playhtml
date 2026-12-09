@@ -28,6 +28,12 @@ import { FaviconPortrait } from "./FaviconPortrait";
 import { DaySelector } from "./DaySelector";
 import { ActivityStrip } from "./ActivityStrip";
 import { timeOfDayMatches } from "../utils/timeOfDay";
+import {
+  isSingleDay,
+  serializeDayRange,
+  singleDay,
+  type DayRange,
+} from "../utils/dayRange";
 import { StatsConsole } from "./StatsConsole";
 import { DebugHoverProvider } from "./DebugHover";
 import {
@@ -433,8 +439,8 @@ interface MovementCanvasProps {
   /** Called when user requests a data refresh (e.g. double-tap R or Controls button) */
   fetchEvents: () => void;
   dayCounts?: DayCounts;
-  selectedDay?: string | null;
-  onSelectDay?: (day: string | null) => void;
+  selectedDays?: DayRange | null;
+  onSelectDays?: (days: DayRange | null) => void;
   /** Recurring time-of-day filter, owned by the parent so it can drive the
    * fetch (the archive must fetch the local-midnight window, which a
    * client-only filter can't request). When omitted, MovementCanvas keeps its
@@ -500,8 +506,8 @@ export const MovementCanvas: React.FC<MovementCanvasProps> = ({
   error,
   fetchEvents,
   dayCounts,
-  selectedDay = null,
-  onSelectDay,
+  selectedDays = null,
+  onSelectDays,
   timeOfDay: timeOfDayProp,
   onSetTimeOfDay,
   filters: filtersProp,
@@ -592,6 +598,11 @@ export const MovementCanvas: React.FC<MovementCanvasProps> = ({
   );
   const [soundEnabled, setSoundEnabled] = useState(defaultSoundEnabled);
   const soundEngineRef = useRef<SoundEngine | null>(null);
+  // Callers of getSoundEngine waiting for the lifecycle effect's engine, so
+  // the dev panel and the effect share one engine instead of starting two.
+  const soundEngineWaitersRef = useRef<
+    { resolve: (engine: SoundEngine) => void; reject: (err: Error) => void }[]
+  >([]);
   /**
    * Whether this load asked for the sound dev surfaces. Read once: the flag
    * lives in the URL, and changing it is a navigation.
@@ -730,11 +741,20 @@ export const MovementCanvas: React.FC<MovementCanvasProps> = ({
 
   // Manage SoundEngine lifecycle
   useEffect(() => {
+    // The waiter list is one array for the canvas's lifetime.
+    const engineWaiters = soundEngineWaitersRef.current;
+    // Set by the cleanup so an engine whose init() resolves after sound was
+    // turned off (or the canvas unmounted) is disposed instead of adopted.
+    let cancelled = false;
     if (soundEnabled) {
       if (!soundEngineRef.current) {
         const engine = new SoundEngine();
         if (soundDev && live) engine.enablePerformanceMonitoring();
         engine.init().then(() => {
+          if (cancelled) {
+            engine.dispose();
+            return;
+          }
           engine.setCanvasWidth(viewportSize.width);
           engine.setConfig({
             mode: settings.soundMode,
@@ -757,6 +777,13 @@ export const MovementCanvas: React.FC<MovementCanvasProps> = ({
           // the archive without the panel this does nothing.
           applyArrangement(engine);
           setSoundEngineReady(engine);
+          const waiters = engineWaiters.splice(0);
+          for (const waiter of waiters) waiter.resolve(engine);
+        }).catch((err: unknown) => {
+          console.error("[MovementCanvas] sound engine failed to start:", err);
+          const error = err instanceof Error ? err : new Error(String(err));
+          const waiters = engineWaiters.splice(0);
+          for (const waiter of waiters) waiter.reject(error);
         });
       }
     } else {
@@ -767,9 +794,18 @@ export const MovementCanvas: React.FC<MovementCanvasProps> = ({
       }
     }
     return () => {
+      cancelled = true;
       soundEngineRef.current?.dispose();
       soundEngineRef.current = null;
       setSoundEngineReady(null);
+      // Only a run that was starting sound can strand a waiter; the "off"
+      // run's cleanup is what runs as getSoundEngine turns sound on.
+      if (soundEnabled) {
+        const waiters = engineWaiters.splice(0);
+        for (const waiter of waiters) {
+          waiter.reject(new Error("Sound was turned off before it started"));
+        }
+      }
     };
   }, [soundEnabled]);
 
@@ -832,16 +868,16 @@ export const MovementCanvas: React.FC<MovementCanvasProps> = ({
       await existing.resume();
       return existing;
     }
-    setSoundEnabled(true);
-    const engine = new SoundEngine();
-    if (soundDev && live) engine.enablePerformanceMonitoring();
-    await engine.init();
-    engine.setCanvasWidth(window.innerWidth);
-    applyArrangement(engine);
-    soundEngineRef.current = engine;
-    setSoundEngineReady(engine);
+    // The sound lifecycle effect builds the engine (and applies the
+    // arrangement) once sound is on; wait for that one rather than starting a
+    // second engine alongside it.
+    const engine = await new Promise<SoundEngine>((resolve, reject) => {
+      soundEngineWaitersRef.current.push({ resolve, reject });
+      setSoundEnabled(true);
+    });
+    await engine.resume();
     return engine;
-  }, [applyArrangement, soundDev, live]);
+  }, []);
 
   // Derive which visualization categories are active
   const vizSet = useMemo(
@@ -890,14 +926,14 @@ export const MovementCanvas: React.FC<MovementCanvasProps> = ({
       });
       const link = document.createElement("a");
       const vizLabel = formatVizLabel(activeVisualizations);
-      link.download = `[INT-MV] ${vizLabel}-${selectedDay ?? "all"}-${Date.now()}.png`;
+      link.download = `[INT-MV] ${vizLabel}-${selectedDays ? serializeDayRange(selectedDays) : "all"}-${Date.now()}.png`;
       link.href = canvas.toDataURL("image/png");
       link.click();
       playShutterSound();
     } finally {
       setCaptureCleanOverride(false);
     }
-  }, [selectedDay, activeVisualizations]);
+  }, [selectedDays, activeVisualizations]);
 
   // The URL is now the source of truth for the current configuration — any
   // change to settings, viz selection, or the canvas time range is mirrored
@@ -2137,7 +2173,7 @@ export const MovementCanvas: React.FC<MovementCanvasProps> = ({
                 edgeOpacity: settings.navigationEdgeOpacity,
                 maxParallelEdges: settings.navigationMaxParallelEdges,
                 segmentByDay: settings.navigationRadialSegmentByDay ?? true,
-                playbackMode: selectedDay ? dayPlaybackMode : "cycle",
+                playbackMode: selectedDays ? dayPlaybackMode : "cycle",
                 blob: {
                   samples: settings.navigationRadialBlobSamples,
                   curveTension: settings.navigationRadialBlobCurveTension,
@@ -2178,8 +2214,13 @@ export const MovementCanvas: React.FC<MovementCanvasProps> = ({
         <ActivityStrip
           events={events}
           dayCounts={dayCounts}
-          selectedDay={selectedDay}
-          onSelectDay={onSelectDay}
+          selectedDay={
+            selectedDays && isSingleDay(selectedDays) ? selectedDays.start : null
+          }
+          onSelectDay={
+            onSelectDays &&
+            ((day) => onSelectDays(day === null ? null : singleDay(day)))
+          }
           selectedRange={selectedTimeRange}
           onSelectRange={setSelectedTimeRange}
           timeOfDay={timeOfDay}
@@ -2188,11 +2229,13 @@ export const MovementCanvas: React.FC<MovementCanvasProps> = ({
         />
       )}
 
-      {!printMode && dayCounts && onSelectDay && (
+      {!printMode && dayCounts && onSelectDays && (
         <DaySelector
           dayCounts={dayCounts}
-          selectedDay={selectedDay}
-          onSelectDay={onSelectDay}
+          selectedDays={selectedDays}
+          onSelectDays={onSelectDays}
+          timeOfDay={timeOfDay}
+          onSetTimeOfDay={setTimeOfDay}
           playbackMode={dayPlaybackMode}
           onTogglePlaybackMode={handleTogglePlaybackMode}
           onCapture={handleCapture}

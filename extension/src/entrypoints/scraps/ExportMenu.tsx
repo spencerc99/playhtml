@@ -2,13 +2,17 @@
 // ABOUTME: Picture, video (when something moves) and the collage file; sharing a link has its own button.
 
 import React, { useEffect, useRef, useState } from "react";
+import { useMenuEscape } from "./useMenuEscape";
 
 interface ExportMenuProps {
   /** False while the collage is empty, when nothing but the file can be made. */
   hasPieces: boolean;
   /** What the button says while an export runs, or null when none does. */
   running: string | null;
+  /** Exports both sides, each on the studio's mat with its caption. */
   onPicture: () => void;
+  /** Exports the framed collage turning front to back, where video can be made. */
+  onFlip?: () => void;
   /** The video section, shown only when a piece animates. */
   video?: { ok: true } | { ok: false; reason: string };
   onVideo: () => void;
@@ -19,6 +23,7 @@ export function ExportMenu({
   hasPieces,
   running,
   onPicture,
+  onFlip,
   video,
   onVideo,
   onFile,
@@ -27,20 +32,14 @@ export function ExportMenu({
   const holderRef = useRef<HTMLDivElement>(null);
   const busy = running !== null;
 
+  useMenuEscape(open, () => setOpen(false));
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (event: PointerEvent) => {
       if (!holderRef.current?.contains(event.target as Node)) setOpen(false);
     };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
-    };
     window.addEventListener("pointerdown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("pointerdown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
-    };
+    return () => window.removeEventListener("pointerdown", onPointerDown);
   }, [open]);
 
   /** Runs an export and folds the menu away, so its progress shows on the button. */
@@ -75,13 +74,26 @@ export function ExportMenu({
                 disabled={busy || !hasPieces}
                 onClick={run(onPicture)}
               >
-                png · front and back
+                jpg · front and back
               </button>
             </div>
           </section>
-          {video && (
+          {(video || onFlip) && (
             <section className="collage-export__section" aria-label="Video">
               <p className="collage-studio__label">video</p>
+              <div className="collage-export__row">
+                {onFlip && (
+                  <button
+                    type="button"
+                    className="collage-action"
+                    disabled={busy || !hasPieces}
+                    onClick={run(onFlip)}
+                  >
+                    mp4 · turning front to back
+                  </button>
+                )}
+              </div>
+              {video && (
               <div className="collage-export__row">
                 <button
                   type="button"
@@ -93,6 +105,7 @@ export function ExportMenu({
                   mp4 · the moving pieces
                 </button>
               </div>
+              )}
             </section>
           )}
           <section className="collage-export__section" aria-label="File">

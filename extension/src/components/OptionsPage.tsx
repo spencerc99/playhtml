@@ -13,11 +13,13 @@ import {
   YourDataSection,
 } from "./Collections";
 import { DeveloperFeaturesSection } from "./DeveloperFeaturesPage";
+import { SiteSettingsSection } from "./SiteSettingsSection";
 import { FeatureGate } from "./FeatureGate";
 import { Inventory } from "./Inventory";
 import { QuickActions } from "./QuickActions";
 import { SiteStatus } from "./SiteStatus";
 import { savePlayerColor } from "../storage/playerColor";
+import { submitAccessRequest } from "../storage/accessRequest";
 import {
   getPublicPlayerIdentity,
   PLAYER_IDENTITY_STORAGE_KEY,
@@ -29,6 +31,7 @@ import { MILESTONE_TOASTS_ENABLED_KEY } from "../milestones/state";
 import {
   useExperimentAccess,
   useFeatureState,
+  useInternalAccess,
 } from "../features/useFeatureAccess";
 import "./OptionsPage.scss";
 
@@ -37,6 +40,7 @@ const DISCORD_INVITE_URL = "https://discord.gg/SKbsSf4ptU";
 const SECTIONS = [
   { id: "identity", title: "Identity" },
   { id: "data-collection", title: "Data collection" },
+  { id: "sites", title: "Sites" },
   { id: "browser", title: "Browser" },
   { id: "bag-settings", title: "Bag settings" },
   { id: "experiments", title: "Experiments" },
@@ -170,7 +174,7 @@ export function OptionsPage() {
   const [color, setColor] = useState("#4a9a8a");
   const [savingColor, setSavingColor] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [newTabTakeover, setNewTabTakeover] = useState(true);
+  const [newTabTakeover, setNewTabTakeover] = useState(false);
   const [milestoneToastsEnabled, setMilestoneToastsEnabled] = useState(true);
   const [setupEmail, setSetupEmail] = useState<string | null>(null);
   const [emailDraft, setEmailDraft] = useState("");
@@ -183,12 +187,17 @@ export function OptionsPage() {
   >("idle");
   const colorInputRef = useRef<HTMLInputElement>(null);
   const experimentAccess = useExperimentAccess();
+  const internalAccess = useInternalAccess();
   const bagSettingsEnabled = useFeatureState("BAG_SETTINGS").enabled;
   const isSafari = isSafariExtensionPageUrl(window.location.href);
 
-  const sections = bagSettingsEnabled
-    ? SECTIONS
-    : SECTIONS.filter(({ id }) => id !== "bag-settings");
+  // Experiment rollout is managed from the WWO admin, so only internal
+  // cohort members see the experiments controls.
+  const sections = SECTIONS.filter(
+    ({ id }) =>
+      (id !== "bag-settings" || bagSettingsEnabled) &&
+      (id !== "experiments" || internalAccess),
+  );
 
   useEffect(() => {
     Promise.all([
@@ -203,8 +212,11 @@ export function OptionsPage() {
         setIdentity(playerIdentity);
         const savedColor = playerIdentity?.playerStyle.colorPalette[0];
         if (savedColor) setColor(savedColor);
-        setNewTabTakeover(stored[NEWTAB_TAKEOVER_KEY] !== false);
-        setMilestoneToastsEnabled(stored[MILESTONE_TOASTS_ENABLED_KEY] !== false);
+        // Matches the new tab redirect: an unset key means opted out.
+        setNewTabTakeover(Boolean(stored[NEWTAB_TAKEOVER_KEY]));
+        setMilestoneToastsEnabled(
+          stored[MILESTONE_TOASTS_ENABLED_KEY] !== false,
+        );
         const savedEmail = stored.setup_email;
         if (typeof savedEmail === "string" && savedEmail.length > 0) {
           setSetupEmail(savedEmail);
@@ -245,7 +257,7 @@ export function OptionsPage() {
       .querySelectorAll<HTMLElement>(".options-page__section")
       .forEach((section) => observer.observe(section));
     return () => observer.disconnect();
-  }, [bagSettingsEnabled]);
+  }, [bagSettingsEnabled, internalAccess]);
 
   const handleOpenColorPicker = () => colorInputRef.current?.click();
 
@@ -294,17 +306,10 @@ export function OptionsPage() {
     if (!identity) return;
     setAccessRequestStatus("sending");
     try {
-      const response = await fetch(`${WORKER_URL}/access-requests`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          publicId: identity.publicKey,
-          email: emailDraft.trim() || undefined,
-          requestedFeatures: ["COMMUTE", "SCRAPS"],
-        }),
+      await submitAccessRequest({
+        email: emailDraft.trim() || null,
+        requestedFeatures: ["COMMUTE", "SCRAPS"],
       });
-      if (!response.ok)
-        throw new Error(`Access request failed with ${response.status}`);
       setAccessRequestStatus("sent");
     } catch {
       setAccessRequestStatus("error");
@@ -406,6 +411,13 @@ export function OptionsPage() {
           </div>
         </section>
 
+        <section id="sites" className="options-page__section">
+          <h1>Sites</h1>
+          <div className="options-page__card">
+            <SiteSettingsSection />
+          </div>
+        </section>
+
         <section id="browser" className="options-page__section">
           <h1>Browser</h1>
           <div className="options-page__card">
@@ -415,8 +427,8 @@ export function OptionsPage() {
                 <p>Open your history page in every new tab.</p>
                 {isSafari && (
                   <p className="options-page__mono-note">
-                    Safari doesn't let extensions change the new tab — bookmark or
-                    pin the history page to keep it a click away.
+                    Safari doesn't let extensions change the new tab — bookmark
+                    or pin the history page to keep it a click away.
                   </p>
                 )}
               </div>
@@ -471,55 +483,59 @@ export function OptionsPage() {
           </FeatureGate>
         )}
 
-        <section id="experiments" className="options-page__section">
-          <h1>Experiments</h1>
-          <div className="options-page__card">
-            {experimentAccess && <DeveloperFeaturesSection />}
-            <div
-              className={`options-page__access-request${
-                experimentAccess ? " options-page__access-request--divided" : ""
-              }`}
-            >
-              <h2>Request early access</h2>
-              <p>
-                Request early access to new experimental features to make the
-                internet feel more shared and alive. Experiments turn on once
-                you have access, and you can turn off any you do not want.
-                Leaving an email also signs you up for occasional project
-                updates.
-              </p>
-              {accessRequestStatus === "sent" ? (
-                <strong>Request sent</strong>
-              ) : (
-                <form onSubmit={requestExperimentAccess}>
-                  <input
-                    type="email"
-                    value={emailDraft}
-                    onChange={(event) => setEmailDraft(event.target.value)}
-                    placeholder="Email for a reply (optional)"
-                  />
-                  <button
-                    type="submit"
-                    className="options-page__request-button"
-                    disabled={!identity || accessRequestStatus === "sending"}
-                  >
-                    {accessRequestStatus === "sending"
-                      ? "Sending…"
-                      : "Request early access"}
-                  </button>
-                </form>
-              )}
-              {accessRequestStatus === "error" && (
-                <small role="alert">
-                  Couldn’t send the request. Please try again.
-                </small>
-              )}
+        {internalAccess && (
+          <section id="experiments" className="options-page__section">
+            <h1>Experiments</h1>
+            <div className="options-page__card">
+              {experimentAccess && <DeveloperFeaturesSection />}
+              <div
+                className={`options-page__access-request${
+                  experimentAccess
+                    ? " options-page__access-request--divided"
+                    : ""
+                }`}
+              >
+                <h2>Request early access</h2>
+                <p>
+                  Request early access to new experimental features to make the
+                  internet feel more shared and alive. Experiments turn on once
+                  you have access, and you can turn off any you do not want.
+                  Leaving an email also signs you up for occasional project
+                  updates.
+                </p>
+                {accessRequestStatus === "sent" ? (
+                  <strong>Request sent</strong>
+                ) : (
+                  <form onSubmit={requestExperimentAccess}>
+                    <input
+                      type="email"
+                      value={emailDraft}
+                      onChange={(event) => setEmailDraft(event.target.value)}
+                      placeholder="Email for a reply (optional)"
+                    />
+                    <button
+                      type="submit"
+                      className="options-page__request-button"
+                      disabled={!identity || accessRequestStatus === "sending"}
+                    >
+                      {accessRequestStatus === "sending"
+                        ? "Sending…"
+                        : "Request early access"}
+                    </button>
+                  </form>
+                )}
+                {accessRequestStatus === "error" && (
+                  <small role="alert">
+                    Couldn’t send the request. Please try again.
+                  </small>
+                )}
+              </div>
+              <div className="options-page__developer-mode options-page__developer-mode--divided">
+                <DeveloperModeSection />
+              </div>
             </div>
-            <div className="options-page__developer-mode options-page__developer-mode--divided">
-              <DeveloperModeSection />
-            </div>
-          </div>
-        </section>
+          </section>
+        )}
 
         <section id="community" className="options-page__section">
           <h1>Community</h1>

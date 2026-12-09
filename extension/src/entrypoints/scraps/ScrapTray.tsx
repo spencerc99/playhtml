@@ -23,7 +23,8 @@ import {
   defaultDrawerWidth,
   drawerColumns,
 } from "./drawerPreference";
-import { cellLeft, layOutDrawer } from "./drawerLayout";
+import { buttonThumbScale, cellLeft, layOutDrawer } from "./drawerLayout";
+import { buttonNaturalSize } from "./pieceLettering";
 import { ProvenanceLines } from "./ProvenancePeek";
 import {
   backingForKind,
@@ -35,9 +36,9 @@ import {
 /** How far above and below the view thumbnails are kept mounted, in pixels. */
 const OVERSCAN = 400;
 /** Room a full label needs above a slot before it drops below it instead. */
-const LABEL_ROOM = 56;
+const LABEL_ROOM = 24;
 /** The widest a label gets, from the peek label's own max-width. */
-const LABEL_WIDTH = 240;
+const LABEL_WIDTH = 160;
 
 /**
  * Where the drawer sits: beside the collage, at the width it was dragged to,
@@ -175,11 +176,23 @@ export function ScrapTray({
    * reopened. The box comes back scrolled to the top, but only the rows near
    * the remembered scroll are mounted, so it is returned to that scroll.
    */
+  const scrollObserverRef = useRef<ResizeObserver | null>(null);
+  /**
+   * The box's height is followed for as long as it is mounted, since raising
+   * the phone drawer or resizing the window changes how many rows show.
+   */
   const attachScroll = useCallback((node: HTMLDivElement | null) => {
+    scrollObserverRef.current?.disconnect();
+    scrollObserverRef.current = null;
     if (!node) return;
     node.scrollTop = scrollTopRef.current;
     setScrollTop(node.scrollTop);
     setViewportHeight(node.clientHeight);
+    const observer = new ResizeObserver(() =>
+      setViewportHeight(node.clientHeight),
+    );
+    observer.observe(node);
+    scrollObserverRef.current = observer;
   }, []);
 
   // Docked along the bottom of a phone, the drawer answers a flick on its
@@ -358,13 +371,17 @@ export function ScrapTray({
                       : undefined
                   }
                 >
-                  <ScrapContent
-                    item={item}
-                    loaded={true}
-                    onLoad={() => {}}
-                    onError={() => {}}
-                    tileWidth={layout.columnWidth}
-                  />
+                  {item.kind === "button" ? (
+                    <ButtonThumb item={item} columnWidth={layout.columnWidth} />
+                  ) : (
+                    <ScrapContent
+                      item={item}
+                      loaded={true}
+                      onLoad={() => {}}
+                      onError={() => {}}
+                      tileWidth={layout.columnWidth}
+                    />
+                  )}
                 </span>
               </button>
             );
@@ -414,5 +431,37 @@ export function ScrapTray({
       />
       )}
     </aside>
+  );
+}
+
+/**
+ * A button drawn at its own size and type, then shrunk as a whole to the slot,
+ * so the drawer shows the same shape the button takes once placed.
+ */
+function ButtonThumb({
+  item,
+  columnWidth,
+}: {
+  item: Extract<ScrapItem, { kind: "button" }>;
+  columnWidth: number;
+}) {
+  const size = buttonNaturalSize(item);
+  const scale = buttonThumbScale(size, columnWidth);
+  return (
+    <span
+      className="collage-tray__button"
+      style={{
+        width: size.width,
+        height: size.height,
+        transform: `translate(-50%, -50%) scale(${scale})`,
+      }}
+    >
+      <ScrapContent
+        item={item}
+        loaded={true}
+        onLoad={() => {}}
+        onError={() => {}}
+      />
+    </span>
   );
 }

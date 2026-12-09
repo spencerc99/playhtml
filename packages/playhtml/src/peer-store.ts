@@ -11,6 +11,7 @@ import {
   isElementChannel,
   isLiveChannel,
   isPagePresenceChannel,
+  CURSOR_STALE_MS,
   PRESENCE_STALE_MS,
   safeInvoke,
 } from "./presence-utils";
@@ -56,6 +57,19 @@ function namespaceOf(channel: string): PeerNamespace {
   return "cursor";
 }
 
+/** Remote connection ids a presence-changes message updated or removed. */
+function changedPeerIds(
+  message: PresenceChangesMessage,
+  localConnectionId: string | undefined,
+): Set<string> {
+  const ids = new Set([
+    ...Object.keys(message.updates),
+    ...Object.keys(message.removes),
+  ]);
+  if (localConnectionId !== undefined) ids.delete(localConnectionId);
+  return ids;
+}
+
 /**
  * The single consumer of presence-sync / presence-changes on a socket. Folds
  * every channel into per-connection records, then dispatches only to the
@@ -80,6 +94,9 @@ export class PeerStore {
   // dropped, unless a later sync or update brings it back first.
   private absentPeerDeadlines = new Map<string, number>();
   private absentPeerTimer: ReturnType<typeof setTimeout> | null = null;
+  // Incremented on every change to the folded peer map, so views can cache
+  // values derived from it until the next change.
+  private revision = 0;
 
   constructor(
     source: PeerMessageSource,
@@ -101,6 +118,11 @@ export class PeerStore {
   /** Remote peers keyed by connection id. Local state belongs to each view. */
   getPeers(): Map<string, PeerChannels> {
     return this.peers;
+  }
+
+  /** Changes whenever the folded peer map returned by getPeers() changes. */
+  getRevision(): number {
+    return this.revision;
   }
 
   /**
@@ -143,7 +165,8 @@ export class PeerStore {
     }
     if (message.type === "presence-changes") {
       const touched = this.applyChanges(message);
-      this.pruneExpired(Date.now(), touched);
+      // Only the peers this message carried; silent peers are left to the sweep.
+      this.pruneExpired(Date.now(), touched, changedPeerIds(message, this.localConnectionId));
       if (touched.size > 0) this.notify(touched);
     }
     // presence-rate / presence-error are handled by the cursor client directly
@@ -151,6 +174,7 @@ export class PeerStore {
   }
 
   private applySync(snapshot: PresenceSnapshot): void {
+    this.revision++;
     const now = Date.now();
     for (const connectionId of this.peers.keys()) {
       if (connectionId in snapshot) continue;
@@ -191,6 +215,7 @@ export class PeerStore {
       const channels = this.peers.get(connectionId);
       if (!channels) continue;
       this.peers.delete(connectionId);
+      this.revision++;
       for (const channel of Object.keys(channels)) {
         touched.add(namespaceOf(channel));
       }
@@ -201,6 +226,7 @@ export class PeerStore {
 
   private applyChanges(message: PresenceChangesMessage): Set<PeerNamespace> {
     const touched = new Set<PeerNamespace>();
+    this.revision++;
 
     for (const [connectionId, channels] of Object.entries(message.updates)) {
       if (connectionId === this.localConnectionId) {
@@ -268,7 +294,8 @@ export class PeerStore {
 
   /**
    * Delete every peer channel whose stamped `at` has aged past the staleness
-   * window, recording the touched namespaces into `touched`. Never removes a
+   * window, recording the touched namespaces into `touched`. With
+   * `onlyConnectionIds`, checks just those peers; otherwise all. Never removes a
    * peer wholesale for having only unstamped channels (identity persists) —
    * only prunes a now-empty peer row. Unstamped channels (identity) are always
    * live, so they are never swept. This is the single implementation of
@@ -277,16 +304,27 @@ export class PeerStore {
   private pruneExpired(
     now: number,
     touched: Set<PeerNamespace> = new Set(),
+    onlyConnectionIds?: Iterable<string>,
   ): Set<PeerNamespace> {
-    for (const [connectionId, channels] of this.peers) {
+    const rows = onlyConnectionIds
+      ? [...onlyConnectionIds].flatMap((id): Array<[string, PeerChannels]> => {
+          const channels = this.peers.get(id);
+          return channels ? [[id, channels]] : [];
+        })
+      : this.peers;
+    for (const [connectionId, channels] of rows) {
       for (const [channel, value] of Object.entries(channels)) {
-        if (isLiveChannel(value, now, PRESENCE_STALE_MS)) continue;
+        const maxAgeMs =
+          namespaceOf(channel) === "cursor" ? CURSOR_STALE_MS : PRESENCE_STALE_MS;
+        if (isLiveChannel(value, now, maxAgeMs)) continue;
         delete channels[channel];
+        this.revision++;
         touched.add(namespaceOf(channel));
       }
       if (Object.keys(channels).length === 0) {
         this.peers.delete(connectionId);
         this.absentPeerDeadlines.delete(connectionId);
+        this.revision++;
       }
     }
     return touched;

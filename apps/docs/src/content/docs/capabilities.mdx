@@ -16,25 +16,27 @@ import {
   canToggleRecipe,
 } from '@/components/playground/recipes/built-in-capabilities';
 
-Every capability in playhtml is a single HTML attribute. Slap it on an element, give the element an `id`, and the library handles sync, persistence, and event wiring. This page catalogs the eight built-ins plus `can-play`, in order from most-commonly used to most-specialized.
+Every capability in playhtml is a single HTML attribute. Slap it on an element, give the element an `id`, and the library handles sync, persistence, and event wiring. This page catalogs the seven built-ins plus `can-play`, in order from most-commonly used to most-specialized.
 
 This page has live demos and both framework forms. For attribute names, data shapes, and options, see the [capabilities reference](/docs/reference/capabilities/).
 
-:::tip[Every playhtml element needs a stable id]
-The `id` is the key an element's synced data is stored under, so it must be **stable across reloads and browsers**. That's how two visitors agree on which element is which. A hand-written `id="my-lamp"` is ideal. If you omit it, playhtml falls back to hashing the element's HTML, which can differ across browsers and break sync.
+<div class="ph-know">
+<p class="ph-know-label">Two things to know</p>
 
-For **many elements that share a selector** (a row of magnets, a list of reactions), give each the same markup and add a single `selector-id` attribute instead of inventing unique ids. playhtml indexes the matches by position, so the N-th `.magnet` always gets the N-th slot of state. See [Dynamic elements](/docs/advanced/dynamic-elements/#many-of-a-kind-elements-with-selector-id).
-:::
+<details>
+<summary>Every element needs a stable <code>id</code></summary>
 
-:::tip[Shift-click to reset]
-The built-in interactive capabilities (`can-move`, `can-spin`, `can-toggle`, and `can-grow`) support **shift-clicking** an element to reset it to its default state. Because the state is shared, this resets it for everyone in the room (a moved element snaps back to its origin, a spun one to 0°, a toggle to off, a grown one to scale 1). Custom `can-play` elements can opt into this with the [`resetShortcut`](/docs/custom-elements/#reset-shortcut) option.
-:::
+The `id` is the key an element's synced data is stored under, so keep it the same across reloads and browsers. A hand-written `id="my-lamp"` is ideal. For a row of identical elements, use `selector-id` instead. See [Core concepts](/docs/concepts/#every-element-needs-a-stable-id).
 
-Every section below has the same shape:
+</details>
 
-- A short description of what the capability does and the kind of state it owns.
-- A live demo you can interact with. Open the page in a second tab and watch both update.
-- The **vanilla HTML** form, and the **React** form. Pick the framework you're shipping in; the reader's choice syncs across every snippet on the page.
+<details>
+<summary>Shift-click resets data</summary>
+
+Shift-clicking a `can-move`, `can-spin`, `can-toggle`, or `can-grow` element resets it to its default state for everyone in the room (back to its origin, 0°, off, or scale 1). Custom `can-play` elements can opt in with the [`resetShortcut`](/docs/custom-elements/#reset-shortcut) option.
+
+</details>
+</div>
 
 ## can-move
 
@@ -305,16 +307,16 @@ import { CanHoverElement } from "@playhtml/react";
   </TabItem>
 </Tabs>
 
-If you want the hover effect to reflect *who* is hovering (for example, tint the element with each hovering viewer's color) rather than a plain on/off, pass a function child and read `users`. Each entry's `live.hover` says whether that viewer is hovering right now. It clears when they leave and does not persist:
+If you want the hover effect to reflect *who* is hovering (for example, tint the element with each hovering viewer's color) rather than a plain on/off, pass a function child and read `everyone`. Each person's `presence.hover` says whether they're hovering right now, and `color` is their color. It clears when they leave and does not persist:
 
 ```tsx
 import { CanHoverElement } from "@playhtml/react";
 
 <CanHoverElement>
-  {({ users }) => {
-    const colors = users
-      .filter(({ live }) => live?.hover)
-      .map(({ user }) => user.color);
+  {({ everyone }) => {
+    const colors = everyone
+      .filter((person) => person.presence.hover)
+      .map((person) => person.color);
     return (
       <div
         id="hover-pad"
@@ -362,6 +364,8 @@ import { CanHoverElement } from "@playhtml/react";
   document.getElementById("clear-btn").addEventListener("click", () => {
     document.querySelectorAll("[id^='bunny-template-']").forEach((el) => el.remove());
     playhtml.deleteElementData("can-duplicate", "clone-btn");
+    // deleteElementData also detaches the button, so set it up again to keep cloning.
+    playhtml.setupPlayElement(document.getElementById("clone-btn"));
   });
 </script>
 ```
@@ -417,7 +421,7 @@ These capabilities are the building blocks. The best way to see them in concert 
   <a class="ph-composed-card" href="https://playhtml.fun/experiments/4/" target="_blank" rel="noopener">
     <span class="ph-composed-card__kicker">EXPERIMENT · 04</span>
     <span class="ph-composed-card__title">Every color</span>
-    <span class="ph-composed-card__body">A page where every visitor adds one color. can-play + element users + an ever-growing shared palette.</span>
+    <span class="ph-composed-card__body">A page where every visitor adds one color. can-play + element presence + an ever-growing shared palette.</span>
   </a>
   <a class="ph-composed-card" href="https://playhtml.fun/fridge" target="_blank" rel="noopener">
     <span class="ph-composed-card__kicker">COMMUNITY · FRIDGE</span>

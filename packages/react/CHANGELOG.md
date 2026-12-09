@@ -1,5 +1,51 @@
 # Change Log
 
+## 3.2.0
+
+### Minor Changes
+
+- aaba74d: Removed the `debounceMs` element option and `setDataDebounced`, which never had any effect; delete them from your code if TypeScript flags them.
+
+### Patch Changes
+
+- 721e38a: Installing `@playhtml/react` no longer pulls in its own copy of React. It uses the `react` and `react-dom` already in your app, so you no longer risk two copies of React and "Invalid hook call" errors. The supported range is now React 18.2 and up (including React 19), which matches what the package already needed: it uses `useId`, which React 16 and 17 do not have.
+- Updated dependencies [cc47b96]
+- Updated dependencies [433b275]
+- Updated dependencies [0158f72]
+- Updated dependencies [597445b]
+- Updated dependencies [ca14850]
+- Updated dependencies [9c31f89]
+- Updated dependencies [1879b6e]
+- Updated dependencies [aaba74d]
+- Updated dependencies [a8fb827]
+- Updated dependencies [1ee1b8b]
+- Updated dependencies [10044b9]
+- Updated dependencies [aaba74d]
+  - playhtml@2.17.0
+
+## 3.1.0
+
+### Minor Changes
+
+- cfa607a: Adds `playhtml.people`, one place to see who's here and what they're doing. `playhtml.people.everyone` is everyone on the page (including you) as `Person` objects, `{ pid, name, color, isMe, presence }`. `people.me` is you: set `me.name` or `me.color` to save and show a new name or color. `people.setMyPresence(key, value)` sets one key of your page presence (`null` clears it), and `people.onChange(keys?, callback)` calls back now and when people join, leave, change their name or color, or change the watched presence keys. Cursor moves are skipped unless you pass `"cursor"`, and each person's cursor is at `person.presence.cursor`. Presence rooms expose the same API at `room.people`.
+
+  Elements use the same names. Give an element a `defaultPresence`, then read `everyone` and `me` and call `setMyPresence(value)` (or a mutator, like `setData`) in its callbacks. Handles add `everyone`, `me`, `setMyPresence()`, and `onEveryoneChange(keys?, callback)`, which works before the element exists. In React, `usePeople(keys?)` returns `{ everyone, me, setMyPresence }`, the same object is on `usePlayContext().people`, and `withSharedState` / `<CanPlayElement>` take `defaultPresence` and pass `everyone`, `me`, and `setMyPresence` to render.
+
+  Presence views and the presence objects passed to `shouldRenderCursor` / `getCursorStyle` now include `user` (`{ pid, name, color, isMe }`), and `onProximityEntered` receives it as a fourth argument. `user`, `playerIdentity`, `cursor`, and `isMe` are reserved presence keys. The earlier names keep working as deprecated aliases: `playhtml.users`, the `User` type, `playhtml.presence`, `room.presence`, `useUsers`, `usePresence`, `useCursorPresences`, `usePlayerIdentity`, `getMyPlayerIdentity`, `playerIdentity` on views, and the element `live` / `users` / `setLive` and awareness names. Nothing about stored or synced data changes.
+
+### Patch Changes
+
+- e82fb56: `playhtml.isLoading` and `playhtml.ready` now follow room switches. When client-side navigation moves to a different room (or the server resets the room), `isLoading` turns `true` and `ready` becomes a new promise until the new room has synced, instead of reporting the old room as ready while the new one is still loading. playhtml also dispatches a `playhtml:loading-change` event on `document` whenever `isLoading` flips. In React, `usePlayContext().isLoading` follows the same switch.
+
+  This also fixes loading styles that never applied: `loading-behavior="hidden"`, `loading-behavior="animate"` on custom elements, and `loading-style="pulse"` / `"breathing"` now take effect while an element loads. Setting `loading-style` or `loading-class` on a custom element (`can-play`, `withSharedState`) now turns its loading treatment on; before, custom elements ignored them unless `loading-behavior` was also set.
+
+- Updated dependencies [3c3fe69]
+- Updated dependencies [aae4796]
+- Updated dependencies [e82fb56]
+- Updated dependencies [cfa607a]
+- Updated dependencies [ecbcb0b]
+  - playhtml@2.16.0
+
 ## 3.0.0
 
 ### Major Changes

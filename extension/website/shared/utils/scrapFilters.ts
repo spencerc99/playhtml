@@ -3,12 +3,13 @@
 
 import type { ScrapItem } from "../components/ScrapCollage";
 import type { TimeOfDayFilter } from "../config";
+import { dayRangeContains, type DayRange } from "./dayRange";
 import { eventMatchesAnyFilter, type FilterChip } from "./eventUtils";
 import { localDayKey, timeOfDayMatches } from "./timeOfDay";
 
-/** A local calendar day and a recurring local time-of-day window, either optional. */
+/** A span of local calendar days and a recurring local time-of-day window, either optional. */
 export interface ScrapWhenFilter {
-  day: string | null;
+  days: DayRange | null;
   timeOfDay: TimeOfDayFilter | null;
 }
 
@@ -17,10 +18,10 @@ export interface ScrapPlace extends FilterChip {
   exclude?: boolean;
 }
 
-export const ANY_TIME: ScrapWhenFilter = { day: null, timeOfDay: null };
+export const ANY_TIME: ScrapWhenFilter = { days: null, timeOfDay: null };
 
 export function isAnyTime(when: ScrapWhenFilter): boolean {
-  return when.day === null && when.timeOfDay === null;
+  return when.days === null && when.timeOfDay === null;
 }
 
 /** The outline a scrap has in the collage, read roughly from its own proportions. */
@@ -90,8 +91,8 @@ export function matchesScrapFilters(
     )
   )
     return false;
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-  if (words.length === 0) return true;
+  const { words, phrases } = parseScrapSearch(query);
+  if (words.length === 0 && phrases.length === 0) return true;
   const text = [
     ...locations.flatMap((source) => [
       source.pageTitle,
@@ -106,7 +107,49 @@ export function matchesScrapFilters(
   ]
     .join(" ")
     .toLowerCase();
-  return words.every((word) => text.includes(word));
+  return (
+    words.every((word) => text.includes(word)) &&
+    phrases.every((phrase) => containsWholePhrase(text, phrase))
+  );
+}
+
+/**
+ * A search split into loose words, which match anywhere ("eye" finds
+ * "monkey"), and quoted phrases, which match only as whole words ("\"eye\""
+ * finds "an eye" but not "eyeliner"). A quote still being typed counts as
+ * closed at the end.
+ */
+export function parseScrapSearch(search: string): {
+  words: string[];
+  phrases: string[];
+} {
+  const phrases: string[] = [];
+  const rest = search
+    .toLowerCase()
+    // Typed quotes often arrive curly, from a phone or a Mac's smart quotes.
+    .replace(/[\u201c\u201d\u201e]/g, '"')
+    .replace(/"([^"]*)("|$)/g, (_, phrase: string) => {
+      const trimmed = phrase.trim().replace(/\s+/g, " ");
+      if (trimmed) phrases.push(trimmed);
+      return " ";
+    });
+  return { words: rest.split(/\s+/).filter(Boolean), phrases };
+}
+
+/** Whether the search asks for an exact match anywhere, with quotes. */
+export function hasExactScrapSearch(search: string): boolean {
+  return parseScrapSearch(search).phrases.length > 0;
+}
+
+function containsWholePhrase(text: string, phrase: string): boolean {
+  const pattern = phrase
+    .split(" ")
+    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join("\\s+");
+  return new RegExp(
+    `(?<![\\p{L}\\p{N}])${pattern}(?![\\p{L}\\p{N}])`,
+    "u",
+  ).test(text);
 }
 
 /**
@@ -118,8 +161,8 @@ export function scrapSightings(item: ScrapItem): number[] {
 }
 
 /**
- * Whether one sighting of the scrap falls on the day and inside the time of
- * day, both in the viewer's local time. The same sighting has to satisfy
+ * Whether one sighting of the scrap falls within the days and inside the time
+ * of day, both in the viewer's local time. The same sighting has to satisfy
  * both, so "Tuesday, evenings" means seen on a Tuesday evening.
  */
 export function matchesScrapWhen(
@@ -129,7 +172,7 @@ export function matchesScrapWhen(
   if (isAnyTime(when)) return true;
   return scrapSightings(item).some(
     (ts) =>
-      (when.day === null || localDayKey(ts) === when.day) &&
+      (when.days === null || dayRangeContains(when.days, localDayKey(ts))) &&
       (when.timeOfDay === null || timeOfDayMatches(ts, when.timeOfDay)),
   );
 }

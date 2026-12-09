@@ -1,13 +1,7 @@
 // ABOUTME: Portrait page entrypoint — full movement visualization using local IndexedDB data
 // ABOUTME: Loads all locally-collected events and passes them to MovementCanvas for rendering
 
-import React, {
-  useState,
-  useEffect,
-  useCallback,
-  useMemo,
-  useRef,
-} from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { ExtensionPageNav } from "../../components/ExtensionPageNav";
 import { PortraitCard } from "../../components/PortraitCard";
 import { createRoot } from "react-dom/client";
@@ -16,19 +10,14 @@ import "../../styles/options.scss";
 import "@movement/portrait-styles.scss";
 import type { CollectionEvent, DayCounts } from "@movement/types";
 import { MovementCanvas } from "@movement/components/MovementCanvas";
-import { useCursorTrails } from "@movement/hooks/useCursorTrails";
 import {
   DEFAULT_ACTIVE_VISUALIZATIONS,
   deriveRequiredEventTypes,
 } from "@movement/components/registry";
-import { DomainPortraitExport } from "../../components/DomainPortraitExport";
-import {
-  captureDomPortrait,
-  domainPortraitFilename,
-} from "../../utils/portraitExport";
 import type { PortraitCardProps } from "../../components/PortraitCard";
 import type { ScreenTimeSession } from "../../storage/LocalEventStore";
 import { portraitDayFromSearch } from "../../utils/portraitDay";
+import { singleDay, type DayRange } from "@movement/utils/dayRange";
 import { calculateCursorDistance } from "../../utils/cursorDistance";
 
 /** Convert sessions to hour buckets (total ms per hour-of-day) for PortraitCard */
@@ -45,20 +34,23 @@ const PortraitPage = () => {
   const [events, setEvents] = useState<CollectionEvent[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [exporting, setExporting] = useState(false);
-  const [hovering, setHovering] = useState(false);
-  const [selectedDay, setSelectedDay] = useState<string | null>(() =>
-    portraitDayFromSearch(window.location.search),
-  );
+  const [selectedDays, setSelectedDays] = useState<DayRange | null>(() => {
+    const day = portraitDayFromSearch(window.location.search);
+    return day ? singleDay(day) : null;
+  });
   const [dayCounts, setDayCounts] = useState<DayCounts>(new Map());
   const [activeVisualizations, setActiveVisualizations] = useState<string[]>(
     DEFAULT_ACTIVE_VISUALIZATIONS,
   );
   const [cardMinimized, setCardMinimized] = useState(false);
-  const exportContainerRef = useRef<HTMLDivElement>(null);
 
+  // Each load bumps the generation; a response from an older load is dropped
+  // so it can't overwrite events from a newer selection.
+  const loadGeneration = useRef(0);
   const loadEvents = useCallback(
-    async (day?: string | null) => {
+    async (days?: DayRange | null) => {
+      const generation = ++loadGeneration.current;
+      const isCurrent = () => generation === loadGeneration.current;
       setLoading(true);
       setError(null);
       try {
@@ -69,17 +61,19 @@ const PortraitPage = () => {
           return;
         }
         options.types = Array.from(requiredTypes);
-        if (day) {
-          options.startTs = new Date(day + "T00:00:00").getTime();
-          options.endTs = new Date(day + "T23:59:59.999").getTime();
-          delete options.limit; // Fetch all events for the selected day
+        if (days) {
+          options.startTs = new Date(days.start + "T00:00:00").getTime();
+          options.endTs = new Date(days.end + "T23:59:59.999").getTime();
+          delete options.limit; // Fetch all events for the selected days
         }
         const res: any = await browser.runtime.sendMessage({
           type: "GET_ALL_EVENTS",
           options,
         });
+        if (!isCurrent()) return;
         setEvents((res?.events ?? []) as CollectionEvent[]);
       } catch (err) {
+        if (!isCurrent()) return;
         const msg = err instanceof Error ? err.message : String(err);
         if (msg.includes("64MiB") || msg.includes("maximum allowed size")) {
           setError("Too much data to load at once. Try clearing old events.");
@@ -88,15 +82,15 @@ const PortraitPage = () => {
         }
         console.error("Error loading local events:", err);
       } finally {
-        setLoading(false);
+        if (isCurrent()) setLoading(false);
       }
     },
     [activeVisualizations],
   );
 
   useEffect(() => {
-    loadEvents(selectedDay);
-  }, [loadEvents, selectedDay]);
+    loadEvents(selectedDays);
+  }, [loadEvents, selectedDays]);
 
   // Fetch accurate per-day event counts (full scan, not capped like events)
   useEffect(() => {
@@ -148,13 +142,13 @@ const PortraitPage = () => {
   } | null>(null);
 
   useEffect(() => {
-    if (selectedDay) {
+    if (selectedDays) {
       // Day filter: global aggregate doesn't support date ranges, so
       // fall back to GET_SCREEN_TIME with date bounds.
       setGlobalStats(null);
       setDayScreenTime(null);
-      const startTs = new Date(selectedDay + "T00:00:00").getTime();
-      const endTs = new Date(selectedDay + "T23:59:59.999").getTime();
+      const startTs = new Date(selectedDays.start + "T00:00:00").getTime();
+      const endTs = new Date(selectedDays.end + "T23:59:59.999").getTime();
       browser.runtime
         .sendMessage({ type: "GET_SCREEN_TIME", options: { startTs, endTs } })
         .then((res: any) => {
@@ -187,14 +181,14 @@ const PortraitPage = () => {
       .catch((e: unknown) =>
         console.error("[Portrait] GET_GLOBAL_STATS error:", e),
       );
-  }, [selectedDay]);
+  }, [selectedDays]);
 
   // Build portrait card props from whichever data source is available.
   const portraitStats = useMemo((): PortraitCardProps | null => {
     const cursorDistancePx = calculateCursorDistance(events);
 
     // Unfiltered: use pre-computed global aggregate
-    if (globalStats && !selectedDay) {
+    if (globalStats && !selectedDays) {
       return {
         domain: "",
         totalTimeMs: globalStats.totalTimeMs,
@@ -212,7 +206,7 @@ const PortraitPage = () => {
     }
 
     // Day-filtered: use GET_SCREEN_TIME result for accurate per-day stats
-    if (selectedDay && dayScreenTime) {
+    if (selectedDays && dayScreenTime) {
       const uniqueUrls = new Set<string>();
       for (const evt of events) {
         if (evt.meta?.url) uniqueUrls.add(evt.meta.url);
@@ -222,9 +216,12 @@ const PortraitPage = () => {
         totalTimeMs: dayScreenTime.totalMs,
         hourBuckets: sessionsToHourBuckets(dayScreenTime.sessions),
         cursorDistancePx,
-        dateRange: selectedDay
-          ? { oldest: selectedDay, newest: selectedDay }
-          : null,
+        // Local instants: a bare "YYYY-MM-DD" parses as UTC midnight, which
+        // lands on the previous day west of UTC.
+        dateRange: {
+          oldest: new Date(`${selectedDays.start}T00:00:00`).toISOString(),
+          newest: new Date(`${selectedDays.end}T23:59:59.999`).toISOString(),
+        },
         uniquePageCount: uniqueUrls.size,
       };
     }
@@ -240,77 +237,7 @@ const PortraitPage = () => {
       cursorDistancePx,
       dateRange: null,
     };
-  }, [events, globalStats, dayScreenTime, selectedDay]);
-
-  // Compute trail states for frozen export
-  const viewportSize = useMemo(() => ({ width: 800, height: 1000 }), []);
-  const cursorSettings = useMemo(
-    () => ({
-      trailOpacity: 0.7,
-      randomizeColors: true,
-      filters: [],
-      pidFilter: "",
-      eventFilter: { move: true, click: true, hold: true, cursor_change: true },
-      trailStyle: "chaotic" as const,
-      chaosIntensity: 1.0,
-      trailAnimationMode: "stagger" as const,
-      maxConcurrentTrails: 15,
-      overlapFactor: 0.75,
-      minGapBetweenTrails: 0.2,
-      documentSpace: false,
-    }),
-    [],
-  );
-
-  const { trailStates, timeBounds, cycleDuration } = useCursorTrails(
-    events,
-    viewportSize,
-    cursorSettings,
-  );
-
-  const timeRange = useMemo(() => {
-    const duration = cycleDuration > 0 ? cycleDuration : 60000;
-    return { min: timeBounds.min || 0, max: timeBounds.max || 0, duration };
-  }, [timeBounds, cycleDuration]);
-
-  const handleExportDomainPortrait = useCallback(async () => {
-    if (!portraitStats || exporting) return;
-    setExporting(true);
-
-    // Mount off-screen div, wait one frame, capture
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-
-    const root = createRoot(container);
-    root.render(
-      <DomainPortraitExport
-        domain=""
-        stats={portraitStats}
-        trailStates={trailStates}
-        timeRange={timeRange}
-      />,
-    );
-
-    // Wait two frames for React to flush and paint
-    await new Promise((resolve) =>
-      requestAnimationFrame(() => requestAnimationFrame(resolve)),
-    );
-
-    const el = container.querySelector("div") as HTMLElement | null;
-    if (el) {
-      try {
-        await captureDomPortrait(el, domainPortraitFilename("portrait"));
-      } catch (err) {
-        console.error("[Portrait] Export failed:", err);
-      }
-    }
-
-    root.unmount();
-    document.body.removeChild(container);
-    setExporting(false);
-  }, [portraitStats, trailStates, timeRange, exporting]);
-
-  const overlayVisible = hovering || exporting;
+  }, [events, globalStats, dayScreenTime, selectedDays]);
 
   return (
     <div
@@ -321,8 +248,6 @@ const PortraitPage = () => {
         position: "relative",
         background: "var(--bg)",
       }}
-      onMouseEnter={() => setHovering(true)}
-      onMouseLeave={() => setHovering(false)}
     >
       <div
         style={{
@@ -420,8 +345,8 @@ const PortraitPage = () => {
         error={error}
         fetchEvents={loadEvents}
         dayCounts={dayCounts}
-        selectedDay={selectedDay}
-        onSelectDay={setSelectedDay}
+        selectedDays={selectedDays}
+        onSelectDays={setSelectedDays}
         activeVisualizations={activeVisualizations}
         onSetActiveVisualizations={setActiveVisualizations}
         defaultSoundEnabled

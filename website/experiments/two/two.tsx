@@ -3,6 +3,7 @@ import React, { useContext, useEffect, useMemo, useState } from "react";
 import ReactDOM from "react-dom/client";
 import { PlayContext, PlayProvider, withSharedState } from "@playhtml/react";
 import confetti from "canvas-confetti";
+import { mountExperimentBadge } from "../../components/experimentBadge";
 
 interface Cursor {
   cursorUrl: string;
@@ -18,24 +19,23 @@ const CursorController = withSharedState(
     defaultData: {
       cursors: [] as Cursor[],
     },
-    myDefaultAwareness: {
+    defaultPresence: {
       cursorUrl: "",
     },
   },
-  ({ data, setData, myAwareness, setMyAwareness, awareness }) => {
+  ({ data, setData, everyone, me, setMyPresence }) => {
     const [cursorUrl, setCursorUrl] = useState<string>("");
     const { cursors } = data;
     const cursorsSet = new Set(cursors.map((cursor) => cursor.cursorUrl));
-    const userCursor = myAwareness?.cursorUrl;
+    const userCursor = me.presence?.cursorUrl;
     const setUserCursor = (newUrl: string) => {
-      setMyAwareness({ cursorUrl: newUrl });
+      setMyPresence({ cursorUrl: newUrl });
     };
     const userCursorIsGif = userCursor && userCursor.endsWith(".gif");
     const [cursorLocation, setCursorLocation] = useState({ x: 0, y: 0 });
     const { dispatchPlayEvent, isLoading } = useContext(PlayContext);
 
     useEffect(() => {
-      // TODO: doesn't handle scroll
       const move = (e) => {
         setCursorLocation({ x: e.clientX, y: e.clientY });
       };
@@ -146,7 +146,7 @@ const CursorController = withSharedState(
           >
             original
             <div className="count">
-              {awareness.filter((a) => a.cursorUrl === "").length}
+              {everyone.filter((p) => p.presence?.cursorUrl === "").length}
             </div>
           </div>
           {cursors.map((cursor) => (
@@ -163,7 +163,7 @@ const CursorController = withSharedState(
               <img src={cursor.cursorUrl} alt="cursor" />
               <div className="count">
                 {
-                  awareness.filter((a) => a.cursorUrl === cursor.cursorUrl)
+                  everyone.filter((p) => p.presence?.cursorUrl === cursor.cursorUrl)
                     .length
                 }
               </div>
@@ -174,6 +174,8 @@ const CursorController = withSharedState(
     );
   }
 );
+
+mountExperimentBadge({ experiment: "EX-02" });
 
 // Website with a shared color.
 ReactDOM.createRoot(

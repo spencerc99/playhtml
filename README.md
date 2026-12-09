@@ -44,7 +44,7 @@ import { PlayProvider, CanMoveElement } from "@playhtml/react";
 </PlayProvider>;
 ```
 
-See [getting started](https://playhtml.fun/docs/getting-started/) for both paths in depth. React users should also read the [React API reference](https://playhtml.fun/docs/reference/react-api/).
+See [getting started](https://playhtml.fun/docs/) for both paths in depth. React users should also read the [React API reference](https://playhtml.fun/docs/reference/react-api/).
 
 ## What's in the box
 
@@ -65,7 +65,7 @@ Each has a live demo and full docs in the [capabilities reference](https://playh
 
 **Beyond capabilities:**
 
-- **[Element data](https://playhtml.fun/docs/data/data-essentials/)** — persistent, synced state scoped to a single element
+- **[Element data](https://playhtml.fun/docs/concepts/)** — persistent, synced state scoped to a single element
 - **[Page-level data](https://playhtml.fun/docs/data/page-data/)** — shared data channels not tied to DOM elements (counters, votes, etc.)
 - **[Presence & cursors](https://playhtml.fun/docs/data/presence/)** — ephemeral per-user state with custom channels, plus multiplayer cursors
 - **[Events](https://playhtml.fun/docs/data/events/)** — fire-and-forget broadcasts for transient actions (confetti, pings)
@@ -75,16 +75,19 @@ Each has a live demo and full docs in the [capabilities reference](https://playh
 
 ## Building with AI
 
-playhtml works well with coding assistants.
+Point any coding agent (Claude, Codex, Cursor, Copilot, ChatGPT, ...) at one guide:
 
-**Claude Code users** — install the plugin for a skill that auto-activates when you ask Claude to build playhtml elements:
-
-```bash
-claude plugin marketplace add spencerc99/playhtml
-claude plugin install playhtml@playhtml
+```text
+Read https://playhtml.fun/docs/llms.txt first, then help me build a playhtml element that...
 ```
 
-**Any other LLM (ChatGPT, Copilot, Cursor, ...)** — copy the prompt template from the [building with AI](https://playhtml.fun/docs/integrations/building-with-ai/) guide into your conversation.
+Or install it as a skill so your agent picks it up automatically:
+
+```bash
+npx skills add spencerc99/playhtml --skill building-playhtml-elements
+```
+
+More options in the [building with AI](https://playhtml.fun/docs/integrations/building-with-ai/) guide.
 
 ## Examples
 
@@ -105,6 +108,30 @@ All data is currently stored by a [PartyKit](https://partykit.dev) instance unde
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Contributions for new built-in capabilities are especially welcome — the same `can-play` API powers all of them.
+
+### Contributors
+
+Thank you to everyone who has helped build playhtml.
+
+<!-- contributors:start -->
+<!-- Generated from contributors.json by scripts/update-contributors.mjs. Edit that file, then run: bun run contributors -->
+<table>
+  <tr>
+    <td align="center" valign="top">
+      <a href="https://github.com/spencerc99"><img src="https://avatars.githubusercontent.com/spencerc99?s=128" width="64" height="64" alt="spencerc99" /><br /><sub><b>Spencer Chang</b></sub></a><br /><sub>Creator and maintainer</sub>
+    </td>
+    <td align="center" valign="top">
+      <a href="https://github.com/jessa0"><img src="https://avatars.githubusercontent.com/jessa0?s=128" width="64" height="64" alt="jessa0" /><br /><sub><b>Jessa</b></sub></a><br /><sub>Infrastructure design and coding</sub>
+    </td>
+    <td align="center" valign="top">
+      <a href="https://github.com/alexwennerberg"><img src="https://avatars.githubusercontent.com/alexwennerberg?s=128" width="64" height="64" alt="alexwennerberg" /><br /><sub><b>Alex Wennerberg</b></sub></a><br /><sub>README fixes</sub>
+    </td>
+    <td align="center" valign="top">
+      <a href="https://github.com/W-A-James"><img src="https://avatars.githubusercontent.com/W-A-James?s=128" width="64" height="64" alt="W-A-James" /><br /><sub><b>Warren James</b></sub></a><br /><sub>Feature design and coding</sub>
+    </td>
+  </tr>
+</table>
+<!-- contributors:end -->
 
 ## Support & Maintenance
 

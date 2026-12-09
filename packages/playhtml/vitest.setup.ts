@@ -10,7 +10,7 @@ const appendHeadChild = document.head.appendChild.bind(document.head);
 document.head.appendChild = ((child: Node) => {
   if (
     child instanceof HTMLLinkElement &&
-    child.href.includes("https://unpkg.com/playhtml@latest/dist/style.css")
+    child.href.includes("https://cdn.jsdelivr.net/npm/playhtml/dist/style.css")
   ) {
     child.href = "data:text/css,/* playhtml */";
   }
@@ -58,6 +58,12 @@ vi.mock("y-partyserver/provider", () => {
         this.roomname = room;
         this.options = options;
         this.doc = doc;
+        // Benchmarks pin the doc's client id: Yjs picks a random one, and its
+        // varint length changes how many bytes every update takes.
+        const fixedClientId = (globalThis as any).PLAYHTML_TEST_DOC_CLIENT_ID;
+        if (this.doc && typeof fixedClientId === "number") {
+          this.doc.clientID = fixedClientId;
+        }
         this.ws = {
           send: vi.fn(),
           addEventListener: vi.fn(),

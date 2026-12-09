@@ -23,6 +23,8 @@ import { PopupNav, WALKING_RECORD_PAGE } from "./PopupNav";
 import { SlowModeSettings } from "./SlowModeSettings";
 import { DebugModesSettings } from "./DebugModesSettings";
 import { usePhoneLayout } from "../entrypoints/scraps/phoneLayout";
+import { SitePrivacyControl, useSiteLevel } from "./SitePrivacyControl";
+import { normalizeSiteHost } from "../storage/siteSettings";
 
 interface Props {
   playerIdentity: PlayerIdentity | null;
@@ -71,6 +73,8 @@ export function InternetPortraitHome({
     null,
   );
   const [portraitStatsLoaded, setPortraitStatsLoaded] = useState(false);
+  const [siteHost, setSiteHost] = useState<string | null>(null);
+  const site = useSiteLevel(siteHost);
   const copresenceEnabled = useFeatureState("COPRESENCE").enabled;
   const phone = usePhoneLayout();
 
@@ -129,6 +133,9 @@ export function InternetPortraitHome({
           return;
         }
         const url = new URL(tab.url);
+        if (url.protocol === "http:" || url.protocol === "https:") {
+          setSiteHost(normalizeSiteHost(url.hostname) || null);
+        }
         const domain = url.hostname.replace(/^www\./, "");
         const response = await browser.runtime.sendMessage({
           type: "GET_DOMAIN_STATS",
@@ -160,6 +167,13 @@ export function InternetPortraitHome({
     })();
   }, [copresenceEnabled]);
 
+  const siteOff = site.level === "off";
+  // On a "just me" site nothing is shared, so show shared collectors as local.
+  const shownMode = (type: string): CollectionMode => {
+    const mode = collectorModes[type] ?? "off";
+    return site.level === "just-me" && mode === "shared" ? "local" : mode;
+  };
+
   const openPage = (path: string) => {
     if (path === WALKING_RECORD_PAGE) {
       onViewBrowsingHistory();
@@ -178,7 +192,7 @@ export function InternetPortraitHome({
   };
 
   const portraitPreview = (
-    <section style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+    <section className="portrait-home__preview">
       <div
         role="button"
         tabIndex={0}
@@ -188,12 +202,8 @@ export function InternetPortraitHome({
         }}
         className="preview-card"
       >
-        <div className="preview-card__chrome">
-          <span className="preview-card__dot preview-card__dot--close" />
-          <span className="preview-card__dot preview-card__dot--min" />
-          <span className="preview-card__dot preview-card__dot--expand" />
-        </div>
         <div className="preview-card__body">
+          <div className="preview-card__label">Open Portrait Overlay</div>
           <TinyMovementPreview />
           {portraitStats ? (
             <PortraitCard
@@ -211,7 +221,6 @@ export function InternetPortraitHome({
                 : "Your portrait is loading..."}
             </p>
           )}
-          <div className="preview-card__label">Open Portrait Overlay</div>
         </div>
       </div>
     </section>
@@ -257,71 +266,39 @@ export function InternetPortraitHome({
             commuteIsOpen={commuteIsOpen}
           />
         )}
-        <FeatureGate feature="COMMUTE">
-          {onViewCommute && (
-            <>
-              {!phone && (
-                <button
-                  className="commute-entry"
-                  onClick={onViewCommute}
-                  aria-label={
-                    commuteIsOpen
-                      ? "Return to the Internet Commute"
-                      : "Board the Internet Commute"
-                  }
-                >
-                  <span className="commute-entry__route" aria-hidden="true">
-                    <span className="commute-entry__stop commute-entry__stop--blue" />
-                    <span className="commute-entry__stop commute-entry__stop--gold" />
-                    <span className="commute-entry__stop commute-entry__stop--rust" />
-                  </span>
-                  <span className="commute-entry__copy">
-                    <span className="commute-entry__eyebrow">BOARDING NOW</span>
-                    <strong>
-                      {commuteIsOpen
-                        ? "Return to the internet commute"
-                        : "Board the internet commute"}
-                    </strong>
-                    <span>A slow train through pages people found lately.</span>
-                  </span>
-                  <span className="commute-entry__door" aria-hidden="true">
-                    <span />
-                    <span />
-                  </span>
-                </button>
-              )}
-              <SlowModeSettings />
-            </>
-          )}
-        </FeatureGate>
         {!phone && portraitPreview}
 
-        <section className="collection-status">
-          <div className="collection-status__header-row">
-            <h3>
-              {phone ? "Collecting on this page" : "Your Collection Status"}
-            </h3>
-            <button
-              onClick={onOpenSettings}
-              title="Data settings"
-              className="collection-status__settings-link"
-            >
-              Settings →
-            </button>
-          </div>
+        <section
+          className={`collection-status${siteOff ? " collection-status--site-off" : ""}`}
+        >
+          {siteHost && site.level ? (
+            <SitePrivacyControl
+              host={siteHost}
+              level={site.level}
+              onChoose={site.choose}
+            />
+          ) : (
+            <div className="collection-status__header-row">
+              <h3>
+                {phone ? "Collecting on this page" : "Your Collection Status"}
+              </h3>
+            </div>
+          )}
           {error && <p className="collection-status__error">{error}</p>}
           {collectors && phone && (
             <p className="collection-status__summary">
-              {collectors
-                .filter((c) => (collectorModes[c.type] ?? "off") !== "off")
-                .map((c) => c.type)
-                .join(" · ") || "nothing right now"}
+              {siteOff
+                ? "nothing on this site"
+                : collectors
+                    .filter((c) => (collectorModes[c.type] ?? "off") !== "off")
+                    .map((c) => c.type)
+                    .join(" · ") || "nothing right now"}
             </p>
           )}
-          {collectors && !phone && (
+          {collectors && !phone && !siteOff && (
             <div className="collection-status__grid">
               {collectors.map((c) => (
-                <div key={c.type} className="collector-pill">
+                <div key={c.type} className="collector-pill" title={c.type}>
                   <div className="collector-pill__name-row">
                     <span aria-hidden className="collector-pill__icon">
                       <CollectorIcon type={c.type} />
@@ -329,15 +306,23 @@ export function InternetPortraitHome({
                     <span className="collector-pill__name">{c.type}</span>
                   </div>
                   <span
-                    className={`collector-pill__state collector-pill__state--${collectorModes[c.type] ?? "off"}`}
+                    className={`collector-pill__state collector-pill__state--${shownMode(c.type)}`}
                   >
-                    {collectorModes[c.type] ?? "off"}
+                    {shownMode(c.type)}
                   </span>
                 </div>
               ))}
             </div>
           )}
         </section>
+        <FeatureGate feature="COMMUTE">
+          {onViewCommute && (
+            <SlowModeSettings
+              onBoard={phone ? undefined : onViewCommute}
+              commuteIsOpen={commuteIsOpen}
+            />
+          )}
+        </FeatureGate>
         <DebugModesSettings />
       </main>
 
@@ -345,12 +330,13 @@ export function InternetPortraitHome({
         <button
           type="button"
           aria-label="settings"
-          title="Settings"
-          className="portrait-home__changelog-link portrait-home__settings-link"
+          className="portrait-home__footer-link"
           onClick={onOpenSettings}
         >
-          <GearSvg size={14} />
+          <GearSvg size={13} />
+          settings
         </button>
+        <FeedbackForm />
         <button
           type="button"
           className="portrait-home__changelog-link"
@@ -358,7 +344,6 @@ export function InternetPortraitHome({
         >
           changelog
         </button>
-        <FeedbackForm />
       </footer>
     </div>
   );

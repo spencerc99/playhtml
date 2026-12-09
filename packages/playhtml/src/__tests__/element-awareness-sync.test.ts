@@ -8,6 +8,7 @@ import {
   getPresenceSocketForRoom,
   getPresenceSockets,
   sentChannelUpdates,
+  sentMessages,
 } from "./presence-test-utils";
 
 describe("element awareness sync", () => {
@@ -138,9 +139,7 @@ describe("element awareness sync", () => {
 
     expect(updates.at(-1).live).toEqual({ active: true });
     expect(updates.at(-1).users).not.toContainEqual(
-      expect.objectContaining({
-        user: expect.objectContaining({ pid: "pk_remote_user" }),
-      }),
+      expect.objectContaining({ pid: "pk_remote_user" }),
     );
 
     const updateCountBeforeIdentity = updates.length;
@@ -159,14 +158,12 @@ describe("element awareness sync", () => {
     });
 
     expect(updates.length).toBe(updateCountBeforeIdentity + 1);
-    expect(updates.at(-1).users).toContainEqual({
-      user: {
-        pid: "pk_remote_user",
-        name: "Mina",
-        color: "blue",
-        isMe: false,
-      },
-      live: { active: false },
+    expect(updates.at(-1).everyone).toContainEqual({
+      pid: "pk_remote_user",
+      name: "Mina",
+      color: "blue",
+      isMe: false,
+      presence: { active: false },
     });
 
     const updateCount = updates.length;
@@ -185,14 +182,12 @@ describe("element awareness sync", () => {
     });
 
     expect(updates.length).toBe(updateCount + 1);
-    expect(updates.at(-1).users).toContainEqual({
-      user: {
-        pid: "pk_remote_user",
-        name: "Jo",
-        color: "purple",
-        isMe: false,
-      },
-      live: { active: false },
+    expect(updates.at(-1).everyone).toContainEqual({
+      pid: "pk_remote_user",
+      name: "Jo",
+      color: "purple",
+      isMe: false,
+      presence: { active: false },
     });
   });
 
@@ -212,10 +207,9 @@ describe("element awareness sync", () => {
     playhtml.users.me.name = "Ada";
 
     expect(update).toHaveBeenCalledTimes(1);
-    expect(update.mock.lastCall?.[0].users).toContainEqual({
-      user: expect.objectContaining({ name: "Ada", isMe: true }),
-      live: { active: true },
-    });
+    expect(update.mock.lastCall?.[0].everyone).toContainEqual(
+      expect.objectContaining({ name: "Ada", isMe: true, presence: { active: true } }),
+    );
   });
 
   it("publishes element awareness through the page room when cursors use another room", async () => {
@@ -399,5 +393,32 @@ describe("element awareness sync", () => {
       .setMyAwareness({ active: true });
 
     expect(updateCounts).toEqual(new Map([["targeted-50", 1]]));
+  });
+
+  it("clears the element's local awareness on deleteElementData", async () => {
+    const el = document.createElement("div");
+    el.id = "deleted-presence";
+    el.setAttribute("can-play", "");
+    (el as any).defaultData = {};
+    (el as any).updateElement = vi.fn();
+    document.body.appendChild(el);
+    await playhtml.setupPlayElementForTag(el, "can-play");
+
+    elementHandlers.get("can-play")!
+      .get("deleted-presence")!
+      .setMyAwareness({ active: true } as any);
+    await flushPresencePublishes();
+    const socket = getPresenceSocketForRoom(playhtml.roomId);
+    expect(sentChannelUpdates(socket, "element:shard:0").at(-1)).toMatchObject({
+      entries: [["can-play", "deleted-presence", { active: true }]],
+    });
+
+    playhtml.deleteElementData("can-play", "deleted-presence");
+    await flushPresencePublishes();
+
+    expect(sentMessages(socket).at(-1)).toEqual({
+      type: "presence-clear",
+      channel: "element:shard:0",
+    });
   });
 });

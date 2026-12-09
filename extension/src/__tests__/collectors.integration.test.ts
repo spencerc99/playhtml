@@ -108,6 +108,47 @@ describe("Collector Integration", () => {
     });
   });
 
+  describe("site turned off", () => {
+    it("starts nothing when the site is off before init, and keeps saved modes", async () => {
+      storageData.collection_mode_cursor = "shared";
+      storageData.collection_mode_navigation = "local";
+      const cursorCollector = new CursorCollector();
+      const navigationCollector = new NavigationCollector();
+      manager.registerCollector(cursorCollector);
+      manager.registerCollector(navigationCollector);
+
+      await manager.setSiteOff(true);
+      await manager.init();
+
+      expect(cursorCollector.isEnabled()).toBe(false);
+      expect(navigationCollector.isEnabled()).toBe(false);
+      expect(storageData.collection_enabled_collectors).toEqual({
+        cursor: true,
+        navigation: true,
+      });
+
+      // A mode change made elsewhere is saved but does not start collection here.
+      await manager.enableCollector("cursor");
+      expect(cursorCollector.isEnabled()).toBe(false);
+
+      await manager.setSiteOff(false);
+      expect(cursorCollector.isEnabled()).toBe(true);
+      expect(navigationCollector.isEnabled()).toBe(true);
+    });
+
+    it("stops running collectors when the site is turned off", async () => {
+      storageData.collection_mode_cursor = "shared";
+      const cursorCollector = new CursorCollector();
+      manager.registerCollector(cursorCollector);
+      await manager.init();
+      expect(cursorCollector.isEnabled()).toBe(true);
+
+      await manager.setSiteOff(true);
+      expect(cursorCollector.isEnabled()).toBe(false);
+      expect(storageData.collection_enabled_collectors).toEqual({ cursor: true });
+    });
+  });
+
   describe("enable/disable collectors", () => {
     it("enables a collector independently", async () => {
       const cursorCollector = new CursorCollector();
@@ -330,6 +371,42 @@ describe("Collector Integration", () => {
           }),
         ],
       });
+    });
+  });
+
+  describe("shutdown", () => {
+    it("stops collectors without buffering, flushing, or saving collector state", async () => {
+      const cursorCollector = new CursorCollector();
+      manager.registerCollector(cursorCollector);
+      await manager.enableCollector("cursor");
+      const eventBuffer = manager.getEventBuffer();
+      const addSpy = vi.spyOn(eventBuffer, "addEvent");
+      const flushSpy = vi.spyOn(eventBuffer, "flushBatch");
+      vi.mocked(browser.storage.local.set).mockClear();
+
+      const target = createTestElement("button", { id: "shutdown-target" });
+      await simulateClick(100, 100, 50, 0, target);
+      await simulateMouseMove(300, 300);
+      manager.shutdown();
+      await vi.advanceTimersByTimeAsync(60_000);
+      // Events collected before shutdown reach the buffer, which drops them.
+      const bufferedIds = addSpy.mock.calls.map(([event]) => event.id);
+      expect(bufferedIds.length).toBeGreaterThan(0);
+
+      expect(cursorCollector.isEnabled()).toBe(false);
+      expect(flushSpy).not.toHaveBeenCalled();
+      expect(browser.storage.local.set).not.toHaveBeenCalled();
+      const storedIds = vi
+        .mocked(browser.runtime.sendMessage)
+        .mock.calls.flatMap(([message]) =>
+          (message as { type?: string }).type === "STORE_EVENTS"
+            ? (message as { events: { id: string }[] }).events.map((e) => e.id)
+            : [],
+        );
+      for (const id of bufferedIds) expect(storedIds).not.toContain(id);
+
+      await manager.enableCollector("cursor");
+      expect(cursorCollector.isEnabled()).toBe(false);
     });
   });
 

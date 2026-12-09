@@ -5,10 +5,11 @@ import type { ScrapSnapshot } from "./collageRecord";
 import type { CollageFrame, CollagePiece } from "./collageRecord";
 import { sourceBoxForCrop, type CropFraction } from "./collageGeometry";
 import { cutoutCanvas } from "./cutoutImages";
+import { loadImage, loadRemoteImage } from "./imageLoading";
 import { drawGrain } from "./paperGrain";
 import { resolveScrapImageSrc } from "@movement/utils/scrapImageSource";
 import { headingDisplayFontSize } from "@movement/components/ScrapCollage";
-import { letteringLayout } from "./pieceLettering";
+import { HEADING_LINE_HEIGHT, letteringLayout } from "./pieceLettering";
 import {
   buttonBodyMarkup,
   foreignObjectDataUrl,
@@ -16,13 +17,6 @@ import {
   requireXmlFragment,
   svgDataUrl,
 } from "./svgDocument";
-
-/**
- * The line height a heading is drawn at, rather than the one captured with its
- * font size, which would space wrapped lines far too far apart at display size.
- * Matches the shared renderer.
- */
-const HEADING_LINE_HEIGHT = 1.15;
 
 /** Names the pieces that could not be drawn, so a save can refuse to go ahead. */
 export class CollageBakeError extends Error {
@@ -43,35 +37,7 @@ export interface BakeFailure {
   reason: string;
 }
 
-export async function loadImage(source: string): Promise<HTMLImageElement> {
-  const image = new Image();
-  image.decoding = "sync";
-  image.src = source;
-  await new Promise<void>((resolve, reject) => {
-    image.onload = () => resolve();
-    image.onerror = () => reject(new Error("image failed to decode"));
-  });
-  return image;
-}
-
-/**
- * Loads a remote image through `fetch` so the bytes arrive as a same-origin
- * blob URL. The extension holds host permissions for all http/https, so this
- * keeps the canvas untainted where a plain crossorigin `<img>` would not.
- */
-async function loadRemoteImage(src: string): Promise<HTMLImageElement> {
-  if (src.startsWith("data:")) return loadImage(src);
-  const response = await fetch(src);
-  if (!response.ok) {
-    throw new Error(`fetch returned ${response.status}`);
-  }
-  const objectUrl = URL.createObjectURL(await response.blob());
-  try {
-    return await loadImage(objectUrl);
-  } finally {
-    URL.revokeObjectURL(objectUrl);
-  }
-}
+export { loadImage };
 
 /**
  * Draws a button scrap through an SVG foreignObject so it bakes as the thing
@@ -83,8 +49,9 @@ async function loadButtonImage(
   scrap: Extract<ScrapSnapshot, { kind: "button" }>,
   width: number,
   height: number,
+  letteringWidth: number | undefined,
 ): Promise<HTMLImageElement> {
-  const layout = letteringLayout(scrap, { width, height });
+  const layout = letteringLayout(scrap, { width, height }, letteringWidth);
   return loadImage(
     foreignObjectDataUrl({ body: buttonBodyMarkup(scrap), ...layout }),
   );
@@ -100,8 +67,9 @@ async function loadHeadingImage(
   scrap: Extract<ScrapSnapshot, { kind: "heading" }>,
   width: number,
   height: number,
+  letteringWidth: number | undefined,
 ): Promise<HTMLImageElement> {
-  const layout = letteringLayout(scrap, { width, height });
+  const layout = letteringLayout(scrap, { width, height }, letteringWidth);
   return loadImage(
     foreignObjectDataUrl({
       body: headingBodyMarkup(
@@ -187,10 +155,22 @@ async function pieceImage(
         image: await loadSvgIconImage(scrap.markup, sourceWidth, sourceHeight),
       };
     case "button":
-      return { image: await loadButtonImage(scrap, sourceWidth, sourceHeight) };
+      return {
+        image: await loadButtonImage(
+          scrap,
+          sourceWidth,
+          sourceHeight,
+          piece.letteringWidth,
+        ),
+      };
     case "heading":
       return {
-        image: await loadHeadingImage(scrap, sourceWidth, sourceHeight),
+        image: await loadHeadingImage(
+          scrap,
+          sourceWidth,
+          sourceHeight,
+          piece.letteringWidth,
+        ),
       };
   }
 }

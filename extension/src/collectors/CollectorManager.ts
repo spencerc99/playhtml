@@ -32,6 +32,10 @@ export class CollectorManager {
   private eventBuffer: EventBuffer;
   private initialized = false;
   private stopInstallationPaceWatch: (() => void) | null = null;
+  // True while the person has turned collection off for this site. Collectors
+  // stay stopped, but mode changes are still saved so they apply elsewhere.
+  private siteOff = false;
+  private shutDown = false;
 
   constructor() {
     this.eventBuffer = new EventBuffer();
@@ -120,6 +124,7 @@ export class CollectorManager {
     
     // Set up event emission callback
     collector.setEmitCallback(async (data) => {
+      if (this.shutDown) return;
       try {
         const event = await this.eventBuffer.createEvent(collector.type, data);
         await this.eventBuffer.addEvent(event);
@@ -140,12 +145,13 @@ export class CollectorManager {
    * Enable a collector
    */
   async enableCollector(type: CollectionEventType): Promise<void> {
+    if (this.shutDown) return;
     if (VERBOSE) {
       console.log(`[CollectorManager] Enabling collector: ${type}`);
     }
     const collector = this.collectors.get(type);
     if (collector) {
-      collector.enable();
+      if (!this.siteOff) collector.enable();
       await this.saveCollectorState(type, true);
       if (VERBOSE) {
         console.log(`[CollectorManager] Collector ${type} enabled successfully`);
@@ -159,6 +165,7 @@ export class CollectorManager {
    * Disable a collector
    */
   async disableCollector(type: CollectionEventType): Promise<void> {
+    if (this.shutDown) return;
     const collector = this.collectors.get(type);
     if (collector) {
       collector.disable();
@@ -206,7 +213,7 @@ export class CollectorManager {
       
       // Apply saved state to all registered collectors
       for (const [type, collector] of this.collectors.entries()) {
-        if (enabledCollectors[type]) {
+        if (enabledCollectors[type] && !this.siteOff && !this.shutDown) {
           collector.enable();
         } else {
           collector.disable();
@@ -217,6 +224,35 @@ export class CollectorManager {
     }
   }
   
+  /**
+   * Turn collection off or back on for the current site. Call before init()
+   * so nothing starts on a site that is off. Turning off stops every collector
+   * without touching the saved per-collector settings; turning back on
+   * restores them.
+   */
+  async setSiteOff(off: boolean): Promise<void> {
+    if (this.siteOff === off) return;
+    this.siteOff = off;
+    if (!this.initialized) return;
+    if (off) {
+      const stopping: BaseCollector<any>[] = [];
+      for (const collector of this.collectors.values()) {
+        if (collector.isEnabled()) {
+          collector.disable();
+          stopping.push(collector);
+        }
+      }
+      await Promise.all(stopping.map((c) => c.waitForPendingEvents()));
+    } else {
+      await this.applyModesFromStorage();
+      await this.loadEnabledCollectors();
+    }
+  }
+
+  isSiteOff(): boolean {
+    return this.siteOff;
+  }
+
   /**
    * Get status of all collectors
    */
@@ -281,6 +317,21 @@ export class CollectorManager {
     }
     await Promise.all(stoppingCollectors.map((collector) => collector.waitForPendingEvents()));
     await this.eventBuffer.manualFlush();
+  }
+
+  /**
+   * Synchronously stop every collector and the event buffer's timers without
+   * flushing or saving collector state. For a content script whose extension
+   * context is gone: the background cannot be reached, so nothing is sent.
+   */
+  shutdown(): void {
+    this.shutDown = true;
+    this.stopInstallationPaceWatch?.();
+    this.stopInstallationPaceWatch = null;
+    for (const collector of this.collectors.values()) {
+      collector.disable();
+    }
+    this.eventBuffer.dispose();
   }
 
   /**

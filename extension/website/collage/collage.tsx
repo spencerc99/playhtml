@@ -16,9 +16,9 @@ import {
   type ScrapOrigin,
 } from "@movement/components/ScrapLightbox";
 import { useChromeToggle } from "@movement/hooks/useChromeToggle";
+import { usePrefersReducedMotion } from "@movement/hooks/usePrefersReducedMotion";
 import { COLLAGE_STYLES } from "@movement/components/ScrapCollage";
 import { paperBackground } from "@extension/entrypoints/scraps/paperGrain";
-import { sourceBoxForCrop } from "@extension/entrypoints/scraps/collageGeometry";
 import { PieceMaterial } from "@extension/entrypoints/scraps/PieceMaterial";
 import { CollageBackFace } from "@extension/entrypoints/scraps/CollageBackFace";
 import {
@@ -35,6 +35,7 @@ import {
 import { StudioViews } from "@extension/entrypoints/scraps/StudioTools";
 import { COLLAGE_PIECE_TOOL_STYLES } from "@extension/entrypoints/scraps/collagePieceToolStyles";
 import {
+  materialBox,
   pieceMaterialTransform,
   type CollagePiece,
 } from "@extension/entrypoints/scraps/collageRecord";
@@ -53,6 +54,7 @@ import { COLLAGE_VIEW_STYLES } from "@extension/entrypoints/scraps/collageViewSt
 import type {
   PublishedCollage,
   PublishedCollagePiece,
+  PublishedSignature,
 } from "../../shared/publishedCollage";
 import {
   faviconFor,
@@ -70,6 +72,12 @@ import {
   type ViewerPiece,
 } from "./publishedCollageView";
 import { VIEWER_STYLES } from "./collageViewerStyles";
+import { VIEWER_CREDIT_STYLES, ViewerCredit } from "./ViewerCredit";
+import {
+  SIGNATURE_STAMP_STYLES,
+  SignatureStamp,
+} from "@extension/entrypoints/scraps/SignatureStamp";
+import { pieceUnderPointer, type PieceBox } from "./pieceUnderPointer";
 
 /** Room above the frame for the mark and the toggle, and below it for the caption. */
 /**
@@ -205,21 +213,6 @@ function useWindowSize() {
   return size;
 }
 
-function usePrefersReducedMotion(): boolean {
-  const query = "(prefers-reduced-motion: reduce)";
-  const [reduced, setReduced] = useState(
-    () => window.matchMedia?.(query).matches ?? false,
-  );
-  useEffect(() => {
-    const media = window.matchMedia?.(query);
-    if (!media) return;
-    const onChange = () => setReduced(media.matches);
-    media.addEventListener("change", onChange);
-    return () => media.removeEventListener("change", onChange);
-  }, []);
-  return reduced;
-}
-
 /** Holding i shows the sources, by the same rules the studio's peek follows. */
 function usePeekHeld(): boolean {
   const [peek, setPeek] = useState(createPeekState);
@@ -337,6 +330,40 @@ function HoverLabel({
   );
 }
 
+/** The maker's stamp at the end of the caption; reaching for it says who and when. */
+function Signed({
+  signature,
+  sharedAt,
+}: {
+  signature: PublishedSignature;
+  sharedAt: number | undefined;
+}) {
+  return (
+    <span className="published-collage__signed" tabIndex={0}>
+      <SignatureStamp signature={signature} />
+      <span className="published-collage__signed-tip" role="tooltip">
+        <span>
+          signed by{" "}
+          {signature.name ?? (
+            <>
+              a{" "}
+              <span
+                className="published-collage__signed-dot"
+                style={{ color: signature.color }}
+                aria-hidden="true"
+              >
+                &#9679;
+              </span>{" "}
+              cursor
+            </>
+          )}
+        </span>
+        {sharedAt !== undefined && <span>shared {madeOn(sharedAt)}</span>}
+      </span>
+    </span>
+  );
+}
+
 /** The quiet line on the mat: how much the collage holds, and when it was made. */
 function captionMeta(collage: PublishedCollage, short: boolean): string {
   const count = collage.pieces.length;
@@ -444,13 +471,53 @@ function Viewer({ collage, id }: { collage: PublishedCollage; id: string }) {
   // Markup is sanitized here, every time the collage is shown.
   const shown = useMemo(
     () =>
-      viewerPieces(collage, (ref) => publishedImageUrl(ASSETS_URL, id, ref)),
+      viewerPieces(collage, (ref) =>
+        publishedImageUrl(ASSETS_URL, id, ref, collage.revision),
+      ),
     [collage, id],
   );
   const studioPieces = useMemo(
     () => shown.map((entry) => entry.piece),
     [shown],
   );
+  const boxes = useMemo<PieceBox[]>(
+    () =>
+      studioPieces.map((piece) => ({
+        x: piece.x,
+        y: piece.y,
+        width: piece.width,
+        height: piece.height,
+        rotation: piece.rotation,
+        z: piece.z,
+        seeThrough:
+          piece.cutout !== undefined ||
+          piece.scrap.kind === "heading" ||
+          piece.scrap.kind === "button",
+      })),
+    [studioPieces],
+  );
+  /** The piece under the pointer, read against the collage's own coordinates. */
+  const pieceAt = (event: React.PointerEvent | React.MouseEvent) => {
+    const bounds = event.currentTarget.getBoundingClientRect();
+    if (bounds.width === 0 || bounds.height === 0) return null;
+    return pieceUnderPointer(
+      boxes,
+      ((event.clientX - bounds.left) * frame.width) / bounds.width,
+      ((event.clientY - bounds.top) * frame.height) / bounds.height,
+    );
+  };
+  const hoverAt = (event: React.PointerEvent) => {
+    if (event.pointerType === "touch") return;
+    const index = pieceAt(event);
+    setHovered((current) => {
+      if (index === null) return null;
+      if (current?.index === index) return current;
+      const element = pieceRefs.current.get(index);
+      return element
+        ? { index, rect: element.getBoundingClientRect() }
+        : current;
+    });
+  };
 
   const ranks = useMemo(
     () => revealRanks(pieces, frame, revealFromSearch(window.location.search)),
@@ -527,7 +594,7 @@ function Viewer({ collage, id }: { collage: PublishedCollage; id: string }) {
   const examinedItem =
     examinedIndex === null ? null : shown[examinedIndex].item;
   const examinedPiece = examinedIndex === null ? null : pieces[examinedIndex];
-  const title = collage.title.trim() || "untitled collage";
+  const title = collage.title.trim() || "untitled";
   const fitWidth = frame.width * scale;
   const fitHeight = frame.height * scale;
 
@@ -568,6 +635,12 @@ function Viewer({ collage, id }: { collage: PublishedCollage; id: string }) {
               <span className="collage-studio__label published-collage__meta">
                 {captionMeta(collage, narrow)}
               </span>
+              {collage.signature && (
+                <Signed
+                  signature={collage.signature}
+                  sharedAt={collage.sharedAt}
+                />
+              )}
             </>
           }
         >
@@ -596,9 +669,17 @@ function Viewer({ collage, id }: { collage: PublishedCollage; id: string }) {
                   ),
                 }}
               >
-                <div className="collage-frame__pieces">
+                <div
+                  className="collage-frame__pieces"
+                  onPointerMove={hoverAt}
+                  onPointerLeave={() => setHovered(null)}
+                  onClick={(event) => {
+                    const index = pieceAt(event);
+                    if (index !== null) examine(index);
+                  }}
+                >
                   {shown.map(({ piece }, index) => {
-                    const source = sourceBoxForCrop(piece, piece.crop);
+                    const source = materialBox(piece);
                     const lifted = hovered?.index === index;
                     const published = pieces[index];
                     return (
@@ -624,23 +705,10 @@ function Viewer({ collage, id }: { collage: PublishedCollage; id: string }) {
                             top: piece.y,
                             width: piece.width,
                             height: piece.height,
-                            zIndex: lifted ? pieces.length + 1 : piece.z + 1,
+                            zIndex: piece.z + 1,
                             "--piece-rotation": `${piece.rotation}deg`,
                           } as React.CSSProperties
                         }
-                        onPointerEnter={(event) => {
-                          if (event.pointerType === "touch") return;
-                          setHovered({
-                            index,
-                            rect: event.currentTarget.getBoundingClientRect(),
-                          });
-                        }}
-                        onPointerLeave={() =>
-                          setHovered((current) =>
-                            current?.index === index ? null : current,
-                          )
-                        }
-                        onClick={() => examine(index)}
                         onKeyDown={(event) => {
                           if (event.key === "Enter" || event.key === " ") {
                             event.preventDefault();
@@ -706,6 +774,8 @@ function Viewer({ collage, id }: { collage: PublishedCollage; id: string }) {
       {hovered && !examining && shownMode === "off" && (
         <HoverLabel piece={pieces[hovered.index]} rect={hovered.rect} />
       )}
+
+      {!chromeHidden && <ViewerCredit />}
 
       {examining &&
         examinedItem &&
@@ -834,6 +904,8 @@ function PublishedCollagePage() {
       <style>{COLLAGE_VIEW_STYLES}</style>
       <style>{COLLAGE_PEEK_STYLES}</style>
       <style>{VIEWER_STYLES}</style>
+      <style>{SIGNATURE_STAMP_STYLES}</style>
+      <style>{VIEWER_CREDIT_STYLES}</style>
       {body}
     </>
   );

@@ -9,7 +9,9 @@ import {
   type PresenceServerMessage,
   PROXIMITY_THRESHOLD,
   CursorEvents,
+  playerIdentityToUser,
   type User,
+  toHexColor,
 } from "@playhtml/common";
 import { SpatialGrid } from "./spatial-grid";
 import { getPresencePage } from "./presence-page";
@@ -19,7 +21,7 @@ import { CursorChat } from "./chat";
 import { resolveCursorContainer } from "./container";
 import { getCursorNetworkIntervalMs } from "./cursor-network-pacing";
 import { CursorPresenceStore } from "./cursor-presence-store";
-import { PRESENCE_STALE_MS } from "../presence-utils";
+import { CURSOR_STALE_MS } from "../presence-utils";
 import type { RealtimePresenceTransport } from "../presence-transport";
 
 
@@ -33,7 +35,7 @@ type RemoteCursorPresence = CursorPresence & {
   playerIdentity: PlayerIdentity;
 };
 
-/** Returns primary color from player identity; throws if missing (no default). */
+/** Returns primary color from player identity as hex; throws if missing (no default). */
 function getPrimaryColor(identity: PlayerIdentity): string {
   const color = identity.playerStyle?.colorPalette?.[0];
   if (color == null || color === "") {
@@ -41,7 +43,7 @@ function getPrimaryColor(identity: PlayerIdentity): string {
       "[playhtml] Player identity must have playerStyle.colorPalette[0] (primary color).",
     );
   }
-  return color;
+  return toHexColor(color);
 }
 
 /** Validates identity has publicKey and primary color; throws if not. */
@@ -283,11 +285,6 @@ function getSvgForCursor(color: string): string {
   </svg>`;
 }
 
-function getCursorStyleForUser(color: string): string {
-  const userCursorSvgEncoded = encodeSVG(getSvgForCursor(color));
-  return `url("data:image/svg+xml,${userCursorSvgEncoded}"), auto`;
-}
-
 /**
  * Convert a camelCase CSS property (e.g. "backgroundColor") to kebab-case
  * (e.g. "background-color") for use with CSSStyleDeclaration.setProperty /
@@ -404,6 +401,14 @@ export class CursorClientAwareness {
   } | null = null;
   private cursorEventCleanups: Array<() => void> = [];
   private ownCursorSvgCache: { color: string; svg: string } | null = null;
+  private lastDocumentCursor: string | null = null;
+  // The page's own inline cursor before this client first wrote one, and the
+  // value as the browser stored our latest write. destroy() restores the
+  // former only while the page still shows the latter.
+  private pageCursorBeforeClient: string | null = null;
+  private appliedDocumentCursor: string | null = null;
+  // The object this client installed as window.cursors.
+  private globalApi: NonNullable<Window["cursors"]> | null = null;
   private visibilityThreshold: number | undefined;
   private isStylesAdded: boolean = false;
   private globalApiListeners = new Map<keyof CursorEvents, Set<Function>>();
@@ -495,6 +500,20 @@ export class CursorClientAwareness {
     return storageToClientCoordinates(x, y, this.coordinateMode);
   }
 
+  // The viewport point a zone-relative cursor is drawn at, from the zone's
+  // live bounding rect. Null when the zone is not registered on this page.
+  private resolveZoneClientPoint(
+    zone: CursorZonePosition,
+  ): { x: number; y: number } | null {
+    const zoneEntry = this.zones.get(zone.zoneId);
+    if (!zoneEntry || !document.contains(zoneEntry.element)) return null;
+    const rect = zoneEntry.element.getBoundingClientRect();
+    return {
+      x: rect.left + zone.relX * rect.width,
+      y: rect.top + zone.relY * rect.height,
+    };
+  }
+
   private zones: Map<string, { element: HTMLElement; options?: CursorZoneOptions }> = new Map();
   private currentZone: CursorZonePosition | null = null;
   private cursorZoneState: Map<string, string | null> = new Map(); // stableId -> previous zoneId
@@ -507,6 +526,9 @@ export class CursorClientAwareness {
   // cancelled if a new update arrives for the same stableId (e.g. when one
   // tab disconnects but another tab of the same user is still active).
   private pendingRemovals: Map<string, ReturnType<typeof setTimeout>> = new Map();
+  // Set while the room has no one else in it and the latest cursor state has
+  // not been published.
+  private hasUnsentCursor = false;
 
   // Cursor client no longer owns identity mutation/persistence — it reads the
   // live reference from the users module, which is the sole mutator.
@@ -565,7 +587,7 @@ export class CursorClientAwareness {
   private handleSelfIdentityChange(): void {
     this.ownCursorSvgCache = null;
     const nextColor = getPrimaryColor(this.playerIdentity);
-    document.documentElement.style.cursor = getCursorStyleForUser(nextColor);
+    this.setDocumentCursor(this.getOwnCursorStyle());
     this.updateCursorAwareness();
 
     const nextName = this.playerIdentity.name;
@@ -600,9 +622,7 @@ export class CursorClientAwareness {
     this.setupPresenceTransportHandling();
 
     // Set initial cursor style (throws if identity has no primary color)
-    document.documentElement.style.cursor = getCursorStyleForUser(
-      getPrimaryColor(this.playerIdentity),
-    );
+    this.setDocumentCursor(this.getOwnCursorStyle());
   }
 
   private setupPresenceTransportHandling(): void {
@@ -641,6 +661,16 @@ export class CursorClientAwareness {
     // fold and on its periodic sweep), so freshness is guaranteed here — just
     // re-render from the current folded state.
     this.renderPresenceStore();
+    // Someone joined a room we had been alone in: send the cursor we held back.
+    if (this.hasUnsentCursor && this.hasRemotePeers()) {
+      this.updateCursorAwareness();
+    }
+  }
+
+  /** True when another person (not just our own other tabs) is in the room. */
+  private hasRemotePeers(): boolean {
+    for (const _entry of this.cursorPresenceEntries()) return true;
+    return false;
   }
 
   private handlePresenceControlMessage(message: PresenceServerMessage): void {
@@ -730,7 +760,7 @@ export class CursorClientAwareness {
     now: number,
   ): boolean {
     if (!Number.isFinite(presence.lastSeen)) return false;
-    return now - Number(presence.lastSeen) <= PRESENCE_STALE_MS;
+    return now - Number(presence.lastSeen) <= CURSOR_STALE_MS;
   }
 
   private rebuildSpatialGrid(): void {
@@ -805,15 +835,18 @@ export class CursorClientAwareness {
             presence.playerIdentity,
             positions,
             angle,
+            presence.playerIdentity
+              ? playerIdentityToUser(presence.playerIdentity, false)
+              : undefined,
           );
         }
       }
     }
 
     // Check for users who left proximity
-    for (const connectionId of this.proximityUsers) {
-      if (!currentProximity.has(connectionId)) {
-        this.options.onProximityLeft?.(connectionId);
+    for (const pid of this.proximityUsers) {
+      if (!currentProximity.has(pid)) {
+        this.options.onProximityLeft?.(pid);
       }
     }
 
@@ -985,6 +1018,29 @@ export class CursorClientAwareness {
     return this.ownCursorSvgCache.svg;
   }
 
+  private getOwnCursorStyle(): string {
+    return `url("data:image/svg+xml,${this.getOwnCursorSvg()}"), auto`;
+  }
+
+  // Skips the write while the page still shows the value last written, so
+  // pointer frames do not rewrite an unchanged data URL. If the page has
+  // changed or cleared the root cursor since, the write puts ours back.
+  private setDocumentCursor(style: string): void {
+    const rootStyle = document.documentElement.style;
+    if (
+      style === this.lastDocumentCursor &&
+      rootStyle.cursor === this.appliedDocumentCursor
+    ) {
+      return;
+    }
+    if (this.pageCursorBeforeClient === null) {
+      this.pageCursorBeforeClient = rootStyle.cursor;
+    }
+    this.lastDocumentCursor = style;
+    rootStyle.cursor = style;
+    this.appliedDocumentCursor = rootStyle.cursor;
+  }
+
   private addCursorEventListener(
     target: EventTarget,
     type: string,
@@ -1053,13 +1109,9 @@ export class CursorClientAwareness {
         }
       }
 
-      if (pointer === "mouse") {
-        document.documentElement.style.cursor = getCursorStyleForUser(
-          getPrimaryColor(this.playerIdentity),
-        );
-      } else {
-        document.documentElement.style.cursor = "auto";
-      }
+      this.setDocumentCursor(
+        pointer === "mouse" ? this.getOwnCursorStyle() : "auto",
+      );
     }
 
     const storageCoords = this.clientToStorage(sample.clientX, sample.clientY);
@@ -1087,16 +1139,12 @@ export class CursorClientAwareness {
       }
     };
 
-    const handleTouchEnd = () => {
-      // Keep presence alive on touch end — cursor freezes at last known position.
-      // Same rationale as mouseleave: switching apps shouldn't remove presence.
-    };
-
     this.addCursorEventListener(document, "mousemove", updateCursor);
+    // Touch end needs no handler: the cursor stays at its last position and
+    // presence stays alive, as with mouseleave below.
     this.addCursorEventListener(document, "touchmove", updateTouchCursor, {
       passive: true,
     });
-    this.addCursorEventListener(document, "touchend", handleTouchEnd);
 
     // When mouse leaves the window, keep presence alive but stop updating position.
     // The cursor freezes at its last known position for other clients.
@@ -1237,6 +1285,17 @@ export class CursorClientAwareness {
     }
 
     const lastSeen = Date.now();
+    // Nobody else is here to see the cursor, so hold it back instead of
+    // streaming it at frame rate to an empty room. onPeerCursorChange sends it
+    // when someone joins.
+    if (!this.hasRemotePeers()) {
+      this.hasUnsentCursor = true;
+      this.lastUpdate = performance.now();
+      this.checkProximityOptimized();
+      this.notifyCursorPresenceListeners();
+      return;
+    }
+    this.hasUnsentCursor = false;
     const cursorPresence: CursorPresence = {
       cursor: this.currentCursor,
       playerIdentity: this.playerIdentity,
@@ -1370,13 +1429,13 @@ export class CursorClientAwareness {
         cursor.pointer,
         cursorData.message,
         stableId,
-        cursorData,
       );
       cursorElement.dataset.pointerType = cursor.pointer;
       this.cursors.set(stableId, cursorElement);
       this.getContainer().appendChild(cursorElement);
     } else if (cursorElement) {
-      // Update existing cursor with new message and name
+      // Update existing cursor with new color, message and name
+      this.updateCursorColor(cursorElement, identity, cursor.pointer);
       this.updateCursorMessage(cursorElement, identity, cursorData.message);
       this.updateCursorName(cursorElement, identity);
     }
@@ -1391,18 +1450,16 @@ export class CursorClientAwareness {
     let targetCoords: { x: number; y: number };
     let inZone = false;
 
+    const zonePoint = zone ? this.resolveZoneClientPoint(zone) : null;
     if (zone) {
-      const zoneEntry = this.zones.get(zone.zoneId);
-      if (zoneEntry && document.contains(zoneEntry.element)) {
-        // Resolve zone-relative (0-1) to viewport pixels via live bounding rect
-        const rect = zoneEntry.element.getBoundingClientRect();
+      if (zonePoint) {
         // Center the cursor element on the target point by offsetting
         // by half its rendered dimensions.
         const cursorEl = this.cursors.get(stableId);
         const offsetX = cursorEl ? cursorEl.offsetWidth / 2 : 0;
         const offsetY = cursorEl ? cursorEl.offsetHeight / 2 : 0;
-        const zoneViewportX = rect.left + zone.relX * rect.width - offsetX;
-        const zoneViewportY = rect.top + zone.relY * rect.height - offsetY;
+        const zoneViewportX = zonePoint.x - offsetX;
+        const zoneViewportY = zonePoint.y - offsetY;
         if (this.coordinateMode === "absolute") {
           // getBoundingClientRect returns viewport coords; convert to document
           // coords since absolute-mode cursors use position:absolute.
@@ -1473,11 +1530,14 @@ export class CursorClientAwareness {
 
     // Handle visibility based on distance from our cursor
     if (this.currentCursor) {
-      // Convert our cursor to client coordinates for distance calculation
+      // Compare both cursors in viewport pixels, the same space
+      // updateAllCursorVisibility uses. targetCoords can be document or
+      // container-local coordinates, so it is not used here.
       const ourClientCoords = this.storageToClient(this.currentCursor.x, this.currentCursor.y);
-      // Use target coordinates for distance (viewport pixels)
+      const theirClientCoords =
+        zonePoint ?? this.storageToClient(cursor.x, cursor.y);
       const distance = calculateDistance(
-        { x: targetCoords.x, y: targetCoords.y, pointer: cursor.pointer },
+        { x: theirClientCoords.x, y: theirClientCoords.y, pointer: cursor.pointer },
         {
           x: ourClientCoords.x,
           y: ourClientCoords.y,
@@ -1506,16 +1566,15 @@ export class CursorClientAwareness {
     playerIdentity: PlayerIdentity,
     pointer: string = "mouse",
     message?: string | null,
-    connectionId?: string,
-    cursorData?: CursorPresence,
+    pid?: string,
   ): HTMLElement {
     const element = document.createElement("div");
     element.className = "playhtml-cursor-other playhtml-cursor-fade-in";
 
     // Check for custom cursor renderer first
-    if (connectionId && this.options.onCustomCursorRender) {
+    if (pid && this.options.onCustomCursorRender) {
       const customElement = this.options.onCustomCursorRender(
-        connectionId,
+        pid,
         element,
       );
       if (customElement) {
@@ -1524,21 +1583,8 @@ export class CursorClientAwareness {
     }
 
     const color = getSvgPaint(getPrimaryColor(playerIdentity));
-
-    // Render different cursor based on pointer type
-    switch (pointer) {
-      case "mouse":
-        element.innerHTML = this.getMouseCursorSVG(color);
-        break;
-      case "touch":
-        element.innerHTML = this.getTouchCursorSVG(color);
-        break;
-      default:
-        element.innerHTML = isSafeCursorImageUrl(pointer)
-          ? this.getCustomCursorSVG(color, pointer)
-          : this.getMouseCursorSVG(color);
-        break;
-    }
+    element.innerHTML = this.getCursorSVG(color, pointer);
+    element.dataset.color = color;
 
     if (this.options.cursorStyle) {
       element.style.cssText += this.options.cursorStyle;
@@ -1548,13 +1594,37 @@ export class CursorClientAwareness {
     this.updateCursorMessage(element, playerIdentity, message);
     this.updateCursorName(element, playerIdentity);
 
-    // Apply custom cursor styles if provided
-    if (this.options.getCursorStyle && cursorData) {
-      const customStyles = this.options.getCursorStyle(cursorData);
-      Object.assign(element.style, customStyles);
-    }
-
     return element;
+  }
+
+  // Render different cursor based on pointer type
+  private getCursorSVG(fill: string, pointer: string): string {
+    switch (pointer) {
+      case "mouse":
+        return this.getMouseCursorSVG(fill);
+      case "touch":
+        return this.getTouchCursorSVG(fill);
+      default:
+        return isSafeCursorImageUrl(pointer)
+          ? this.getCustomCursorSVG(fill, pointer)
+          : this.getMouseCursorSVG(fill);
+    }
+  }
+
+  // Repaint a drawn cursor when its person's color changes. Cursors from
+  // onCustomCursorRender have no data-color and are left to the page.
+  private updateCursorColor(
+    element: HTMLElement,
+    playerIdentity: PlayerIdentity,
+    pointer: string,
+  ): void {
+    const drawnColor = element.dataset.color;
+    if (drawnColor === undefined) return;
+    const color = getSvgPaint(getPrimaryColor(playerIdentity));
+    if (color === drawnColor) return;
+    element.querySelector(":scope > svg")?.remove();
+    element.insertAdjacentHTML("afterbegin", this.getCursorSVG(color, pointer));
+    element.dataset.color = color;
   }
 
   private getMouseCursorSVG(fill: string): string {
@@ -1653,7 +1723,7 @@ export class CursorClientAwareness {
 
     // Identity fields delegate to the users module, which owns mutation and
     // persistence; this client only reacts via onSelfChange.
-    window.cursors = {
+    this.globalApi = {
       get allColors() {
         return selectAllColors(self.users.getAll());
       },
@@ -1682,6 +1752,7 @@ export class CursorClientAwareness {
         }
       },
     };
+    window.cursors = this.globalApi;
   }
 
   private emitGlobalEvent<K extends keyof CursorEvents>(
@@ -1884,8 +1955,13 @@ export class CursorClientAwareness {
       const cursorData = gridItems.find((item) => item.id === stableId)?.data;
 
       if (cursorData && cursorData.cursor) {
-        // Convert to viewport coordinates for distance calculation
-        const theirClientCoords = this.storageToClient(cursorData.cursor.x, cursorData.cursor.y);
+        // Measure from where the cursor is drawn, in viewport coordinates
+        const zonePoint = cursorData.zone
+          ? this.resolveZoneClientPoint(cursorData.zone)
+          : null;
+        const theirClientCoords =
+          zonePoint ??
+          this.storageToClient(cursorData.cursor.x, cursorData.cursor.y);
         const distance = calculateDistance(
           { ...ourClientCoords, pointer: this.currentCursor!.pointer },
           { ...theirClientCoords, pointer: cursorData.cursor.pointer },
@@ -1949,15 +2025,15 @@ export class CursorClientAwareness {
     this.zones.delete(elementId);
   }
 
-  hideCursor(connectionId: string): void {
-    const cursorElement = this.cursors.get(connectionId);
+  hideCursor(pid: string): void {
+    const cursorElement = this.cursors.get(pid);
     if (cursorElement) {
       cursorElement.style.display = "none";
     }
   }
 
-  showCursor(connectionId: string): void {
-    const cursorElement = this.cursors.get(connectionId);
+  showCursor(pid: string): void {
+    const cursorElement = this.cursors.get(pid);
     if (cursorElement) {
       cursorElement.style.display = "block";
     }
@@ -2031,6 +2107,21 @@ export class CursorClientAwareness {
     this.presenceTransportUnsubscribe?.();
     this.presenceTransportUnsubscribe = null;
     this.presenceTransport.clear("cursor");
+
+    // Release page-global state this client installed, unless something newer
+    // (another client, or the page itself) has replaced it since.
+    if (this.globalApi && window.cursors === this.globalApi) {
+      delete window.cursors;
+    }
+    this.globalApi = null;
+    if (
+      this.appliedDocumentCursor !== null &&
+      document.documentElement.style.cursor === this.appliedDocumentCursor
+    ) {
+      document.documentElement.style.cursor = this.pageCursorBeforeClient ?? "";
+    }
+    this.appliedDocumentCursor = null;
+    this.lastDocumentCursor = null;
   }
 
   // Debug method to inspect spatial partitioning efficiency
@@ -2101,6 +2192,7 @@ export class CursorClientAwareness {
             pointer: this.currentCursor.pointer,
           }
         : null,
+      user: playerIdentityToUser(this.playerIdentity, true),
       playerIdentity: this.playerIdentity,
       zone: this.currentZone,
       page,
@@ -2118,6 +2210,7 @@ export class CursorClientAwareness {
               pointer: presence.cursor.pointer,
             }
           : null,
+        user: playerIdentityToUser(presence.playerIdentity, false),
         playerIdentity: presence.playerIdentity,
         zone: presence.zone,
         // Expose the reader's pathname so consumers can group presences by

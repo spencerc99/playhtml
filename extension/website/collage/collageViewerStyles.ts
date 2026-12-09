@@ -87,6 +87,49 @@ export const VIEWER_STYLES = `
     white-space: nowrap;
   }
 
+  /* The maker's stamp, with who and when shown on hover or focus. */
+  .published-collage__signed {
+    position: relative;
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    outline: none;
+  }
+
+  .published-collage__signed-tip {
+    position: absolute;
+    right: -6px;
+    bottom: calc(100% + 8px);
+    z-index: 10010;
+    display: flex;
+    flex-direction: column;
+    padding: 6px 8px;
+    border: 1px solid color-mix(in srgb, var(--c-ink) 22%, transparent);
+    border-radius: 3px;
+    background: var(--c-surface);
+    box-shadow: 0 6px 18px color-mix(in srgb, var(--c-ink) 18%, transparent);
+    color: var(--c-ink);
+    font-family: "Martian Mono", ui-monospace, monospace;
+    font-size: 10px;
+    line-height: 1.45;
+    white-space: nowrap;
+    opacity: 0;
+    visibility: hidden;
+    transition: opacity 140ms ease, visibility 140ms;
+    pointer-events: none;
+  }
+
+  .published-collage__signed:hover .published-collage__signed-tip,
+  .published-collage__signed:focus-visible .published-collage__signed-tip {
+    opacity: 1;
+    visibility: visible;
+  }
+
+  .published-collage__signed:focus-visible .signature-stamp {
+    outline: 2px solid var(--c-accent);
+    outline-offset: 2px;
+  }
+
   .published-collage__problem {
     margin: 0;
     color: #b0452c;
@@ -97,7 +140,7 @@ export const VIEWER_STYLES = `
     transform: rotate(var(--piece-rotation));
     cursor: zoom-in;
     outline: none;
-    transition: transform 160ms ease, filter 160ms ease;
+    transition: filter 220ms ease;
   }
 
   /* The opening reveal: a piece waits unseen for its picture and its turn,
@@ -125,10 +168,11 @@ export const VIEWER_STYLES = `
     }
   }
 
+  /* Hovering only lets a piece cast a faint shadow where it sits, so looking
+     around the collage never shuffles it. */
   .published-collage__piece--lifted,
   .published-collage__piece:focus-visible {
-    transform: rotate(var(--piece-rotation)) scale(1.035);
-    filter: drop-shadow(0 8px 14px rgba(40, 34, 28, 0.28));
+    filter: drop-shadow(0 2px 5px rgba(40, 34, 28, 0.22));
   }
 
   .published-collage__piece:focus-visible {
@@ -157,6 +201,15 @@ export const VIEWER_STYLES = `
     font-size: 10px;
     line-height: 1.45;
     pointer-events: none;
+    /* A short wait before the label shows, so sweeping across the collage stays quiet. */
+    animation: published-collage-label-in 180ms ease 220ms backwards;
+  }
+
+  @keyframes published-collage-label-in {
+    from {
+      opacity: 0;
+      transform: translateY(-3px);
+    }
   }
 
   .published-collage__hover-where {
@@ -233,7 +286,8 @@ export const VIEWER_STYLES = `
       transition: none;
     }
 
-    .published-collage__piece--arrived {
+    .published-collage__piece--arrived,
+    .published-collage__hover {
       animation: none;
     }
   }

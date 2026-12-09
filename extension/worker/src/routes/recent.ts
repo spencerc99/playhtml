@@ -1,39 +1,22 @@
-// ABOUTME: Serves recent browsing events filtered by domain for the historical overlay.
-// ABOUTME: Public endpoint that queries Supabase using the domain index for fast lookups.
+// ABOUTME: Serves recent browsing events filtered by domain or one page for the historical overlay.
+// ABOUTME: Public endpoint that pages through Supabase collection_events newest first.
 // ABOUTME: Navigation events have titles stripped at ingest (stored in page_metadata_history);
 // ABOUTME: this handler re-joins them by page_ref before returning.
 
 import { createSupabaseClient, type Env } from '../lib/supabase';
 import { loadParticipantColors } from '../lib/participantColors';
-import type { CollectionEvent, EventMeta } from '@playhtml/extension-types';
-import { canonicalizeUrl, buildPageRef } from '../../../src/utils/pageMetadata';
-
-/**
- * Extract domain from URL, matching frontend logic
- * Removes 'www.' prefix and returns hostname
- */
-function extractDomain(url: string | null): string {
-  if (!url) return '';
-  try {
-    const urlObj = new URL(url.startsWith('http') ? url : `https://${url}`);
-    return urlObj.hostname.replace('www.', '');
-  } catch {
-    return '';
-  }
-}
+import { getEarlierEventFilter } from '../lib/eventCursorFilter';
+import { parseOptionalIsoDate, parseOptionalPositiveInt } from '../lib/requestInput';
+import { parseUrlHashes } from '../../../src/utils/pageEventUrls';
+import {
+  buildPageRef,
+  canonicalizeUrl,
+  type CollectionEvent,
+  type EventMeta,
+} from '@playhtml/extension-types';
 
 /** Supabase/PostgREST returns at most 1000 rows per request; we paginate to satisfy larger limits. */
 const SUPABASE_PAGE_SIZE = 1000;
-
-function quoteEventCursorValue(value: string): string {
-  return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
-}
-
-export function getEarlierEventFilter(ts: string, id: string): string {
-  const quotedTs = quoteEventCursorValue(ts);
-  const quotedId = quoteEventCursorValue(id);
-  return `ts.lt.${quotedTs},and(ts.eq.${quotedTs},id.lt.${quotedId})`;
-}
 
 interface RecentEventCursor {
   ts: string;
@@ -83,11 +66,54 @@ export function getRecentEventTypeFilter(url: URL): string | null {
   return requestedType === 'all' ? null : requestedType || 'cursor';
 }
 
+/**
+ * Participant ids of the newest events (any type) at or after `since`,
+ * newest first, at most `limit` rows. Selects only the id column so counting
+ * who is browsing never loads event payloads, titles, or colors. Ids repeat
+ * once per event.
+ */
+export async function loadRecentParticipantIds(
+  env: Env,
+  since: number,
+  limit: number,
+): Promise<string[]> {
+  if (limit > SUPABASE_PAGE_SIZE) {
+    throw new Error(`Participant id limit ${limit} exceeds one Supabase page`);
+  }
+
+  const supabase = createSupabaseClient(env);
+  const { data, error } = await supabase
+    .from('collection_events')
+    .select('participant_id')
+    .gte('ts', new Date(since).toISOString())
+    .order('ts', { ascending: false })
+    .limit(limit);
+  if (error) {
+    throw new Error(`Recent participant query failed: ${error.message}`);
+  }
+  if (!Array.isArray(data)) {
+    throw new Error('Recent participant query returned no rows array');
+  }
+
+  return data.map((row) => {
+    const participantId = (row as { participant_id?: unknown }).participant_id;
+    if (typeof participantId !== 'string' || !participantId) {
+      throw new Error('Recent participant row is missing participant_id');
+    }
+    return participantId;
+  });
+}
+
 type PageMeta = { title?: string; favicon_url?: string };
+
+/** page_refs per .in() call, to stay within PostgREST URL length limits. */
+const PAGE_META_CHUNK_SIZE = 200;
+/** page_metadata_history requests in flight at once. */
+const PAGE_META_CONCURRENCY = 4;
 
 /**
  * Fetch the most-recently-observed title and favicon for each page_ref from page_metadata_history.
- * Batches the .in() call to stay within PostgREST URL length limits.
+ * Splits the refs into chunks and runs up to PAGE_META_CONCURRENCY chunk queries at once.
  */
 async function fetchMetaByPageRef(
   supabase: ReturnType<typeof createSupabaseClient>,
@@ -96,14 +122,20 @@ async function fetchMetaByPageRef(
   const metaByRef = new Map<string, PageMeta>();
   if (pageRefs.length === 0) return metaByRef;
 
-  const CHUNK_SIZE = 200;
-  for (let i = 0; i < pageRefs.length; i += CHUNK_SIZE) {
-    const chunk = pageRefs.slice(i, i + CHUNK_SIZE);
-    const { data: metaRows } = await supabase
+  const chunks: string[][] = [];
+  for (let i = 0; i < pageRefs.length; i += PAGE_META_CHUNK_SIZE) {
+    chunks.push(pageRefs.slice(i, i + PAGE_META_CHUNK_SIZE));
+  }
+
+  const loadChunk = async (chunk: string[]) => {
+    const { data: metaRows, error } = await supabase
       .from('page_metadata_history')
       .select('page_ref, title, favicon_url')
       .in('page_ref', chunk)
       .is('valid_to_ts', null); // current (most recent) entry per page_ref
+    if (error) {
+      throw new Error(`Page metadata lookup failed: ${error.message}`);
+    }
 
     for (const row of metaRows ?? []) {
       if (row.page_ref && (row.title || row.favicon_url)) {
@@ -113,9 +145,179 @@ async function fetchMetaByPageRef(
         });
       }
     }
+  };
+
+  for (let i = 0; i < chunks.length; i += PAGE_META_CONCURRENCY) {
+    await Promise.all(chunks.slice(i, i + PAGE_META_CONCURRENCY).map(loadChunk));
   }
 
   return metaByRef;
+}
+
+/**
+ * Turns collection_events rows into extension events: re-attaches navigation
+ * titles and favicons from page_metadata_history and each participant's cursor color.
+ */
+export async function toCollectionEvents(
+  supabase: ReturnType<typeof createSupabaseClient>,
+  rows: Record<string, unknown>[],
+): Promise<CollectionEvent[]> {
+  // ── Join page titles from page_metadata_history ───────────────────────────
+  // Titles are stripped from navigation event rows at ingest time and stored
+  // in page_metadata_history keyed by page_ref. Re-attach them here.
+  //
+  // Two lookup strategies, applied per row:
+  //   1. data.page_ref  — present on events ingested after getPageSnapshot() was added
+  //   2. normalize(meta.url) → buildPageRef(...)  — fallback for older events
+  //
+  // We collect all candidate refs in one batch to minimise round-trips.
+
+  // Map from page_ref → the row id(s) that need it, so we can attach titles back.
+  // rowRefMap[rowId] = page_ref to use for that row.
+  const rowRefMap = new Map<string, string>();
+
+  for (const row of rows) {
+    if (row.type !== 'navigation') continue;
+
+    const d = row.data as Record<string, unknown> | null;
+    const storedRef = d?.page_ref as string | undefined;
+
+    if (storedRef) {
+      rowRefMap.set(row.id as string, storedRef);
+    } else if (row.url) {
+      // Older event: no page_ref in data — derive it from the stored URL
+      const fallbackRef = buildPageRef(canonicalizeUrl(row.url as string));
+      rowRefMap.set(row.id as string, fallbackRef);
+    }
+  }
+
+  const allPageRefs = [...new Set(rowRefMap.values())];
+  const metaByRef = await fetchMetaByPageRef(supabase, allPageRefs);
+
+  // ── Look up cursor colors ─────────────────────────────────────────────────
+  const participantIds = [...new Set(rows.map((row) => row.participant_id as string))];
+  const participantColors = await loadParticipantColors(participantIds, ids =>
+    supabase
+      .from('participants')
+      .select('pid, cursor_color')
+      .in('pid', ids),
+  );
+
+  // ── Build response events ─────────────────────────────────────────────────
+  return rows.map((row: Record<string, unknown>) => {
+    const data = (row.data ?? {}) as Record<string, unknown>;
+    const pageRef = rowRefMap.get(row.id as string);
+    const pageMeta = pageRef ? metaByRef.get(pageRef) : undefined;
+    const title = pageMeta?.title;
+    const faviconUrl = pageMeta?.favicon_url;
+
+    return {
+      id: row.id as string,
+      type: row.type as CollectionEvent['type'],
+      ts: new Date(row.ts as string).getTime(),
+      // Merge title and favicon back into data from page_metadata_history
+      data: title || faviconUrl
+        ? { ...data, ...(title ? { title } : {}), ...(faviconUrl ? { favicon_url: faviconUrl } : {}) }
+        : data,
+      meta: {
+        pid: row.participant_id,
+        sid: row.session_id,
+        url: row.url,
+        vw: row.viewport_width,
+        vh: row.viewport_height,
+        tz: row.timezone,
+        cursor_color: participantColors.get(row.participant_id as string) ?? null,
+      } as EventMeta,
+    };
+  });
+}
+
+export interface RecentEventQuery {
+  /** Event type to return; null returns every type. */
+  type: string | null;
+  /** Maximum number of rows to read before the require_title filter. */
+  limit: number;
+  domain: string | null;
+  /**
+   * md5 hashes of one page's stored URL forms (see pageEventUrlVariants). Reads
+   * through the page URL index (page_events_page) instead of the domain filter;
+   * cannot be combined with `domain` or `pid`, and needs a non-null `type`.
+   */
+  urlHashes: string[] | null;
+  pid: string | null;
+  /** Inclusive ISO lower bound on ts. */
+  from: string | null;
+  /** Inclusive ISO upper bound on ts. */
+  to: string | null;
+  /** Drops events with no title in page_metadata_history. */
+  requireTitle: boolean;
+}
+
+export type RecentEvents =
+  | { events: CollectionEvent[]; error: null }
+  | { events: null; error: { message: string } };
+
+/**
+ * Newest-first events matching `query`, with navigation titles, favicons, and
+ * cursor colors re-attached. A failed collection_events page returns its
+ * error; failed metadata or color lookups throw.
+ */
+export async function loadRecentEvents(
+  env: Env,
+  query: RecentEventQuery,
+): Promise<RecentEvents> {
+  const supabase = createSupabaseClient(env);
+  const { urlHashes } = query;
+  if (urlHashes !== null && (query.domain !== null || query.pid !== null)) {
+    throw new Error('A page query cannot also filter by domain or participant');
+  }
+  const pageType = query.type;
+  if (urlHashes !== null && pageType === null) {
+    throw new Error('A page query needs an event type');
+  }
+  const { rows, error } = await loadRecentEventRows(query.limit, async (cursor, pageSize) => {
+    if (urlHashes !== null) {
+      const result = await supabase.rpc('page_events_page', {
+        p_url_hashes: urlHashes,
+        p_type: pageType,
+        p_from: query.from,
+        p_to: query.to,
+        ...(cursor ? { p_before_ts: cursor.ts, p_before_id: cursor.id } : {}),
+        p_limit: pageSize,
+      });
+      return {
+        data: result.data as Record<string, unknown>[] | null,
+        error: result.error,
+      };
+    }
+
+    let request = supabase
+      .from('collection_events')
+      .select('*');
+
+    if (query.type !== null) request = request.eq('type', query.type);
+    if (query.domain) request = request.eq('domain', query.domain);
+    if (query.pid) request = request.eq('participant_id', query.pid);
+    if (query.from) request = request.gte('ts', query.from);
+    if (query.to) request = request.lte('ts', query.to);
+    if (cursor) request = request.or(getEarlierEventFilter(cursor.ts, cursor.id));
+
+    return request
+      .order('ts', { ascending: false })
+      .order('id', { ascending: false })
+      .limit(pageSize);
+  });
+
+  if (error) return { events: null, error };
+
+  const allEvents = await toCollectionEvents(supabase, rows);
+
+  // Applied after the page_metadata_history join: drops events with no
+  // metadata row (e.g. older events ingested before page_metadata_history existed).
+  const events = query.requireTitle
+    ? allEvents.filter((e) => !!((e.data as Record<string, unknown>).title))
+    : allEvents;
+  return { events, error: null };
 }
 
 /**
@@ -125,9 +327,13 @@ async function fetchMetaByPageRef(
  *
  * Query parameters:
  * - type: Event type filter (default: 'cursor'; 'all' disables the filter)
- * - limit: Maximum number of events (default: 1000, max: 20000). Pagination is used internally.
+ * - limit: Maximum number of events, a positive integer (default: 1000, max: 20000). Pagination is used internally.
  * - domain: Domain filter (optional) - filters events by URL domain
- * - pid: Participant ID filter (optional) - restore-from-server flow uses this
+ * - urlHash: 1-4 comma-separated md5 hex digests of one page's stored URL forms
+ *   (optional; see pageEventUrlVariants). Returns events whose url hashes to one
+ *   of them, so the page URL itself never reaches the Worker. Cannot be combined
+ *   with domain or pid, or with type=all: a page is read one event type at a time.
+ * - pid: Participant ID filter (optional)
  * - from: ISO date string, inclusive lower bound on ts (optional)
  * - to: ISO date string, inclusive upper bound on ts (optional)
  * - require_title: 'true' to omit events for which no title exists in page_metadata_history (optional)
@@ -138,141 +344,77 @@ export async function handleRecent(
   request: Request,
   env: Env
 ): Promise<Response> {
+  const headers = {
+    'Content-Type': 'application/json',
+    'Access-Control-Allow-Origin': '*',
+  };
   try {
     const url = new URL(request.url);
-    const typeFilter = getRecentEventTypeFilter(url);
-    const limit = Math.min(parseInt(url.searchParams.get('limit') || '1000', 10), 20000);
-    const domainFilter = url.searchParams.get('domain') || null;
-    const pidFilter = url.searchParams.get('pid') || null;
-    const requireTitle = url.searchParams.get('require_title') === 'true';
-
-    const supabase = createSupabaseClient(env);
-    const { rows, error } = await loadRecentEventRows(limit, async (cursor, pageSize) => {
-      let query = supabase
-        .from('collection_events')
-        .select('*');
-
-      if (typeFilter !== null) {
-        query = query.eq('type', typeFilter);
+    const limit = parseOptionalPositiveInt(url.searchParams, 'limit');
+    if (!limit.ok) {
+      return new Response(
+        JSON.stringify({ error: 'Invalid limit (expected a positive integer)' }),
+        { status: 400, headers }
+      );
+    }
+    const from = parseOptionalIsoDate(url.searchParams, 'from');
+    const to = parseOptionalIsoDate(url.searchParams, 'to');
+    if (!from.ok || !to.ok) {
+      return new Response(
+        JSON.stringify({ error: 'Invalid from/to (expected an ISO date)' }),
+        { status: 400, headers }
+      );
+    }
+    const domain = url.searchParams.get('domain') || null;
+    const pid = url.searchParams.get('pid') || null;
+    const urlHashParam = url.searchParams.get('urlHash');
+    let urlHashes: string[] | null = null;
+    if (urlHashParam !== null) {
+      if (domain !== null || pid !== null) {
+        return new Response(
+          JSON.stringify({ error: 'urlHash cannot be combined with domain or pid' }),
+          { status: 400, headers }
+        );
       }
-
-      if (domainFilter) {
-        query = query.eq('domain', domainFilter);
+      if (url.searchParams.get('type') === 'all') {
+        return new Response(
+          JSON.stringify({ error: 'urlHash cannot be combined with type=all' }),
+          { status: 400, headers }
+        );
       }
-      if (pidFilter) {
-        query = query.eq('participant_id', pidFilter);
+      urlHashes = parseUrlHashes(urlHashParam);
+      if (urlHashes === null) {
+        return new Response(
+          JSON.stringify({ error: 'Invalid urlHash (expected 1-4 comma-separated md5 hex digests)' }),
+          { status: 400, headers }
+        );
       }
-
-      const fromDate = url.searchParams.get('from');
-      const toDate = url.searchParams.get('to');
-      if (fromDate) query = query.gte('ts', fromDate);
-      if (toDate) query = query.lte('ts', toDate);
-      if (cursor) query = query.or(getEarlierEventFilter(cursor.ts, cursor.id));
-
-      return query
-        .order('ts', { ascending: false })
-        .order('id', { ascending: false })
-        .limit(pageSize);
+    }
+    const { events, error } = await loadRecentEvents(env, {
+      type: getRecentEventTypeFilter(url),
+      limit: Math.min(limit.value ?? 1000, 20000),
+      domain,
+      urlHashes,
+      pid,
+      from: from.value,
+      to: to.value,
+      requireTitle: url.searchParams.get('require_title') === 'true',
     });
 
     if (error) {
       console.error('Supabase query error:', error);
       return new Response(
         JSON.stringify({ error: 'Failed to fetch events', details: error.message }),
-        { status: 500, headers: { 'Content-Type': 'application/json' } }
+        { status: 500, headers }
       );
     }
 
-    // ── Join page titles from page_metadata_history ───────────────────────────
-    // Titles are stripped from navigation event rows at ingest time and stored
-    // in page_metadata_history keyed by page_ref. Re-attach them here.
-    //
-    // Two lookup strategies, applied per row:
-    //   1. data.page_ref  — present on events ingested after getPageSnapshot() was added
-    //   2. normalize(meta.url) → buildPageRef(...)  — fallback for older events
-    //
-    // We collect all candidate refs in one batch to minimise round-trips.
-
-    // Map from page_ref → the row id(s) that need it, so we can attach titles back.
-    // rowRefMap[rowId] = page_ref to use for that row.
-    const rowRefMap = new Map<string, string>();
-
-    for (const row of rows) {
-      if (row.type !== 'navigation') continue;
-
-      const d = row.data as Record<string, unknown> | null;
-      const storedRef = d?.page_ref as string | undefined;
-
-      if (storedRef) {
-        rowRefMap.set(row.id as string, storedRef);
-      } else if (row.url) {
-        // Older event: no page_ref in data — derive it from the stored URL
-        const fallbackRef = buildPageRef(canonicalizeUrl(row.url as string));
-        rowRefMap.set(row.id as string, fallbackRef);
-      }
-    }
-
-    const allPageRefs = [...new Set(rowRefMap.values())];
-    const metaByRef = await fetchMetaByPageRef(supabase, allPageRefs);
-
-    // ── Look up cursor colors ─────────────────────────────────────────────────
-    const participantIds = [...new Set(rows.map((row) => row.participant_id as string))];
-    const participantColors = await loadParticipantColors(participantIds, ids =>
-      supabase
-        .from('participants')
-        .select('pid, cursor_color')
-        .in('pid', ids),
-    );
-
-    // ── Build response events ─────────────────────────────────────────────────
-    const allEvents: CollectionEvent[] = rows.map((row: Record<string, unknown>) => {
-      const data = (row.data ?? {}) as Record<string, unknown>;
-      const pageRef = rowRefMap.get(row.id as string);
-      const pageMeta = pageRef ? metaByRef.get(pageRef) : undefined;
-      const title = pageMeta?.title;
-      const faviconUrl = pageMeta?.favicon_url;
-
-      return {
-        id: row.id as string,
-        type: row.type as CollectionEvent['type'],
-        ts: new Date(row.ts as string).getTime(),
-        // Merge title and favicon back into data from page_metadata_history
-        data: title || faviconUrl
-          ? { ...data, ...(title ? { title } : {}), ...(faviconUrl ? { favicon_url: faviconUrl } : {}) }
-          : data,
-        meta: {
-          pid: row.participant_id,
-          sid: row.session_id,
-          url: row.url,
-          vw: row.viewport_width,
-          vh: row.viewport_height,
-          tz: row.timezone,
-          cursor_color: participantColors.get(row.participant_id as string) ?? null,
-        } as EventMeta,
-      };
-    });
-
-    // Apply require_title filter after the join — drops events where no metadata
-    // row exists (e.g. older events ingested before page_metadata_history existed).
-    const events = requireTitle
-      ? allEvents.filter((e) => !!((e.data as Record<string, unknown>).title))
-      : allEvents;
-    
-    return new Response(
-      JSON.stringify(events),
-      { 
-        status: 200,
-        headers: { 
-          'Content-Type': 'application/json',
-          'Access-Control-Allow-Origin': '*',
-        }
-      }
-    );
+    return new Response(JSON.stringify(events), { status: 200, headers });
   } catch (error) {
     console.error('Recent events error:', error);
     return new Response(
       JSON.stringify({ error: 'Internal server error' }),
-      { status: 500, headers: { 'Content-Type': 'application/json' } }
+      { status: 500, headers }
     );
   }
 }

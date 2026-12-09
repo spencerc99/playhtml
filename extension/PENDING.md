@@ -15,4 +15,6 @@ extension/website/public/changelog/media/ and reference them here:
 ![video: Demo title](/changelog/media/file.mp4)
 -->
 
-- Time on a site stops counting after a few minutes away from your computer, so a tab left open overnight no longer inflates your history.
+- Trails on pages and sites you have visited a lot now open right away instead of sitting on "loading..." for minutes. The first time after updating, the extension spends a few minutes in the background getting your history ready.
+- Cursor trails on a page now play smoothly in Safari instead of stuttering.
+- Group your scraps archive by site, day or kind, sort by the ones you see most, and see how many times you came across each button, heading and icon.

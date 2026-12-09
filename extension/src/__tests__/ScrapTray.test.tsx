@@ -51,6 +51,87 @@ const items: ScrapItem[] = [
   scrap("d", "https://example.com/", "Garden shop", "button", 4),
 ];
 
+/**
+ * jsdom has no ResizeObserver. This one remembers what it watches, so a test
+ * can say a box changed size the way the browser would.
+ */
+class ResizeObserverStub {
+  static live = new Set<ResizeObserverStub>();
+  private watched = new Set<Element>();
+  constructor(private readonly callback: ResizeObserverCallback) {}
+  observe(target: Element) {
+    this.watched.add(target);
+    ResizeObserverStub.live.add(this);
+  }
+  unobserve(target: Element) {
+    this.watched.delete(target);
+  }
+  disconnect() {
+    this.watched.clear();
+    ResizeObserverStub.live.delete(this);
+  }
+  static resized(target: Element) {
+    for (const observer of ResizeObserverStub.live) {
+      if (observer.watched.has(target)) {
+        observer.callback([], observer as unknown as ResizeObserver);
+      }
+    }
+  }
+}
+
+beforeEach(() => {
+  vi.stubGlobal("ResizeObserver", ResizeObserverStub);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  ResizeObserverStub.live.clear();
+});
+
+describe("ScrapTray rows as the drawer changes height", () => {
+  it("mounts more rows once the scroll box grows", () => {
+    (
+      globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
+    ).IS_REACT_ACT_ENVIRONMENT = true;
+    const many = Array.from({ length: 300 }, (_, index) =>
+      scrap(`p${index}`, "https://are.na/garden", "Garden", "image", index),
+    );
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() =>
+      root.render(
+        <ScrapTray
+          items={many}
+          dock="side"
+          width={384}
+          collapsed={false}
+          onWidth={vi.fn()}
+          onCollapsed={vi.fn()}
+          onPlace={vi.fn()}
+          onDragStart={vi.fn()}
+        />,
+      ),
+    );
+    const slots = () => container.querySelectorAll(".collage-tray__slot").length;
+    const before = slots();
+    expect(before).toBeLessThan(many.length);
+
+    const box = container.querySelector<HTMLDivElement>(".collage-tray__scroll")!;
+    Object.defineProperty(box, "clientHeight", {
+      configurable: true,
+      value: 100_000,
+    });
+    act(() => ResizeObserverStub.resized(box));
+    expect(slots()).toBeGreaterThan(before);
+
+    act(() => root.unmount());
+    container.remove();
+    // Unmounting lets go of the box.
+    expect(ResizeObserverStub.live.size).toBe(0);
+  });
+});
+
 describe("ScrapTray filters", () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -92,8 +173,8 @@ describe("ScrapTray filters", () => {
 
     act(() => slot.focus());
     expect(label()!.textContent).toContain("spencer.place");
-    expect(label()!.textContent).toContain("Notes");
-    expect(label()!.textContent).toContain("picture · first seen");
+    expect(label()!.textContent).not.toContain("Notes");
+    expect(label()!.textContent).not.toContain("first seen");
 
     act(() => slot.blur());
     expect(label()).toBeNull();
@@ -265,24 +346,22 @@ describe("ScrapTray day and time-of-day filters", () => {
     Array.from(container.querySelectorAll(".collage-tray__slot")).map(
       (slot) => slot.getAttribute("aria-label"),
     );
+  const timeOfDay = (label: string) =>
+    container.querySelector<HTMLButtonElement>(
+      `[role="group"][aria-label="Time of day"] button[aria-label^="${label},"]`,
+    )!;
+  const dayCell = (day: string) =>
+    container.querySelector<HTMLElement>(`[data-day="${day}"]`)!;
 
   it("narrows to a day, then a time of day, and resets both", () => {
     expect(chip("when").textContent).toContain("any time");
 
     act(() => chip("when").click());
-    act(() =>
-      container.querySelector<HTMLElement>('[data-day="2026-09-02"]')!.click(),
-    );
+    act(() => dayCell("2026-09-02").click());
     expect(countLine()).toBe("2 of 4 · reset");
     expect(chip("when").textContent).toContain("Sep 2");
 
-    act(() =>
-      Array.from(
-        container.querySelectorAll<HTMLButtonElement>(".scrap-filters__time"),
-      )
-        .find((button) => button.textContent === "morning")!
-        .click(),
-    );
+    act(() => timeOfDay("morning").click());
     expect(countLine()).toBe("1 of 4 · reset");
     expect(slots()).toEqual(["are.na — Morning two"]);
     expect(chip("when").textContent).toContain("Sep 2 · morning");
@@ -304,24 +383,45 @@ describe("ScrapTray day and time-of-day filters", () => {
       );
     expect(days()).toEqual(["2026-09-01", "2026-09-02"]);
 
-    act(() =>
-      Array.from(
-        container.querySelectorAll<HTMLButtonElement>(".scrap-filters__time"),
-      )
-        .find((button) => button.textContent === "night")!
-        .click(),
-    );
+    act(() => timeOfDay("night").click());
     // 23:15 sits outside 00:00–06:00, so nothing matches, but both days stay.
     expect(countLine()).toBe("0 of 4 · reset");
     expect(days()).toEqual(["2026-09-01", "2026-09-02"]);
 
+    act(() => chip("clear").click());
+    expect(countLine()).toBe("4 to draw from");
+  });
+
+  it("clears a day and a time of day together", () => {
+    act(() => chip("when").click());
+    act(() => dayCell("2026-09-02").click());
+    act(() => timeOfDay("morning").click());
+    expect(countLine()).toBe("1 of 4 · reset");
+
+    act(() => chip("clear").click());
+    expect(countLine()).toBe("4 to draw from");
+    expect(chip("when").textContent).toContain("any time");
+  });
+
+  it("spans two clicked days, then takes a whole month from its header", () => {
+    act(() => chip("when").click());
+    act(() => dayCell("2026-09-01").click());
+    expect(countLine()).toBe("2 of 4 · reset");
+    act(() => dayCell("2026-09-02").click());
+    expect(countLine()).toBe("4 of 4 · reset");
+    expect(chip("when").textContent).toContain("Sep 1 – 2");
+    expect(dayCell("2026-09-01").getAttribute("aria-pressed")).toBe("true");
+    expect(dayCell("2026-09-02").getAttribute("aria-pressed")).toBe("true");
+
     act(() =>
-      Array.from(
-        container.querySelectorAll<HTMLButtonElement>(".scrap-filters__link"),
-      )
-        .find((button) => button.textContent === "clear")!
+      container
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="All of September 2026"]',
+        )!
         .click(),
     );
-    expect(countLine()).toBe("4 to draw from");
+    expect(chip("when").textContent).toContain("September 2026");
+    act(() => chip("7 days").click());
+    expect(countLine()).toBe("0 of 4 · reset");
   });
 });

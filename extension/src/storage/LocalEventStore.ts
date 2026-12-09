@@ -13,14 +13,28 @@ import {
   normalizeUrl,
   extractDomain as extractDomainUtil,
 } from "../utils/urlNormalization";
-import { getScrapEncounterKey } from "../collectors/scrapUtils";
+import {
+  getScrapEncounterKey,
+  scrapIdentityOfEncounterKey,
+} from "../collectors/scrapUtils";
 
 import { isImageContentHash } from "@movement/utils/scrapIdentity";
 
 const DB_NAME = "collection_events_db";
-const DB_VERSION = 15;
+const DB_VERSION = 16;
 const STORE_NAME = "events";
 const STATS_STORE_NAME = "domain_stats";
+// A small record per event (id, type, ts, site, page) with indexes for "the
+// newest events of one type on a site or page". It lives beside the events
+// rather than as indexes on them, because adding an index to the events store
+// rebuilds it over every stored event while the database is closed to
+// everything else; this store is filled in the background instead.
+const EVENT_KEYS_STORE_NAME = "event_keys";
+const DOMAIN_TYPE_TS_INDEX = "domainTypeTsId";
+const URL_TYPE_TS_INDEX = "normalizedUrlTypeTsId";
+// Not an event id: where the background fill of event_keys has reached.
+const EVENT_KEYS_BACKFILL_ID = "__event_keys_backfill__";
+const EVENT_KEYS_BACKFILL_BATCH = 1_000;
 const AGGREGATE_URLS_STORE_NAME = "aggregate_urls";
 const AGGREGATE_DAYS_STORE_NAME = "aggregate_days";
 const STATS_BACKFILL_STATE_KEY = "__stats_backfill_state__";
@@ -53,10 +67,51 @@ interface StoredCollectionEvent extends CollectionEvent {
   uploadState?: UploadState;
 }
 
+/** event_keys record: what the newest-of-type reads need to find an event. */
+interface EventKey {
+  id: string;
+  type: CollectionEventType;
+  ts: number;
+  domain?: string;
+  normalizedUrl?: string;
+}
+
+interface EventKeysBackfillState {
+  id: typeof EVENT_KEYS_BACKFILL_ID;
+  state: "running" | "complete";
+  /** The last event id copied; the fill walks the events in id order. */
+  afterId?: string;
+}
+
+function eventKey(event: StoredCollectionEvent): EventKey {
+  return {
+    id: event.id,
+    type: event.type,
+    ts: event.ts,
+    domain: event.domain,
+    normalizedUrl: event.normalizedUrl,
+  };
+}
+
 interface AggregateUrl {
   aggregateKey: string;
   url: string;
 }
+
+/**
+ * Where a full stats rebuild is: adding every event up per site and page,
+ * saving the totals, then counting active days.
+ */
+export interface StatsRebuildProgress {
+  step: "adding" | "saving" | "days";
+  done: number;
+  total: number;
+}
+
+type StatsRebuildListener = (progress: StatsRebuildProgress) => void;
+
+/** Events between progress reports during a rebuild. */
+const REBUILD_PROGRESS_EVERY = 25_000;
 
 export interface AggregateDay {
   domain: string;
@@ -81,17 +136,15 @@ export interface EventPageCursor {
   id: string;
 }
 
+/** An inclusive span of event timestamps. */
+export interface EventTimeRange {
+  startTs: number;
+  endTs: number;
+}
+
 export interface EventPage {
   events: CollectionEvent[];
   nextCursor: EventPageCursor | null;
-}
-
-export interface DomainStats {
-  domain: string;
-  totalEvents: number;
-  eventsByType: Record<CollectionEventType, number>;
-  firstVisit: number;
-  lastVisit: number;
 }
 
 export interface StorageStats {
@@ -385,14 +438,22 @@ export class LocalEventStore {
   private isInitialized = false;
   private initPromise: Promise<void> | null = null;
   private statsBackfillPromise: Promise<void> | null = null;
+  private eventKeysBackfillPromise: Promise<void> | null = null;
+  private eventKeysComplete = false;
   private statsBackfillComplete = false;
   private daysBackfillPromise: Promise<void> | null = null;
   private daysBackfillComplete = false;
+  // An import stored events that the aggregates do not count yet.
+  private importStatsStale = false;
   private eventsPendingStatsAfterBackfill: CollectionEvent[] = [];
   private eventIdsPendingStatsAfterBackfill = new Set<string>();
 
   constructor() {
-    this.init().catch(console.error);
+    // Once open, fill the trails lookup from history stored before it existed
+    // (resuming where an earlier start stopped).
+    this.init()
+      .then(() => this.ensureEventKeysBackfilled())
+      .catch(console.error);
   }
 
   /**
@@ -604,6 +665,31 @@ export class LocalEventStore {
           });
         }
 
+        // v16: event_keys, filled from the existing history in the background
+        // (backfillEventKeys) so the upgrade itself stays instant.
+        if (
+          oldVersion < 16 &&
+          !db.objectStoreNames.contains(EVENT_KEYS_STORE_NAME)
+        ) {
+          const keysStore = db.createObjectStore(EVENT_KEYS_STORE_NAME, {
+            keyPath: "id",
+          });
+          keysStore.createIndex(
+            DOMAIN_TYPE_TS_INDEX,
+            ["domain", "type", "ts", "id"],
+            { unique: true },
+          );
+          keysStore.createIndex(
+            URL_TYPE_TS_INDEX,
+            ["normalizedUrl", "type", "ts", "id"],
+            { unique: true },
+          );
+          keysStore.put({
+            id: EVENT_KEYS_BACKFILL_ID,
+            state: oldVersion === 0 ? "complete" : "running",
+          } satisfies EventKeysBackfillState);
+        }
+
         if (oldVersion < 9) {
           if (store.indexNames.contains("uploaded")) {
             store.deleteIndex("uploaded");
@@ -693,11 +779,19 @@ export class LocalEventStore {
 
     if (!this.statsBackfillPromise) {
       this.statsBackfillPromise = this.backfillSessionStats()
-        .then(() => this.flushEventsPendingStatsAfterBackfill())
-        .then(() => this.writeStatsBackfillState("complete"))
-        .then(() => {
+        .then(async (rebuilt) => {
+          // Rebuilding session stats resets every domain's active-day count.
+          if (rebuilt) {
+            await this.rebuildAggregateDays();
+            await this.writeDaysBackfillState("complete");
+            this.daysBackfillComplete = true;
+          }
+          await this.flushEventsPendingStatsAfterBackfill();
+          // Mark complete in the same tick the queue empties, so a live event
+          // stored after this updates stats itself instead of joining the queue.
           this.statsBackfillComplete = true;
         })
+        .then(() => this.writeStatsBackfillState("complete"))
         .finally(() => {
           this.statsBackfillPromise = null;
         });
@@ -729,13 +823,17 @@ export class LocalEventStore {
   }
 
   private async readDaysBackfillState(): Promise<StatsBackfillState | null> {
+    return this.readBackfillState(DAYS_BACKFILL_STATE_KEY);
+  }
+
+  private async readBackfillState(
+    key: string,
+  ): Promise<StatsBackfillState | null> {
     if (!this.db) return null;
 
     return new Promise((resolve, reject) => {
       const transaction = this.db!.transaction([STATS_STORE_NAME], "readonly");
-      const request = transaction
-        .objectStore(STATS_STORE_NAME)
-        .get(DAYS_BACKFILL_STATE_KEY);
+      const request = transaction.objectStore(STATS_STORE_NAME).get(key);
       request.onsuccess = () => {
         const state = (request.result as { state?: unknown } | undefined)
           ?.state;
@@ -848,21 +946,37 @@ export class LocalEventStore {
     });
   }
 
-  private async rebuildAggregateDays(): Promise<void> {
+  private async rebuildAggregateDays(
+    onProgress?: StatsRebuildListener,
+  ): Promise<void> {
     if (!this.db) return;
     await this.writeDaysBackfillState("running");
 
     const days = await new Promise<AggregateDay[]>((resolve, reject) => {
       const transaction = this.db!.transaction([STORE_NAME], "readonly");
       const index = transaction.objectStore(STORE_NAME).index("type");
-      const request = index.openCursor(IDBKeyRange.only("navigation"));
+      const range = IDBKeyRange.only("navigation");
+      const request = index.openCursor(range);
       const aggregated = new Map<string, AggregateDay>();
+      let total = 0;
+      let done = 0;
+      if (onProgress) {
+        const countRequest = index.count(range);
+        countRequest.onsuccess = () => {
+          total = countRequest.result;
+          onProgress({ step: "days", done, total });
+        };
+      }
 
       request.onsuccess = () => {
         const cursor = request.result;
         if (!cursor) {
           resolve([...aggregated.values()]);
           return;
+        }
+        done++;
+        if (onProgress && done % REBUILD_PROGRESS_EVERY === 0) {
+          onProgress({ step: "days", done, total });
         }
 
         const event = toCollectionEvent(cursor.value as StoredCollectionEvent);
@@ -1026,11 +1140,51 @@ export class LocalEventStore {
       this.eventsPendingStatsAfterBackfill = [];
       this.eventIdsPendingStatsAfterBackfill.clear();
 
-      await this.updateDomainStats(
-        events,
-        LocalEventStore.groupEventsByDomain(events),
-      );
+      const eventsByDomain = LocalEventStore.groupEventsByDomain(events);
+      await this.updateDomainStats(events, eventsByDomain);
+      await this.upsertAggregateDays(events);
+      // A days rebuild running alongside may have stored a day for a domain
+      // whose aggregate did not exist yet, so set counts from the stored days.
+      await this.recountActiveDays([
+        ...new Set(
+          LocalEventStore.aggregateDaysForEvents(events).map(
+            (day) => day.domain,
+          ),
+        ),
+      ]);
     }
+  }
+
+  private async recountActiveDays(domains: string[]): Promise<void> {
+    if (domains.length === 0 || !this.db) return;
+
+    await new Promise<void>((resolve, reject) => {
+      const transaction = this.db!.transaction(
+        [AGGREGATE_DAYS_STORE_NAME, STATS_STORE_NAME],
+        "readwrite",
+      );
+      const daysStore = transaction.objectStore(AGGREGATE_DAYS_STORE_NAME);
+      const statsStore = transaction.objectStore(STATS_STORE_NAME);
+      for (const domain of domains) {
+        // Day keys are [domain, localDayKey]; an empty array sorts after any string.
+        const countRequest = daysStore.count(
+          IDBKeyRange.bound([domain], [domain, []]),
+        );
+        countRequest.onsuccess = () => {
+          const request = statsStore.get(domainStatsKey(domain));
+          request.onsuccess = () => {
+            const aggregate = request.result as
+              | DomainStatsAggregate
+              | undefined;
+            if (!aggregate) return;
+            aggregate.activeDayCount = countRequest.result;
+            statsStore.put(aggregate);
+          };
+        };
+      }
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error);
+    });
   }
 
   private async writeStatsBackfillState(
@@ -1054,8 +1208,9 @@ export class LocalEventStore {
    * One-time backfill: compute session aggregates from existing navigation events.
    * Skips if domain_stats already has data (idempotent).
    */
-  private async backfillSessionStats(): Promise<void> {
-    if (!this.db) return;
+  /** Rebuild session stats unless they are already complete. Returns whether it rebuilt. */
+  private async backfillSessionStats(): Promise<boolean> {
+    if (!this.db) return false;
 
     const backfillState = await new Promise<{
       state: StatsBackfillState | null;
@@ -1103,13 +1258,16 @@ export class LocalEventStore {
       backfillState.state === "complete" ||
       (backfillState.state === null && backfillState.statsCount > 0)
     ) {
-      return;
+      return false;
     }
 
     await this.rebuildSessionStats();
+    return true;
   }
 
-  private async rebuildSessionStats(): Promise<void> {
+  private async rebuildSessionStats(
+    onProgress?: StatsRebuildListener,
+  ): Promise<void> {
     if (!this.db) return;
 
     await this.writeStatsBackfillState("running");
@@ -1118,67 +1276,88 @@ export class LocalEventStore {
       console.log("[LocalEventStore] Starting domain stats backfill...");
     }
 
-    // Walk ALL events to build complete aggregates (counts, timestamps, URLs, sessions)
-    const allEvents = await new Promise<CollectionEvent[]>(
-      (resolve, reject) => {
-        const tx = this.db!.transaction([STORE_NAME], "readonly");
-        const store = tx.objectStore(STORE_NAME);
-        const events: CollectionEvent[] = [];
-        const req = store.openCursor();
-
-        req.onsuccess = () => {
-          const cursor = req.result;
-          if (cursor) {
-            const evt = toCollectionEvent(
-              cursor.value as StoredCollectionEvent,
-            );
-            if (!this.eventIdsPendingStatsAfterBackfill.has(evt.id)) {
-              events.push(evt);
-            }
-            cursor.continue();
-          } else {
-            resolve(events);
-          }
-        };
-        req.onerror = () => reject(req.error);
-      },
-    );
-
-    // Group events by aggregate key (global + domain-level + page-level)
-    const keyToEvents = new Map<
+    // Walk every event once in time order and add it straight into its
+    // global, domain and page aggregates. Only the aggregates are held in
+    // memory, never the events, so the size of the history does not matter.
+    // The ts index orders ties by id, matching a stable sort of store order.
+    const groups = new Map<
       string,
-      { domain: string; events: CollectionEvent[] }
+      {
+        agg: DomainStatsAggregate;
+        urls: Set<string>;
+        hasNavigation: boolean;
+      }
     >();
-
-    // Global aggregate: all events regardless of domain
-    keyToEvents.set(GLOBAL_STATS_KEY, { domain: "", events: [] });
-
-    for (const evt of allEvents) {
-      keyToEvents.get(GLOBAL_STATS_KEY)!.events.push(evt);
-
-      const dom = (evt as any).domain || extractDomain(evt.meta?.url);
-      if (!dom) continue;
-
-      // Domain-level
-      const dKey = domainStatsKey(dom);
-      if (!keyToEvents.has(dKey)) {
-        keyToEvents.set(dKey, { domain: dom, events: [] });
+    const addTo = (key: string, domain: string, evt: CollectionEvent) => {
+      let group = groups.get(key);
+      if (!group) {
+        group = {
+          agg: LocalEventStore.emptyAggregate(key, domain),
+          urls: new Set(),
+          hasNavigation: false,
+        };
+        groups.set(key, group);
       }
-      keyToEvents.get(dKey)!.events.push(evt);
+      if (evt.type === "navigation") group.hasNavigation = true;
+      if (evt.meta?.url) group.urls.add(evt.meta.url);
+      LocalEventStore.applyEventsToAggregate(group.agg, [evt]);
+    };
 
-      // Page-level
-      const nUrl =
-        (evt as any).normalizedUrl || normalizeUrl(evt.meta?.url ?? "");
-      if (nUrl) {
-        const pKey = pageStatsKey(dom, nUrl);
-        if (!keyToEvents.has(pKey)) {
-          keyToEvents.set(pKey, { domain: dom, events: [] });
+    await new Promise<void>((resolve, reject) => {
+      const tx = this.db!.transaction([STORE_NAME], "readonly");
+      const store = tx.objectStore(STORE_NAME);
+      const req = store.index("ts").openCursor();
+      let total = 0;
+      let added = 0;
+      if (onProgress) {
+        const countReq = store.count();
+        countReq.onsuccess = () => {
+          total = countReq.result;
+          onProgress({ step: "adding", done: added, total });
+        };
+      }
+
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) {
+          resolve();
+          return;
         }
-        keyToEvents.get(pKey)!.events.push(evt);
-      }
+        const evt = toCollectionEvent(cursor.value as StoredCollectionEvent);
+        if (!this.eventIdsPendingStatsAfterBackfill.has(evt.id)) {
+          addTo(GLOBAL_STATS_KEY, "", evt);
+          const dom = (evt as any).domain || extractDomain(evt.meta?.url);
+          if (dom) {
+            addTo(domainStatsKey(dom), dom, evt);
+            const nUrl =
+              (evt as any).normalizedUrl || normalizeUrl(evt.meta?.url ?? "");
+            if (nUrl) addTo(pageStatsKey(dom, nUrl), dom, evt);
+          }
+        }
+        added++;
+        if (onProgress && added % REBUILD_PROGRESS_EVERY === 0) {
+          onProgress({ step: "adding", done: added, total });
+        }
+        cursor.continue();
+      };
+      req.onerror = () => reject(req.error);
+    });
+    if (!groups.has(GLOBAL_STATS_KEY)) {
+      groups.set(GLOBAL_STATS_KEY, {
+        agg: LocalEventStore.emptyAggregate(GLOBAL_STATS_KEY, ""),
+        urls: new Set(),
+        hasNavigation: false,
+      });
     }
 
-    // Compute and write aggregates
+    const computed: { agg: DomainStatsAggregate; uniqueUrls: string[] }[] = [];
+    for (const { agg, urls, hasNavigation } of groups.values()) {
+      const uniqueUrls = hasNavigation ? [...urls] : [];
+      agg.uniqueUrlCount = uniqueUrls.length;
+      computed.push({ agg, uniqueUrls });
+    }
+
+    onProgress?.({ step: "saving", done: 0, total: computed.length });
     const tx = this.db!.transaction(
       [STATS_STORE_NAME, AGGREGATE_URLS_STORE_NAME],
       "readwrite",
@@ -1188,17 +1367,11 @@ export class LocalEventStore {
     statsStore.clear();
     aggregateUrlsStore.clear();
 
-    for (const [key, { domain, events }] of keyToEvents) {
-      const agg = LocalEventStore.emptyAggregate(key, domain);
-      // Sort events by timestamp so session pairing works correctly
-      events.sort((a, b) => a.ts - b.ts);
-      const uniqueUrls = LocalEventStore.uniqueUrlsForEvents(events);
-      agg.uniqueUrlCount = uniqueUrls.length;
-      LocalEventStore.applyEventsToAggregate(agg, events);
+    for (const { agg, uniqueUrls } of computed) {
       statsStore.put(agg);
       for (const url of uniqueUrls) {
         aggregateUrlsStore.put({
-          aggregateKey: key,
+          aggregateKey: agg.key,
           url,
         } satisfies AggregateUrl);
       }
@@ -1215,13 +1388,14 @@ export class LocalEventStore {
 
     if (VERBOSE) {
       console.log(
-        `[LocalEventStore] Backfilled domain stats for ${keyToEvents.size} keys`,
+        `[LocalEventStore] Backfilled domain stats for ${groups.size} keys`,
       );
     }
   }
 
   /**
-   * Query events by domain (extracted from meta.url)
+   * Query events by domain (extracted from meta.url). With a type, the
+   * newest `limit` events of that type, oldest first.
    */
   async queryByDomain(
     domain: string,
@@ -1231,6 +1405,21 @@ export class LocalEventStore {
 
     if (VERBOSE)
       console.log(`[LocalEventStore] Querying domain: ${domain}`, options);
+
+    if (options.type) {
+      if (await this.eventKeysReady()) {
+        return this.queryNewestOfType(
+          DOMAIN_TYPE_TS_INDEX,
+          domain,
+          options.type,
+          options,
+        );
+      }
+      // Until event_keys holds the whole history, walk the site's events.
+      void this.ensureEventKeysBackfilled().catch((error) =>
+        console.error("[LocalEventStore] event_keys backfill failed:", error),
+      );
+    }
 
     return new Promise((resolve, reject) => {
       if (!this.db) {
@@ -1385,13 +1574,72 @@ export class LocalEventStore {
     });
   }
 
+  /**
+   * Counts scraps once each, however many days or pages they were met on.
+   * Each stored encounter's key leads with the scrap's own identity, so the
+   * distinct leads are the distinct scraps; scraps stored without a key
+   * count one apiece.
+   */
+  async countDistinctScraps(): Promise<number> {
+    await this.ensureInitialized();
+
+    return new Promise((resolve, reject) => {
+      if (!this.db) {
+        reject(new Error("Database not initialized"));
+        return;
+      }
+      const store = this.db
+        .transaction(STORE_NAME, "readonly")
+        .objectStore(STORE_NAME);
+      const distinct = new Set<string>();
+      let keyed = 0;
+      let elements: number | undefined;
+      let cursorDone = false;
+      const finish = () => {
+        if (cursorDone && elements !== undefined) {
+          resolve(distinct.size + Math.max(0, elements - keyed));
+        }
+      };
+      const countRequest = store
+        .index("type")
+        .count(IDBKeyRange.only("element"));
+      countRequest.onsuccess = () => {
+        elements = countRequest.result;
+        finish();
+      };
+      countRequest.onerror = () => reject(countRequest.error);
+      const cursorRequest = store.index("canonicalScrapKey").openKeyCursor();
+      cursorRequest.onsuccess = () => {
+        const cursor = cursorRequest.result;
+        if (!cursor) {
+          cursorDone = true;
+          finish();
+          return;
+        }
+        keyed += 1;
+        distinct.add(scrapIdentityOfEncounterKey(String(cursor.key)));
+        cursor.continue();
+      };
+      cursorRequest.onerror = () => reject(cursorRequest.error);
+    });
+  }
+
   async queryEventPage(
     type: CollectionEventType,
     limit: number,
     cursor?: EventPageCursor,
+    range?: EventTimeRange,
   ): Promise<EventPage> {
     if (!Number.isInteger(limit) || limit < 1 || limit > 1_000) {
       throw new Error("Event page limit must be between 1 and 1000");
+    }
+    if (
+      range &&
+      (!Number.isFinite(range.startTs) ||
+        !Number.isFinite(range.endTs) ||
+        range.startTs > range.endTs)
+    ) {
+      throw new Error("Invalid event page time range");
     }
     if (
       cursor &&
@@ -1408,9 +1656,15 @@ export class LocalEventStore {
       }
       const transaction = this.db.transaction(STORE_NAME, "readonly");
       const index = transaction.objectStore(STORE_NAME).index("typeTsId");
-      const upper = cursor ? [type, cursor.ts, cursor.id] : [type, []];
-      const range = IDBKeyRange.bound([type], upper, false, !!cursor);
-      const request = index.openKeyCursor(range, "prev");
+      const lower = range ? [type, range.startTs] : [type];
+      // `[]` sorts after every id, so the upper key includes all events at endTs.
+      const upper = cursor
+        ? [type, cursor.ts, cursor.id]
+        : range
+          ? [type, range.endTs, []]
+          : [type, []];
+      const keyRange = IDBKeyRange.bound(lower, upper, false, !!cursor);
+      const request = index.openKeyCursor(keyRange, "prev");
       let advanced = false;
 
       request.onsuccess = () => {
@@ -1424,7 +1678,7 @@ export class LocalEventStore {
         const hasMore = position !== null;
         const pageRange = position
           ? IDBKeyRange.bound(position.key, upper, true, !!cursor)
-          : range;
+          : keyRange;
         const pageRequest = index.getAll(pageRange, limit);
         pageRequest.onsuccess = () => {
           const events = (pageRequest.result as StoredCollectionEvent[])
@@ -1445,8 +1699,200 @@ export class LocalEventStore {
   }
 
   /**
-   * Query events by URL (normalized - strips query params and hash)
-   * Uses the normalizedUrl index for direct key lookup
+   * The newest `limit` events of one type for a site or page, oldest first.
+   * Finds them through event_keys and reads only those events, so a site or
+   * page with a long history of other event types costs the same as an empty
+   * one. Without a limit, every event of that type in the scope.
+   */
+  private async queryNewestOfType(
+    indexName: typeof DOMAIN_TYPE_TS_INDEX | typeof URL_TYPE_TS_INDEX,
+    scope: string,
+    type: CollectionEventType,
+    options: Pick<QueryOptions, "limit" | "startTs" | "endTs">,
+  ): Promise<CollectionEvent[]> {
+    const limit =
+      options.limit !== undefined && options.limit > 0
+        ? Math.floor(options.limit)
+        : undefined;
+
+    return new Promise((resolve, reject) => {
+      if (!this.db) {
+        reject(new Error("Database not initialized"));
+        return;
+      }
+      const transaction = this.db.transaction(
+        [EVENT_KEYS_STORE_NAME, STORE_NAME],
+        "readonly",
+      );
+      const index = transaction
+        .objectStore(EVENT_KEYS_STORE_NAME)
+        .index(indexName);
+      const events = transaction.objectStore(STORE_NAME);
+      const lower =
+        options.startTs !== undefined
+          ? [scope, type, options.startTs]
+          : [scope, type];
+      // `[]` sorts after every number and string, so the upper key includes
+      // every event at endTs (or every event of this type in the scope).
+      const upper =
+        options.endTs !== undefined
+          ? [scope, type, options.endTs, []]
+          : [scope, type, []];
+      const range = IDBKeyRange.bound(lower, upper);
+
+      const readEvents = (ids: IDBValidKey[]) => {
+        const found: (StoredCollectionEvent | undefined)[] = new Array(
+          ids.length,
+        );
+        let pending = ids.length;
+        if (pending === 0) resolve([]);
+        ids.forEach((id, position) => {
+          const request = events.get(id);
+          request.onsuccess = () => {
+            found[position] = request.result as
+              | StoredCollectionEvent
+              | undefined;
+            pending -= 1;
+            if (pending > 0) return;
+            // A key whose event was deleted reads as undefined and is skipped.
+            resolve(
+              found
+                .filter((event): event is StoredCollectionEvent => !!event)
+                .map(toCollectionEvent),
+            );
+          };
+          request.onerror = () => reject(request.error);
+        });
+      };
+
+      if (limit === undefined) {
+        const request = index.getAllKeys(range);
+        request.onsuccess = () => readEvents(request.result);
+        request.onerror = () => reject(request.error);
+        return;
+      }
+
+      // Step back `limit` keys from the newest, then read the ids from there
+      // forward in one request.
+      const keyRequest = index.openKeyCursor(range, "prev");
+      let advanced = false;
+      keyRequest.onsuccess = () => {
+        const position = keyRequest.result;
+        if (position && !advanced) {
+          advanced = true;
+          position.advance(limit);
+          return;
+        }
+        const pageRange = position
+          ? IDBKeyRange.bound(position.key, upper, true, false)
+          : range;
+        const idsRequest = index.getAllKeys(pageRange, limit);
+        idsRequest.onsuccess = () => readEvents(idsRequest.result);
+        idsRequest.onerror = () => reject(idsRequest.error);
+      };
+      keyRequest.onerror = () => reject(keyRequest.error);
+      transaction.onabort = () => reject(transaction.error);
+    });
+  }
+
+  /** Whether event_keys covers every stored event, so reads can use it. */
+  private async eventKeysReady(): Promise<boolean> {
+    if (this.eventKeysComplete) return true;
+    const state = await this.readEventKeysBackfillState();
+    if (state?.state === "complete") this.eventKeysComplete = true;
+    return this.eventKeysComplete;
+  }
+
+  private async readEventKeysBackfillState(): Promise<EventKeysBackfillState | null> {
+    await this.ensureInitialized();
+    return new Promise((resolve, reject) => {
+      if (!this.db) {
+        reject(new Error("Database not initialized"));
+        return;
+      }
+      const request = this.db
+        .transaction(EVENT_KEYS_STORE_NAME, "readonly")
+        .objectStore(EVENT_KEYS_STORE_NAME)
+        .get(EVENT_KEYS_BACKFILL_ID);
+      request.onsuccess = () =>
+        resolve((request.result as EventKeysBackfillState | undefined) ?? null);
+      request.onerror = () => reject(request.error);
+    });
+  }
+
+  /**
+   * Copies every stored event's key into event_keys, a batch at a time, so a
+   * long history never holds the database for long. Each batch saves where it
+   * reached, so a service worker stopped partway resumes there. Events stored
+   * meanwhile write their own keys (addEvents), so the fill only has to reach
+   * the end once.
+   */
+  ensureEventKeysBackfilled(): Promise<void> {
+    if (this.eventKeysComplete) return Promise.resolve();
+    this.eventKeysBackfillPromise ??= this.backfillEventKeys().finally(() => {
+      this.eventKeysBackfillPromise = null;
+    });
+    return this.eventKeysBackfillPromise;
+  }
+
+  private async backfillEventKeys(): Promise<void> {
+    let state = await this.readEventKeysBackfillState();
+    while (state?.state !== "complete") {
+      const afterId = state?.afterId;
+      const batch = await new Promise<StoredCollectionEvent[]>(
+        (resolve, reject) => {
+          if (!this.db) {
+            reject(new Error("Database not initialized"));
+            return;
+          }
+          const request = this.db
+            .transaction(STORE_NAME, "readonly")
+            .objectStore(STORE_NAME)
+            .getAll(
+              afterId === undefined
+                ? null
+                : IDBKeyRange.lowerBound(afterId, true),
+              EVENT_KEYS_BACKFILL_BATCH,
+            );
+          request.onsuccess = () =>
+            resolve(request.result as StoredCollectionEvent[]);
+          request.onerror = () => reject(request.error);
+        },
+      );
+      const next: EventKeysBackfillState =
+        batch.length < EVENT_KEYS_BACKFILL_BATCH
+          ? { id: EVENT_KEYS_BACKFILL_ID, state: "complete" }
+          : {
+              id: EVENT_KEYS_BACKFILL_ID,
+              state: "running",
+              afterId: batch[batch.length - 1].id,
+            };
+      await new Promise<void>((resolve, reject) => {
+        if (!this.db) {
+          reject(new Error("Database not initialized"));
+          return;
+        }
+        const transaction = this.db.transaction(
+          EVENT_KEYS_STORE_NAME,
+          "readwrite",
+        );
+        const keysStore = transaction.objectStore(EVENT_KEYS_STORE_NAME);
+        for (const event of batch) keysStore.put(eventKey(event));
+        keysStore.put(next);
+        transaction.oncomplete = () => resolve();
+        transaction.onerror = () => reject(transaction.error);
+        transaction.onabort = () => reject(transaction.error);
+      });
+      state = next;
+      // Let other reads and writes in between batches.
+      await new Promise((done) => setTimeout(done, 0));
+    }
+    this.eventKeysComplete = true;
+  }
+
+  /**
+   * Query events by URL (normalized - strips query params and hash). With a
+   * type, the newest `limit` events of that type, oldest first.
    */
   async queryByUrl(
     url: string,
@@ -1455,6 +1901,21 @@ export class LocalEventStore {
     await this.ensureInitialized();
 
     const normalizedUrl = normalizeUrl(url);
+
+    if (options.type) {
+      if (await this.eventKeysReady()) {
+        return this.queryNewestOfType(
+          URL_TYPE_TS_INDEX,
+          normalizedUrl,
+          options.type,
+          options,
+        );
+      }
+      // Until event_keys holds the whole history, walk the page's events.
+      void this.ensureEventKeysBackfilled().catch((error) =>
+        console.error("[LocalEventStore] event_keys backfill failed:", error),
+      );
+    }
 
     return new Promise((resolve, reject) => {
       if (!this.db) {
@@ -1494,55 +1955,6 @@ export class LocalEventStore {
         } else {
           events.sort((a, b) => a.ts - b.ts);
           resolve(events);
-        }
-      };
-
-      request.onerror = () => reject(request.error);
-    });
-  }
-
-  /**
-   * Get aggregate stats for a domain
-   */
-  async getDomainStats(domain: string): Promise<DomainStats> {
-    await this.ensureInitialized();
-
-    return new Promise((resolve, reject) => {
-      if (!this.db) {
-        reject(new Error("Database not initialized"));
-        return;
-      }
-
-      const transaction = this.db.transaction([STORE_NAME], "readonly");
-      const store = transaction.objectStore(STORE_NAME);
-      const domainIndex = store.index("domain");
-
-      let totalEvents = 0;
-      const eventsByType: Record<string, number> = {};
-      let firstVisit = Infinity;
-      let lastVisit = 0;
-
-      const keyRange = IDBKeyRange.only(domain);
-      const request = domainIndex.openCursor(keyRange);
-
-      request.onsuccess = (event) => {
-        const cursor = (event.target as IDBRequest<IDBCursorWithValue>).result;
-
-        if (cursor) {
-          const evt = cursor.value as StoredCollectionEvent;
-          totalEvents++;
-          eventsByType[evt.type] = (eventsByType[evt.type] || 0) + 1;
-          firstVisit = Math.min(firstVisit, evt.ts);
-          lastVisit = Math.max(lastVisit, evt.ts);
-          cursor.continue();
-        } else {
-          resolve({
-            domain,
-            totalEvents,
-            eventsByType: eventsByType as Record<CollectionEventType, number>,
-            firstVisit: firstVisit === Infinity ? 0 : firstVisit,
-            lastVisit,
-          });
         }
       };
 
@@ -1903,6 +2315,46 @@ export class LocalEventStore {
         }
       };
 
+      request.onerror = () => reject(request.error);
+    });
+  }
+
+  /**
+   * Read one page of events in id order, starting after `afterId`. Export
+   * walks the whole store this way so no single read or message holds every
+   * event. `nextAfterId` is null once the last page has been read.
+   */
+  async getEventPage(
+    afterId: string | null,
+    limit: number,
+  ): Promise<{ events: CollectionEvent[]; nextAfterId: string | null }> {
+    await this.ensureInitialized();
+
+    return new Promise((resolve, reject) => {
+      if (!this.db) {
+        reject(new Error("Database not initialized"));
+        return;
+      }
+      const transaction = this.db.transaction([STORE_NAME], "readonly");
+      const store = transaction.objectStore(STORE_NAME);
+      const range =
+        afterId === null ? null : IDBKeyRange.lowerBound(afterId, true);
+      const request = store.openCursor(range);
+      const events: CollectionEvent[] = [];
+
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) {
+          resolve({ events, nextAfterId: null });
+          return;
+        }
+        if (events.length >= limit) {
+          resolve({ events, nextAfterId: events[events.length - 1].id });
+          return;
+        }
+        events.push(toCollectionEvent(cursor.value as StoredCollectionEvent));
+        cursor.continue();
+      };
       request.onerror = () => reject(request.error);
     });
   }
@@ -2406,12 +2858,18 @@ export class LocalEventStore {
    * Add a batch of events using ID upserts and canonical scrap deduplication.
    * Incrementally updates aggregates for accepted events.
    */
-  async addEvents(events: CollectionEvent[]): Promise<CollectionEvent[]> {
+  async addEvents(
+    events: CollectionEvent[],
+    options: { updateStats?: boolean } = {},
+  ): Promise<CollectionEvent[]> {
     await this.ensureInitialized();
 
     if (events.length === 0) return [];
 
-    const canUpdateStats = await this.canUpdateStatsIncrementally();
+    // An import skips per-batch aggregate work and rebuilds once at the end.
+    const updateStats = options.updateStats ?? true;
+    const canUpdateStats =
+      !updateStats || (await this.canUpdateStatsIncrementally());
 
     const storedEventsById = new Map<string, StoredCollectionEvent>();
     for (const event of events) {
@@ -2460,8 +2918,12 @@ export class LocalEventStore {
             return;
           }
 
-          const transaction = this.db.transaction([STORE_NAME], "readwrite");
+          const transaction = this.db.transaction(
+            [STORE_NAME, EVENT_KEYS_STORE_NAME],
+            "readwrite",
+          );
           const evtStore = transaction.objectStore(STORE_NAME);
+          const keysStore = transaction.objectStore(EVENT_KEYS_STORE_NAME);
           const canonicalScrapIndex = evtStore.index("canonicalScrapKey");
           const insertedEvents: StoredCollectionEvent[] = [];
 
@@ -2471,6 +2933,7 @@ export class LocalEventStore {
           const writeEvent = (event: StoredCollectionEvent) => {
             if (!canUpdateStats) {
               evtStore.put(event);
+              keysStore.put(eventKey(event));
               insertedEvents.push(event);
               return;
             }
@@ -2481,6 +2944,7 @@ export class LocalEventStore {
                 insertedEvents.push(event);
               }
               evtStore.put(event);
+              keysStore.put(eventKey(event));
             };
           };
 
@@ -2524,6 +2988,7 @@ export class LocalEventStore {
       );
       return eventsForStats;
     }
+    if (!updateStats) return eventsForStats;
 
     // Update domain aggregates in a separate transaction so a stats
     // failure never blocks event storage
@@ -2553,8 +3018,72 @@ export class LocalEventStore {
   async addImportedEvents(
     events: CollectionEvent[],
   ): Promise<CollectionEvent[]> {
+    const stored = await this.addImportedEventBatch(events);
+    await this.rebuildStatsAfterImport();
+    return stored;
+  }
+
+  /**
+   * Store one batch of a larger import without touching aggregates. Returns the
+   * newly stored events. Call finishImport once the last batch is in, or after
+   * the import fails partway.
+   */
+  async addImportedEventBatch(
+    events: CollectionEvent[],
+  ): Promise<CollectionEvent[]> {
+    // Settle both backfills first so marking them stale below cannot start a
+    // second rebuild while the import is still storing batches.
     await this.ensureSessionStatsBackfilled();
-    const stored = await this.addEvents(events);
+    await this.ensureAggregateDaysBackfilled();
+    const stored = await this.addEvents(events, { updateStats: false });
+    if (stored.length > 0 && !this.importStatsStale) {
+      // Persist the gap so the next start rebuilds if this import never finishes.
+      await this.writeStatsBackfillState("running");
+      await this.writeDaysBackfillState("running");
+      this.importStatsStale = true;
+    }
+    return stored;
+  }
+
+  /**
+   * Rebuild the aggregates if an import, this one or an earlier one that
+   * failed, stored events they do not count yet. Returns whether it rebuilt.
+   */
+  async finishImport(onProgress?: StatsRebuildListener): Promise<boolean> {
+    await this.ensureInitialized();
+    const stale =
+      this.importStatsStale ||
+      (await this.readBackfillState(STATS_BACKFILL_STATE_KEY)) === "running" ||
+      (await this.readDaysBackfillState()) === "running";
+    if (!stale) return false;
+    await this.rebuildStatsAfterImport(onProgress);
+    return true;
+  }
+
+  /** Recompute every aggregate from the stored events after an import. */
+  async rebuildStatsAfterImport(
+    onProgress?: StatsRebuildListener,
+  ): Promise<void> {
+    await this.rebuildSessionStats(onProgress);
+    await this.rebuildAggregateDays(onProgress);
+    await this.writeDaysBackfillState("complete");
+    this.daysBackfillComplete = true;
+    await this.writeStatsBackfillState("complete");
+    this.statsBackfillComplete = true;
+    this.importStatsStale = false;
+  }
+
+  /**
+   * Store history the other copy of the extension on this iPhone recorded,
+   * marked as uploaded because that copy uploads its own. Most passes bring
+   * nothing new, so the aggregates are rebuilt only when something was stored.
+   */
+  async addSyncedEvents(events: CollectionEvent[]): Promise<CollectionEvent[]> {
+    await this.ensureSessionStatsBackfilled();
+    const stored = await this.addEvents(
+      events.map((event) => ({ ...event, uploaded: true })),
+    );
+    if (stored.length === 0) return stored;
     await this.rebuildSessionStats();
     await this.rebuildAggregateDays();
     await this.writeDaysBackfillState("complete");
@@ -2843,13 +3372,6 @@ export class LocalEventStore {
   }
 
   /**
-   * Add a single event — delegates to addEvents
-   */
-  async addEvent(event: CollectionEvent): Promise<void> {
-    await this.addEvents([event]);
-  }
-
-  /**
    * Get events that have not yet been uploaded (uploaded !== true)
    */
   async getPendingEvents(limit: number): Promise<CollectionEvent[]> {
@@ -2903,25 +3425,21 @@ export class LocalEventStore {
       const transaction = this.db.transaction([STORE_NAME], "readwrite");
       const store = transaction.objectStore(STORE_NAME);
 
-      let completed = 0;
-      const total = ids.length;
-
-      ids.forEach((id) => {
+      for (const id of ids) {
         const getRequest = store.get(id);
         getRequest.onsuccess = () => {
           const evt = getRequest.result;
-          if (evt) {
-            evt.uploaded = true;
-            evt.uploadState = UPLOAD_STATE_UPLOADED;
-            store.put(evt);
-          }
-          completed++;
-          if (completed === total) {
-            resolve();
-          }
+          if (!evt) return;
+          evt.uploaded = true;
+          evt.uploadState = UPLOAD_STATE_UPLOADED;
+          store.put(evt);
         };
-        getRequest.onerror = () => reject(getRequest.error);
-      });
+      }
+      // Resolves only once every put has committed; a failed request aborts
+      // the transaction and rejects.
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
     });
   }
 
@@ -2940,10 +3458,17 @@ export class LocalEventStore {
           STATS_STORE_NAME,
           AGGREGATE_URLS_STORE_NAME,
           AGGREGATE_DAYS_STORE_NAME,
+          EVENT_KEYS_STORE_NAME,
         ],
         "readwrite",
       );
       const evtStore = transaction.objectStore(STORE_NAME);
+      const keysStore = transaction.objectStore(EVENT_KEYS_STORE_NAME);
+      keysStore.clear();
+      keysStore.put({
+        id: EVENT_KEYS_BACKFILL_ID,
+        state: "complete",
+      } satisfies EventKeysBackfillState);
       const statsStore = transaction.objectStore(STATS_STORE_NAME);
       const aggregateUrlsStore = transaction.objectStore(
         AGGREGATE_URLS_STORE_NAME,
@@ -2980,13 +3505,18 @@ export class LocalEventStore {
       }
 
       let deleted = 0;
-      const transaction = this.db.transaction([STORE_NAME], "readwrite");
+      const transaction = this.db.transaction(
+        [STORE_NAME, EVENT_KEYS_STORE_NAME],
+        "readwrite",
+      );
       const store = transaction.objectStore(STORE_NAME);
+      const keysStore = transaction.objectStore(EVENT_KEYS_STORE_NAME);
       for (const id of new Set(ids)) {
         const getRequest = store.get(id);
         getRequest.onsuccess = () => {
           const evt = getRequest.result as StoredCollectionEvent | undefined;
           if (evt?.type !== "element") return;
+          keysStore.delete(id);
           const deleteRequest = store.delete(id);
           deleteRequest.onsuccess = () => {
             deleted++;
@@ -2999,8 +3529,57 @@ export class LocalEventStore {
     });
   }
 
-  async pruneOlderThan(cutoffTs: number): Promise<number> {
-    return this.pruneUploadedEventsOlderThan(cutoffTs);
+  /**
+   * Permanently deletes every event whose page is on one of the sites the
+   * matcher accepts (it gets the event's domain, without "www."), then
+   * recounts the stats so totals no longer include them. Returns how many
+   * events were removed and the ids of any scraps among them.
+   */
+  async deleteEventsForSite(
+    matchesDomain: (domain: string) => boolean,
+  ): Promise<{ deleted: number; scrapIds: string[] }> {
+    await this.ensureInitialized();
+    await this.ensureSessionStatsBackfilled();
+    await this.ensureAggregateDaysBackfilled();
+
+    const result = await new Promise<{ deleted: number; scrapIds: string[] }>(
+      (resolve, reject) => {
+        if (!this.db) {
+          reject(new Error("Database not initialized"));
+          return;
+        }
+        let deleted = 0;
+        const scrapIds: string[] = [];
+        const transaction = this.db.transaction(
+          [STORE_NAME, EVENT_KEYS_STORE_NAME],
+          "readwrite",
+        );
+        const keysStore = transaction.objectStore(EVENT_KEYS_STORE_NAME);
+        const request = transaction.objectStore(STORE_NAME).openCursor();
+        request.onsuccess = () => {
+          const cursor = request.result;
+          if (!cursor) return;
+          const evt = cursor.value as StoredCollectionEvent;
+          const domain =
+            (evt as { domain?: string }).domain ||
+            extractDomain(evt.meta?.url ?? null);
+          if (domain && matchesDomain(domain)) {
+            keysStore.delete(evt.id);
+            cursor.delete();
+            deleted++;
+            if (evt.type === "element") scrapIds.push(evt.id);
+          }
+          cursor.continue();
+        };
+        request.onerror = () => reject(request.error);
+        transaction.oncomplete = () => resolve({ deleted, scrapIds });
+        transaction.onerror = () => reject(transaction.error);
+        transaction.onabort = () => reject(transaction.error);
+      },
+    );
+
+    if (result.deleted > 0) await this.rebuildStatsAfterImport();
+    return result;
   }
 
   /**
@@ -3017,8 +3596,12 @@ export class LocalEventStore {
       }
 
       let deleted = 0;
-      const transaction = this.db.transaction([STORE_NAME], "readwrite");
+      const transaction = this.db.transaction(
+        [STORE_NAME, EVENT_KEYS_STORE_NAME],
+        "readwrite",
+      );
       const store = transaction.objectStore(STORE_NAME);
+      const keysStore = transaction.objectStore(EVENT_KEYS_STORE_NAME);
       const tsIndex = store.index("ts");
       const request = tsIndex.openCursor(
         IDBKeyRange.upperBound(cutoffTs, true),
@@ -3034,6 +3617,7 @@ export class LocalEventStore {
             return;
           }
 
+          keysStore.delete(evt.id);
           const deleteRequest = cursor.delete();
           deleteRequest.onsuccess = () => {
             deleted++;

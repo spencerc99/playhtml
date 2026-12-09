@@ -8,6 +8,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import browser from "webextension-polyfill";
 
 vi.mock("../components/Collections.scss", () => ({}));
+vi.mock("../components/TransferPanels.scss", () => ({}));
+vi.mock("../utils/transferSections", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../utils/transferSections")>()),
+  readableCollageIds: vi.fn(async () => ["collage-a", "collage-b"]),
+}));
 
 async function renderCollections() {
   const { Collections } = await import("../components/Collections");
@@ -272,6 +277,103 @@ describe("Collections", () => {
           message: "Content script not available on this page",
         }),
       );
+    } finally {
+      cleanupRoot(root, container);
+    }
+  });
+
+  it("saves a keyboard legibility change without asking the active tab for collectors", async () => {
+    const { container, root } = await renderCollections();
+
+    try {
+      vi.mocked(browser.tabs.query).mockClear();
+      vi.mocked(browser.tabs.sendMessage).mockClear();
+      const partial = Array.from(
+        container.querySelectorAll<HTMLButtonElement>(
+          ".collector-card__legibility-stop",
+        ),
+      ).find((button) => button.textContent === "Partial");
+      if (!partial) throw new Error("no Partial legibility stop");
+
+      await act(async () => {
+        partial.click();
+      });
+
+      expect(browser.storage.local.set).toHaveBeenCalledWith({
+        collection_keyboard_privacy_level: 50,
+      });
+      expect(partial.className).toContain(
+        "collector-card__legibility-stop--active",
+      );
+      expect(browser.tabs.query).not.toHaveBeenCalled();
+      expect(browser.tabs.sendMessage).not.toHaveBeenCalled();
+    } finally {
+      cleanupRoot(root, container);
+    }
+  });
+
+  it("shows the export picker counting until stored counts arrive", async () => {
+    let finishStats: (value: unknown) => void = () => {};
+    vi.mocked(browser.runtime.sendMessage).mockImplementation(
+      async (message) => {
+        if (message?.type === "GET_STORAGE_STATS") {
+          return new Promise((resolve) => {
+            finishStats = resolve;
+          });
+        }
+        return { success: true };
+      },
+    );
+    vi.mocked(browser.storage.local.get).mockResolvedValue({
+      collection_mode_cursor: "local",
+    });
+    const { YourDataSection } = await import("../components/Collections");
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(<YourDataSection />);
+    });
+
+    try {
+      const openPicker = Array.from(
+        container.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((button) => button.textContent === "Export data");
+      if (!openPicker) throw new Error("no Export data button");
+      await act(async () => {
+        openPicker.click();
+      });
+
+      const picker = () =>
+        container.querySelector<HTMLElement>(".transfer-card__rows")
+          ?.textContent ?? "";
+      const exportButton = () =>
+        container.querySelector<HTMLButtonElement>(".transfer-card__primary");
+      expect(picker()).toContain("Browsing historyCounting…");
+      expect(picker()).toContain("ScrapsCounting…");
+      expect(picker()).not.toContain("0 events");
+      expect(exportButton()?.disabled).toBe(true);
+      expect(container.textContent).toContain("Local database");
+
+      await act(async () => {
+        finishStats({
+          success: true,
+          stats: {
+            totalEvents: 1200,
+            estimatedSizeBytes: 1536,
+            estimatedSizeBytesByType: {},
+            localUsageBytes: 3145728,
+            oldestEvent: Date.now(),
+            countsByType: { cursor: 1000, element: 200 },
+          },
+        });
+      });
+
+      expect(picker()).toContain("1,000 events");
+      expect(picker()).toContain("200 scraps");
+      expect(picker()).toContain("2 collages");
+      expect(picker()).not.toContain("Counting…");
+      expect(exportButton()?.disabled).toBe(false);
     } finally {
       cleanupRoot(root, container);
     }

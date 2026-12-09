@@ -8,6 +8,7 @@ import React, {
 } from "react";
 import ReactDOM from "react-dom/client";
 import { PlayProvider, withSharedState, usePlayContext } from "@playhtml/react";
+import { mountExperimentBadge } from "../../components/experimentBadge";
 
 interface DeviceInfo {
   userAgent: string;
@@ -212,10 +213,10 @@ const Main = withSharedState(
     defaultData: {
       sizes: {} as Record<string, ScreenSize>,
     } as ScreenSizeData,
-    myDefaultAwareness: undefined as undefined | { currentSize: string },
+    defaultPresence: undefined as undefined | { currentSize: string },
     id: "screen-symphony-2",
   },
-  ({ data, setData, setMyAwareness }) => {
+  ({ data, setData, setMyPresence }) => {
     const { isLoading } = usePlayContext();
     const [currentSize, setCurrentSize] = useState({ width: 0, height: 0 });
     const [isResizing, setIsResizing] = useState(false);
@@ -238,7 +239,7 @@ const Main = withSharedState(
       setCurrentSize({ width, height });
 
       const sizeKey = getScreenSizeKey(width, height);
-      setMyAwareness({ currentSize: sizeKey });
+      setMyPresence({ currentSize: sizeKey });
 
       // Only register this device once after sync is complete
       if (!isLoading) {
@@ -249,7 +250,6 @@ const Main = withSharedState(
           const deviceInfo = getCurrentDeviceInfo();
           const timestamp = Date.now();
 
-          console.log("setting data", sizeKey);
           setData((draft) => {
             if (!draft.sizes[sizeKey]) {
               draft.sizes[sizeKey] = {
@@ -291,10 +291,10 @@ const Main = withSharedState(
         const height = window.innerHeight;
         setCurrentSize({ width, height });
 
-        // Debounce the final registration and awareness update
+        // Debounce the final registration and presence update
         resizeTimeoutRef.current = setTimeout(() => {
           const sizeKey = getScreenSizeKey(width, height);
-          setMyAwareness({ currentSize: sizeKey });
+          setMyPresence({ currentSize: sizeKey });
           setIsResizing(false);
         }, 500); // Wait 500ms after user stops resizing
       };
@@ -687,9 +687,6 @@ const Main = withSharedState(
         {/* Title - always visible */}
         <div className="title">
           <h1>screen symphony</h1>
-          <span style={{ fontSize: "0.5rem" }}>
-            <a href="/">playhtml</a> <a href="/experiments">experiment</a> 06
-          </span>
         </div>
 
         {/* Full-screen visualization container */}
@@ -762,6 +759,8 @@ const Main = withSharedState(
     );
   }
 );
+
+mountExperimentBadge({ experiment: "EX-06", position: "bottom-left" });
 
 ReactDOM.createRoot(
   document.getElementById("reactContent") as HTMLElement

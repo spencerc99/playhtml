@@ -124,7 +124,7 @@ describe("background scrap queries", () => {
       LocalEventStore: vi.fn(() => ({ queryEventPage })),
     }));
     vi.doMock("../storage/sync", () => ({ uploadEvents: vi.fn() }));
-    vi.doMock("../storage/restore", () => ({ fetchEventsByPid: vi.fn() }));
+    vi.doMock("../storage/restore", () => ({ restoreEventsFromServer: vi.fn() }));
     vi.doMock("webextension-polyfill", () => ({
       default: {
         storage: {
@@ -144,6 +144,7 @@ describe("background scrap queries", () => {
           sendMessage: vi.fn().mockResolvedValue(undefined),
         },
         alarms: {
+          get: vi.fn().mockResolvedValue(undefined),
           create: vi.fn(),
           onAlarm: { addListener: vi.fn() },
         },
@@ -162,7 +163,7 @@ describe("background scrap queries", () => {
       expect(handled).toBe(true);
     });
 
-    expect(queryEventPage).toHaveBeenCalledWith("element", 200, undefined);
+    expect(queryEventPage).toHaveBeenCalledWith("element", 200, undefined, undefined);
     expect(response).toEqual({
       nextCursor: null,
       scraps: [
@@ -173,6 +174,7 @@ describe("background scrap queries", () => {
           domain: "example.com",
           pageUrl: "https://example.com/cursor",
           ts: 400,
+          encounterDay: "1969-12-31",
           pageTitle: "Cursor page",
           url: "data:image/png;base64,AAAA",
           hotspotX: 2,
@@ -187,6 +189,7 @@ describe("background scrap queries", () => {
           domain: "example.com",
           pageUrl: "https://example.com/heading",
           ts: 350,
+          encounterDay: "1969-12-31",
           pageTitle: "Heading page",
           position: headingPosition,
           text: "What the tide left behind",
@@ -200,6 +203,7 @@ describe("background scrap queries", () => {
           domain: "example.com",
           pageUrl: "https://example.com/svg",
           ts: 300,
+          encounterDay: "1969-12-31",
           pageTitle: "SVG page",
           markup: '<svg viewBox="0 0 24 24"/>',
           width: 24,
@@ -214,6 +218,7 @@ describe("background scrap queries", () => {
           domain: "example.com",
           pageUrl: "https://example.com/button",
           ts: 200,
+          encounterDay: "1969-12-31",
           pageTitle: "Button page",
           text: "Keep this",
           styles: buttonStyles,
@@ -275,7 +280,7 @@ describe("background scrap queries", () => {
       LocalEventStore: vi.fn(() => ({ queryEventPage })),
     }));
     vi.doMock("../storage/sync", () => ({ uploadEvents: vi.fn() }));
-    vi.doMock("../storage/restore", () => ({ fetchEventsByPid: vi.fn() }));
+    vi.doMock("../storage/restore", () => ({ restoreEventsFromServer: vi.fn() }));
     vi.doMock("webextension-polyfill", () => ({
       default: {
         storage: {
@@ -295,6 +300,7 @@ describe("background scrap queries", () => {
           sendMessage: vi.fn().mockResolvedValue(undefined),
         },
         alarms: {
+          get: vi.fn().mockResolvedValue(undefined),
           create: vi.fn(),
           onAlarm: { addListener: vi.fn() },
         },
@@ -328,7 +334,7 @@ describe("background scrap queries", () => {
       "https://example.com/first-place",
       "https://example.com/second-place",
     ]);
-    expect(queryEventPage).toHaveBeenNthCalledWith(2, "element", 1, pageCursor);
+    expect(queryEventPage).toHaveBeenNthCalledWith(2, "element", 1, pageCursor, undefined);
   });
   it("requests a bounded first page when no limit is requested", async () => {
     const allEvents = Array.from({ length: 6000 }, (_, index) =>
@@ -348,7 +354,7 @@ describe("background scrap queries", () => {
       LocalEventStore: vi.fn(() => ({ queryEventPage })),
     }));
     vi.doMock("../storage/sync", () => ({ uploadEvents: vi.fn() }));
-    vi.doMock("../storage/restore", () => ({ fetchEventsByPid: vi.fn() }));
+    vi.doMock("../storage/restore", () => ({ restoreEventsFromServer: vi.fn() }));
     vi.doMock("webextension-polyfill", () => ({
       default: {
         storage: {
@@ -368,6 +374,7 @@ describe("background scrap queries", () => {
           sendMessage: vi.fn().mockResolvedValue(undefined),
         },
         alarms: {
+          get: vi.fn().mockResolvedValue(undefined),
           create: vi.fn(),
           onAlarm: { addListener: vi.fn() },
         },
@@ -384,20 +391,20 @@ describe("background scrap queries", () => {
       listener({ type: "GET_SCRAPS" }, {}, resolve);
     });
 
-    expect(queryEventPage).toHaveBeenCalledWith("element", 200, undefined);
+    expect(queryEventPage).toHaveBeenCalledWith("element", 200, undefined, undefined);
     expect(response.scraps).toHaveLength(200);
   });
 
 
   it("counts every scrap from the index for the new-tab card", async () => {
-    const countEventsOfType = vi.fn().mockResolvedValue(4321);
+    const countDistinctScraps = vi.fn().mockResolvedValue(4321);
     const onMessageAddListener = vi.fn();
 
     vi.doMock("../storage/LocalEventStore", () => ({
-      LocalEventStore: vi.fn(() => ({ countEventsOfType })),
+      LocalEventStore: vi.fn(() => ({ countDistinctScraps })),
     }));
     vi.doMock("../storage/sync", () => ({ uploadEvents: vi.fn() }));
-    vi.doMock("../storage/restore", () => ({ fetchEventsByPid: vi.fn() }));
+    vi.doMock("../storage/restore", () => ({ restoreEventsFromServer: vi.fn() }));
     vi.doMock("webextension-polyfill", () => ({
       default: {
         storage: {
@@ -417,6 +424,7 @@ describe("background scrap queries", () => {
           sendMessage: vi.fn().mockResolvedValue(undefined),
         },
         alarms: {
+          get: vi.fn().mockResolvedValue(undefined),
           create: vi.fn(),
           onAlarm: { addListener: vi.fn() },
         },
@@ -433,7 +441,7 @@ describe("background scrap queries", () => {
       expect(listener({ type: "GET_SCRAP_COUNT" }, {}, resolve)).toBe(true);
     });
 
-    expect(countEventsOfType).toHaveBeenCalledWith("element");
+    expect(countDistinctScraps).toHaveBeenCalled();
     expect(response).toEqual({ total: 4321 });
   });
 });

@@ -65,8 +65,15 @@ export function parseColorToHsl(
   } else {
     // Handle hex strings
     let hex = color.replace("#", "");
-    if (hex.length === 3)
-      hex = hex[0] + hex[0] + hex[1] + hex[1] + hex[2] + hex[2];
+    if (hex.length === 3 || hex.length === 4) {
+      hex = hex
+        .split("")
+        .map((digit) => digit + digit)
+        .join("");
+    }
+    // #rrggbbaa: see-through person colors. Hue, saturation and lightness
+    // come from the RGB part; alpha is ignored.
+    if (hex.length === 8) hex = hex.slice(0, 6);
     if (hex.length !== 6) return null;
 
     r = parseInt(hex.slice(0, 2), 16) / 255;
@@ -229,13 +236,24 @@ export function getColorForEvent(
 }
 
 /**
+ * The earliest `ts` among `events`. A loop rather than Math.min(...spread):
+ * event lists grow past 65,536 items, which is Safari's argument-count limit.
+ */
+export function oldestTs(events: readonly CollectionEvent[]): number {
+  if (events.length === 0) throw new Error("oldestTs needs at least one event");
+  let oldest = Infinity;
+  for (const e of events) if (e.ts < oldest) oldest = e.ts;
+  return oldest;
+}
+
+/**
  * Extract the domain from a URL, removing 'www.' prefix
  */
 export function extractDomain(url: string): string {
   if (!url) return "";
   try {
     const urlObj = new URL(url.startsWith("http") ? url : `https://${url}`);
-    return urlObj.hostname.replace("www.", "");
+    return urlObj.hostname.replace(/^www\./, "");
   } catch {
     return "";
   }

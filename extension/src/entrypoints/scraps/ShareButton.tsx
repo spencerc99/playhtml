@@ -1,27 +1,22 @@
 // ABOUTME: The studio's "share to view" button, beside "export", opening a popover that makes a view-only link.
-// ABOUTME: The popover holds the publish section: make the link, then copy, open, update or unshare it.
+// ABOUTME: The popover holds the publish section: make the link, then copy, open or unshare it while it keeps itself up to date.
 
 import React, { useEffect, useRef, useState } from "react";
+import { useMenuEscape } from "./useMenuEscape";
 import { PublishSection, type PublishSectionProps } from "./PublishSection";
 
 export function ShareButton(props: PublishSectionProps) {
   const [open, setOpen] = useState(false);
   const holderRef = useRef<HTMLDivElement>(null);
 
+  useMenuEscape(open, () => setOpen(false));
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (event: PointerEvent) => {
       if (!holderRef.current?.contains(event.target as Node)) setOpen(false);
     };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
-    };
     window.addEventListener("pointerdown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("pointerdown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
-    };
+    return () => window.removeEventListener("pointerdown", onPointerDown);
   }, [open]);
 
   return (
@@ -48,9 +43,7 @@ export function ShareButton(props: PublishSectionProps) {
         style={open ? undefined : { display: "none" }}
       >
         <section className="collage-export__section" aria-label="Link">
-          <p className="collage-studio__label">
-            a view-only page — anyone with the link can look, not edit.
-          </p>
+          <p className="collage-studio__label">anyone with the link can view</p>
           <PublishSection {...props} />
         </section>
       </div>
