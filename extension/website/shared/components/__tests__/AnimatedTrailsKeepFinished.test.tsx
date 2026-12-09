@@ -48,6 +48,7 @@ async function playFrames(
   untilMs: number,
   trailStates: TrailState[] = [0, 1, 2].map(trailState),
   cycleMs = CYCLE_MS,
+  maxKeptTrails?: number,
 ) {
   const testGlobal = globalThis as typeof globalThis & {
     IS_REACT_ACT_ENVIRONMENT?: boolean;
@@ -74,6 +75,7 @@ async function playFrames(
         showClickRipples: false,
         windowSize: 1,
         keepFinishedTrails,
+        ...(maxKeptTrails === undefined ? {} : { maxKeptTrails }),
         settings: DEFAULT_SETTINGS,
       }),
     );
@@ -167,6 +169,38 @@ describe("AnimatedTrails keepFinishedTrails", () => {
     for (const frame of frames.slice(firstDrawn)) {
       expect(frame.opacity[0], `at ${frame.atMs}ms`).toBeGreaterThan(0.9);
       expect(frame.drawn[0], `at ${frame.atMs}ms`).toBe(true);
+    }
+  });
+
+  it("fades out only the oldest trails past the kept cap", async () => {
+    const frames = await playFrames(
+      true,
+      CYCLE_MS * 2 - 100,
+      [0, 1, 2].map(trailState),
+      CYCLE_MS,
+      2,
+    );
+    const endOfFirstPass = frames.find(
+      (frame) => frame.atMs === CYCLE_MS - 100,
+    )!;
+    expect(endOfFirstPass.opacity[0]).toBe(0);
+    expect(endOfFirstPass.opacity[1]).toBeCloseTo(RESTING_OPACITY, 2);
+    expect(endOfFirstPass.opacity[2]).toBeGreaterThan(RESTING_OPACITY);
+    // Across the wrap, the two newest stay held; the oldest redraws fresh.
+    const justAfterWrap = frames.find(
+      (frame) => frame.atMs === CYCLE_MS + 100,
+    )!;
+    expect(justAfterWrap.opacity[1]).toBeGreaterThan(0);
+    expect(justAfterWrap.opacity[2]).toBeGreaterThan(0);
+    // Every line fades rather than snapping off.
+    for (let trail = 0; trail < COLORS.length; trail++) {
+      for (let index = 1; index < frames.length; index++) {
+        const drop =
+          frames[index - 1].opacity[trail] - frames[index].opacity[trail];
+        expect(drop, `trail ${trail} at ${frames[index].atMs}ms`).toBeLessThan(
+          0.05,
+        );
+      }
     }
   });
 

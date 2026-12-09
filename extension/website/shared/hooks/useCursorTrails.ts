@@ -11,7 +11,9 @@ const MIN_HOLD_THRESHOLD_MS = 250;
 const LIVE_SEGMENT_SEPARATOR = "|segment:";
 const MAX_LIVE_SEGMENT_PX = 20;
 
-function sanitizeHoldDuration(duration: number | undefined): number | undefined {
+function sanitizeHoldDuration(
+  duration: number | undefined,
+): number | undefined {
   if (duration === undefined) return undefined;
   if (duration > MAX_REASONABLE_HOLD_MS) return MIN_HOLD_THRESHOLD_MS;
   return duration;
@@ -94,7 +96,9 @@ export function buildLiveTrailId(
 export function getLiveTrailGroupId(trailId: string): string {
   const separatorIndex = trailId.lastIndexOf(LIVE_SEGMENT_SEPARATOR);
   if (separatorIndex === -1) {
-    throw new Error(`Live trail id is missing its segment identity: ${trailId}`);
+    throw new Error(
+      `Live trail id is missing its segment identity: ${trailId}`,
+    );
   }
   return trailId.slice(0, separatorIndex);
 }
@@ -151,6 +155,44 @@ export function pacesDrawing(settings: CursorTrailSettings): boolean {
   );
 }
 
+/**
+ * For each point of `points`, its index in densifyGrowingTrail(points).
+ */
+export function densifiedIndexLookup(
+  points: Array<{ x: number; y: number }>,
+): number[] {
+  const lookup = [0];
+  for (let index = 1; index < points.length; index++) {
+    const start = points[index - 1];
+    const end = points[index];
+    const distance = Math.hypot(end.x - start.x, end.y - start.y);
+    lookup.push(
+      lookup[index - 1] +
+        Math.max(1, Math.ceil(distance / MAX_LIVE_SEGMENT_PX)),
+    );
+  }
+  return lookup;
+}
+
+/**
+ * Maps a progress fraction over the original points onto the densified path.
+ */
+export function densifiedProgress(
+  densifiedIndexOf: number[],
+  progress: number,
+): number {
+  const last = densifiedIndexOf.length - 1;
+  const total = densifiedIndexOf[last];
+  if (last <= 0 || total <= 0) return progress;
+  const position = Math.min(last, Math.max(0, progress * last));
+  const below = Math.floor(position);
+  const above = Math.min(last, below + 1);
+  const index =
+    densifiedIndexOf[below] +
+    (densifiedIndexOf[above] - densifiedIndexOf[below]) * (position - below);
+  return index / total;
+}
+
 export interface UseCursorTrailsResult {
   trails: Trail[];
   trailStates: TrailState[];
@@ -192,13 +234,13 @@ export function useCursorTrails(
     const filteredEvents =
       hasFilters || settings.pidFilter
         ? cursorEvents.filter((event) => {
-            if (
-              settings.pidFilter &&
-              event.meta?.pid !== settings.pidFilter
-            ) {
+            if (settings.pidFilter && event.meta?.pid !== settings.pidFilter) {
               return false;
             }
-            return eventMatchesAnyFilter(event.meta.url || "", settings.filters);
+            return eventMatchesAnyFilter(
+              event.meta.url || "",
+              settings.filters,
+            );
           })
         : cursorEvents;
 
@@ -462,17 +504,21 @@ export function useCursorTrails(
     const max = Math.max(...allTimes);
     const dataDuration = max - min;
 
-    // How long each trail takes to draw: its captured duration, or when paced
-    // the paced duration of its densified geometry.
+    // How long each trail takes to draw: its captured duration, stretched when
+    // paced so a fast or sparse trail draws over a readable span. Pacing only
+    // ever lengthens: a long, slow session keeps its real timing (the paced
+    // cap that LiveTrails uses would squeeze a ten-minute visit into two and
+    // leave the rest of the loop empty).
     const paced = pacesDrawing(settings);
-    const drawDurations = trails.map((t) =>
-      paced
-        ? getPacedDrawDuration(
-            densifyGrowingTrail(t.points),
-            t.endTime - t.startTime,
+    const drawDurations = trails.map((t) => {
+      const capturedMs = t.endTime - t.startTime;
+      return paced
+        ? Math.max(
+            capturedMs,
+            getPacedDrawDuration(densifyGrowingTrail(t.points), capturedMs),
           )
-        : t.endTime - t.startTime,
-    );
+        : capturedMs;
+    });
 
     // Calculate scheduling parameters
     const avgDuration =
@@ -620,6 +666,9 @@ export function useCursorTrails(
       let variedPoints = settings.singleSegmentPerGroup
         ? densifyGrowingTrail(styledPoints)
         : styledPoints;
+      // Where each point before densifying sits in the densified path, so
+      // clicks land when the stroke reaches them rather than early.
+      let densifiedIndexOf: number[] | null = null;
       if (!settings.singleSegmentPerGroup) {
         const roundedPoints = roundPathCorners(styledPoints);
         // roundPathCorners returns the SAME array when no corner was sharp
@@ -629,9 +678,19 @@ export function useCursorTrails(
             ? styledPoints
             : resampleUniform(roundedPoints, roundedPoints.length);
         // Drawing advances one rendered point at a time, so a long gap between
-        // two samples would appear in one step. Short segments keep it moving.
-        if (pacesDrawing(settings)) {
-          variedPoints = densifyGrowingTrail(variedPoints);
+        // two samples would appear in one step. When pacing stretched a trail
+        // past its captured time, short segments keep it moving. Trails that
+        // keep their real timing keep their points, so long sessions cost no
+        // more to draw than before.
+        if (
+          pacesDrawing(settings) &&
+          durationMs > trail.endTime - trail.startTime
+        ) {
+          const densified = densifyGrowingTrail(variedPoints);
+          if (densified.length !== variedPoints.length) {
+            densifiedIndexOf = densifiedIndexLookup(variedPoints);
+            variedPoints = densified;
+          }
         }
       }
 
@@ -648,10 +707,13 @@ export function useCursorTrails(
           }
         }
 
-        const progress =
+        let progress =
           trail.points.length > 1
             ? clickPointIndex / (trail.points.length - 1)
             : 0;
+        if (densifiedIndexOf) {
+          progress = densifiedProgress(densifiedIndexOf, progress);
+        }
 
         return {
           x: click.x,

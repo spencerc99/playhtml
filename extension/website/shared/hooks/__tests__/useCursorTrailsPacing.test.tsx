@@ -7,6 +7,8 @@ import { createRoot } from "react-dom/client";
 import { expect, it } from "vitest";
 import type { CollectionEvent } from "../../types";
 import {
+  densifiedIndexLookup,
+  densifiedProgress,
   useCursorTrails,
   type CursorTrailSettings,
   type UseCursorTrailsResult,
@@ -113,4 +115,28 @@ it("keeps the loop going until every paced trail has finished drawing", async ()
       result.cycleDuration,
     );
   }
+});
+
+it("leaves a slow trail's real timing and points alone", async () => {
+  const natural = (await deriveTrails("natural")).trailStates.find(
+    (s) => s.trail.pid === "slow",
+  )!;
+  const staggered = (await deriveTrails("stagger")).trailStates.find(
+    (s) => s.trail.pid === "slow",
+  )!;
+  expect(staggered.durationMs).toBe(4_000);
+  expect(staggered.variedPoints).toHaveLength(natural.variedPoints.length);
+});
+
+it("maps click progress onto a densified path", () => {
+  // Two segments: 10px (one piece) then 100px (five pieces).
+  const lookup = densifiedIndexLookup([
+    { x: 0, y: 0 },
+    { x: 10, y: 0 },
+    { x: 110, y: 0 },
+  ]);
+  expect(lookup).toEqual([0, 1, 6]);
+  expect(densifiedProgress(lookup, 0)).toBe(0);
+  expect(densifiedProgress(lookup, 0.5)).toBeCloseTo(1 / 6);
+  expect(densifiedProgress(lookup, 1)).toBe(1);
 });
