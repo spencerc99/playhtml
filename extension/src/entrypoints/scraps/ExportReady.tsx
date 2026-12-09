@@ -23,8 +23,17 @@ export function canShareFile(file: File): boolean {
   );
 }
 
-/** Hands the browser a file to save under the given name, as a download. */
-export function downloadFile(file: Blob, name: string) {
+/**
+ * How far apart back-to-back downloads start. Safari keeps only the last of
+ * several downloads started together, so an export's front and back would
+ * arrive as the back alone.
+ */
+export const DOWNLOAD_SPACING_MS = 500;
+
+/** When the most recently asked-for download starts, so the next can wait its turn. */
+let lastDownloadAt = -Infinity;
+
+function startDownload(file: Blob, name: string) {
   const url = URL.createObjectURL(file);
   const link = document.createElement("a");
   link.href = url;
@@ -32,6 +41,21 @@ export function downloadFile(file: Blob, name: string) {
   link.click();
   // Safari reads the link after this turn, so the address has to outlive it.
   window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+/**
+ * Hands the browser a file to save under the given name, as a download. A
+ * download asked for right after another waits a moment before it starts.
+ */
+export function downloadFile(file: Blob, name: string) {
+  const now = Date.now();
+  const startAt = Math.max(now, lastDownloadAt + DOWNLOAD_SPACING_MS);
+  lastDownloadAt = startAt;
+  if (startAt <= now) {
+    startDownload(file, name);
+    return;
+  }
+  window.setTimeout(() => startDownload(file, name), startAt - now);
 }
 
 /**
