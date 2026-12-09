@@ -21,6 +21,12 @@ export const EVICTION_FADE_MS = 3000;
 export const COMPLETED_OPACITY = 0.5;
 export const COMPLETION_FADE_MS = 3000;
 
+// When finished trails are kept rather than evicted, a trail pushed out of the
+// most recent window eases to this opacity and stays, under everything newer.
+// The same ratio as the installation's earlier browsing to its live ink
+// (PREVIOUS_ALPHA / LIVE_ALPHA in the extension's installationTrace).
+export const RESTING_OPACITY = 0.22;
+
 // Compute visible points and path data for a trail at a given elapsed time.
 // strokeSize is baked into the freehand outline geometry, so the path must be
 // rebuilt whenever it changes.
@@ -498,6 +504,9 @@ export function computeTrailFade(
   elapsedTimeMs: number,
   windowSize: number,
   finishedCount: number,
+  // Set when finished trails are kept: an evicted trail fades to this instead
+  // of to nothing.
+  restingOpacity?: number,
 ): number {
   const trailElapsedMs = elapsedTimeMs - trailState.startOffsetMs;
   if (trailElapsedMs < 0) return 0;
@@ -513,6 +522,20 @@ export function computeTrailFade(
         ? sortedFinishOrder[displacerIndex].finishedAtMs
         : elapsedTimeMs;
     const timeSinceEvicted = elapsedTimeMs - evictedAtMs;
+    if (restingOpacity !== undefined) {
+      // Ease from wherever the completion dim had reached, so a trail pushed
+      // out soon after it finished doesn't drop a step first.
+      const finishedAtMs = trailState.startOffsetMs + trailState.durationMs;
+      const dimmedAtEviction =
+        1 -
+        Math.min(1, Math.max(0, evictedAtMs - finishedAtMs) / COMPLETION_FADE_MS) *
+          (1 - COMPLETED_OPACITY);
+      const settle = Math.min(
+        1,
+        Math.max(0, timeSinceEvicted / EVICTION_FADE_MS),
+      );
+      return dimmedAtEviction + (restingOpacity - dimmedAtEviction) * settle;
+    }
     return Math.max(
       0,
       COMPLETED_OPACITY * (1 - timeSinceEvicted / EVICTION_FADE_MS),

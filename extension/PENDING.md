@@ -18,3 +18,4 @@ extension/website/public/changelog/media/ and reference them here:
 - Trails on pages and sites you have visited a lot now open right away instead of sitting on "loading..." for minutes. The first time after updating, the extension spends a few minutes in the background getting your history ready.
 - Cursor trails on a page now play smoothly in Safari instead of stuttering.
 - Group your scraps archive by site, day or kind, sort by the ones you see most, and see how many times you came across each button, heading and icon.
+- Cursor trails on a page now keep every earlier trail on screen, faded underneath the newest ones, and quick movements draw in smoothly instead of flashing on and off.

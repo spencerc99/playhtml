@@ -16,6 +16,7 @@ function sanitizeHoldDuration(duration: number | undefined): number | undefined 
   if (duration > MAX_REASONABLE_HOLD_MS) return MIN_HOLD_THRESHOLD_MS;
   return duration;
 }
+import { getPacedDrawDuration } from "../utils/trailAnimation";
 import {
   applyStyleVariations,
   roundPathCorners,
@@ -54,6 +55,12 @@ export interface CursorTrailSettings {
   // segment. The segment keeps a stable id while its accumulated points grow,
   // and a replacement segment gets a distinct id.
   singleSegmentPerGroup?: boolean;
+  // When true, each trail is split into short segments and drawn at a paced
+  // duration (getPacedDrawDuration) instead of its raw captured duration, so
+  // sparse or fast movement draws continuously rather than landing at once.
+  // The loop also lasts long enough for every trail to finish drawing, so
+  // none is cut off mid-line when playback wraps.
+  pacedDrawing?: boolean;
 }
 
 // Trail schedule item for animation timing
@@ -446,9 +453,20 @@ export function useCursorTrails(
     const max = Math.max(...allTimes);
     const dataDuration = max - min;
 
+    // How long each trail takes to draw: its captured duration, or with
+    // pacedDrawing the paced duration of its densified geometry.
+    const drawDurations = trails.map((t) =>
+      settings.pacedDrawing
+        ? getPacedDrawDuration(
+            densifyGrowingTrail(t.points),
+            t.endTime - t.startTime,
+          )
+        : t.endTime - t.startTime,
+    );
+
     // Calculate scheduling parameters
     const avgDuration =
-      trails.reduce((sum, t) => sum + (t.endTime - t.startTime), 0) /
+      drawDurations.reduce((sum, duration) => sum + duration, 0) /
       trails.length;
     const minGapMs = settings.minGapBetweenTrails * 1000;
     const overlapMultiplier = 1 - settings.overlapFactor * 0.8;
@@ -457,7 +475,7 @@ export function useCursorTrails(
     const actualSpacing = Math.max(minGapMs, baseSpacing);
 
     const totalTimeNeeded = trails.length * actualSpacing;
-    const cycleDuration = Math.max(
+    let cycleDuration = Math.max(
       totalTimeNeeded,
       dataDuration > 0 ? dataDuration : 60000,
     );
@@ -500,7 +518,7 @@ export function useCursorTrails(
         };
       } else {
         // Stagger mode - choreograph trail timing
-        const trailDuration = trail.endTime - trail.startTime;
+        const trailDuration = drawDurations[originalIndex];
         const scheduledPosition = schedulePositions[originalIndex];
         const startOffset = (scheduledPosition * actualSpacing) % cycleDuration;
         const timeOffset = min + startOffset - trail.startTime;
@@ -520,6 +538,18 @@ export function useCursorTrails(
       }
     });
 
+    if (settings.pacedDrawing) {
+      // A paced trail can outlast its captured span, so stretch the loop until
+      // the last one finishes; otherwise the wrap would erase it mid-line.
+      // Measured as each trail's start offset plus its draw time, the same sum
+      // playback uses; subtracting the epoch-sized `min` back out of endTime
+      // can land a fraction of a millisecond short.
+      for (const item of schedule) {
+        const startOffsetMs = item.startTime - min;
+        cycleDuration = Math.max(cycleDuration, startOffsetMs + item.duration);
+      }
+    }
+
     return {
       timeBounds: { min, max },
       cycleDuration,
@@ -527,6 +557,7 @@ export function useCursorTrails(
     };
   }, [
     trails,
+    settings.pacedDrawing,
     settings.trailAnimationMode,
     settings.maxConcurrentTrails,
     settings.overlapFactor,
@@ -587,6 +618,11 @@ export function useCursorTrails(
           roundedPoints === styledPoints
             ? styledPoints
             : resampleUniform(roundedPoints, roundedPoints.length);
+        // Drawing advances one rendered point at a time, so a long gap between
+        // two samples would appear in one step. Short segments keep it moving.
+        if (settings.pacedDrawing) {
+          variedPoints = densifyGrowingTrail(variedPoints);
+        }
       }
 
       // Calculate click progress along the trail
@@ -630,6 +666,7 @@ export function useCursorTrails(
     timeBounds.min,
     settings.trailStyle,
     settings.chaosIntensity,
+    settings.pacedDrawing,
     applyStyleVariationsLocal,
   ]);
 

@@ -23,6 +23,7 @@ import {
 } from "../utils/trailAnimation";
 import {
   EVICTION_FADE_MS,
+  RESTING_OPACITY,
   computeTrailFade,
   TrailPath,
   TrailCursor,
@@ -47,6 +48,12 @@ interface AnimatedTrailsProps {
   // appear glued to the page rather than to the fixed viewport. The overlay
   // container must be position: fixed when using this mode.
   documentSpace?: boolean;
+  // When true, finished trails are never removed: past the `windowSize` most
+  // recent they ease to RESTING_OPACITY and stay. After a loop wrap, a trail
+  // drawn in an earlier pass holds the opacity it ended that pass with until
+  // it draws again, and redraws over its own line, so a wrap never empties
+  // the canvas.
+  keepFinishedTrails?: boolean;
   // When set, a cursor-follow camera drives the SVG viewBox each frame.
   // Mutually exclusive with documentSpace; cinematic wins.
   cinematic?: CinematicConfig | null;
@@ -156,6 +163,7 @@ export const AnimatedTrails: React.FC<AnimatedTrailsProps> = memo(
     frozen = false,
     windowSize = 50,
     documentSpace = false,
+    keepFinishedTrails = false,
     cinematic = null,
     cinematicNextSignal = 0,
     getInstallationElapsedMs,
@@ -254,6 +262,7 @@ export const AnimatedTrails: React.FC<AnimatedTrailsProps> = memo(
     const windowSizeRef = useRef(windowSize);
     const showClickRipplesRef = useRef(showClickRipples);
     const documentSpaceRef = useRef(documentSpace);
+    const keepFinishedTrailsRef = useRef(keepFinishedTrails);
     const soundEngineRef = useRef(soundEngine);
     const trailPositionsRef = useRef(trailPositions);
     const playbackClockRef = useRef(playbackClock);
@@ -328,6 +337,9 @@ export const AnimatedTrails: React.FC<AnimatedTrailsProps> = memo(
     useEffect(() => {
       documentSpaceRef.current = documentSpace;
     }, [documentSpace]);
+    useEffect(() => {
+      keepFinishedTrailsRef.current = keepFinishedTrails;
+    }, [keepFinishedTrails]);
 
     // Track which trail indices are currently visible, for ripple pruning.
     // Updated from rAF loop but only triggers a React re-render for ripple cleanup.
@@ -343,6 +355,14 @@ export const AnimatedTrails: React.FC<AnimatedTrailsProps> = memo(
     const soundFramesRef = useRef<TrailSoundFrame[]>([]);
     const activePaintOrderIndicesRef = useRef<number[]>([]);
     const previousActivePaintOrderIndicesRef = useRef<number[]>([]);
+    // Kept trails: which have finished drawing at least once (by index), and
+    // the same indices as a list, so each frame can keep them on screen
+    // without scanning every trail.
+    const drawnBeforeRef = useRef(new Uint8Array(trailStates.length));
+    const drawnBeforeListRef = useRef<number[]>([]);
+    // Each kept trail's opacity on the last frame it was drawn normally, held
+    // after a wrap until the trail draws again.
+    const lastFadeRef = useRef(new Float32Array(trailStates.length));
 
     useEffect(() => {
       visibleMarksRef.current = new Uint32Array(trailStates.length);
@@ -353,6 +373,9 @@ export const AnimatedTrails: React.FC<AnimatedTrailsProps> = memo(
       activePaintOrderIndicesRef.current = [];
       previousActivePaintOrderIndicesRef.current = [];
       nextStartOrderIndexRef.current = 0;
+      drawnBeforeRef.current = new Uint8Array(trailStates.length);
+      drawnBeforeListRef.current = [];
+      lastFadeRef.current = new Float32Array(trailStates.length);
     }, [trailStates]);
 
     const scheduleRipplePrune = useCallback(() => {
@@ -416,6 +439,41 @@ export const AnimatedTrails: React.FC<AnimatedTrailsProps> = memo(
       // the replay. At a constant speed this is identical to the old formula.
       let lastTimestamp: number | null = null;
       let accumulatedScaled = 0;
+
+      // A trail that ends right at the loop's end may never get a frame that
+      // sees it finished before the wrap. Every trail the pass completed is
+      // kept as it stood at the end of the pass, so none restarts from blank.
+      const keepTrailsFinishedAtWrap = (lastElapsedMs: number) => {
+        const states = trailStatesRef.current;
+        const finishOrder = sortedFinishOrderRef.current;
+        const endMs = timeRange.duration;
+        const { finishedCount } = getFinishedTrailRenderRange(
+          finishOrder,
+          endMs,
+          windowSizeRef.current,
+          EVICTION_FADE_MS,
+        );
+        const drawnBefore = drawnBeforeRef.current;
+        for (let index = 0; index < states.length; index++) {
+          const state = states[index];
+          if (drawnBefore[index] === 1) continue;
+          if (state.startOffsetMs > lastElapsedMs) continue;
+          // A trail cut off by the wrap is not kept; the 1ms allows for
+          // rounding in a loop sized to end with its last trail.
+          if (state.startOffsetMs + state.durationMs > endMs + 1) continue;
+          drawnBefore[index] = 1;
+          drawnBeforeListRef.current.push(index);
+          lastFadeRef.current[index] = computeTrailFade(
+            state,
+            finishPositionByTrailRef.current[index],
+            finishOrder,
+            endMs,
+            windowSizeRef.current,
+            finishedCount,
+            RESTING_OPACITY,
+          );
+        }
+      };
 
       const resetPlaybackTrackers = () => {
         activeTrailIndicesRef.current = [];
@@ -503,6 +561,9 @@ export const AnimatedTrails: React.FC<AnimatedTrailsProps> = memo(
 
         // Detect loop wrap
         if (didPlaybackCycleWrap(prevElapsedRef.current, loopedElapsed)) {
+          if (keepFinishedTrailsRef.current) {
+            keepTrailsFinishedAtWrap(prevElapsedRef.current);
+          }
           resetPlaybackTrackers();
           setActiveClickEffects([]);
           soundEngineRef.current?.reset();
@@ -565,14 +626,28 @@ export const AnimatedTrails: React.FC<AnimatedTrailsProps> = memo(
         activeTrailIndices.length = activeWriteIndex;
 
         const sortedFinishOrder = sortedFinishOrderRef.current;
+        const keepFinished = keepFinishedTrailsRef.current;
         const finishedRange = getFinishedTrailRenderRange(
           sortedFinishOrder,
           loopedElapsed,
           windowSizeRef.current,
           EVICTION_FADE_MS,
         );
-        for (let i = finishedRange.start; i < finishedRange.end; i++) {
+        const finishedStart = keepFinished ? 0 : finishedRange.start;
+        for (let i = finishedStart; i < finishedRange.end; i++) {
           markVisible(sortedFinishOrder[i].originalIndex);
+        }
+        // Kept trails from an earlier pass stay until they draw again.
+        const drawnBefore = drawnBeforeRef.current;
+        const lastFade = lastFadeRef.current;
+        // A kept line holds the opacity it had when the previous pass ended
+        // until it draws again, so a wrap changes nothing on screen.
+        const heldOpacity = (trailIndex: number) =>
+          lastFade[trailIndex] || RESTING_OPACITY;
+        if (keepFinished) {
+          for (const trailIndex of drawnBeforeListRef.current) {
+            markVisible(trailIndex);
+          }
         }
 
         let visibilityChanged =
@@ -597,13 +672,40 @@ export const AnimatedTrails: React.FC<AnimatedTrailsProps> = memo(
           const handle = trailHandles.current[idx];
           if (!handle) continue;
 
+          const trailState = currentTrailStates[idx];
+          const keptFromEarlierPass = keepFinished && drawnBefore[idx] === 1;
+          if (
+            keptFromEarlierPass &&
+            trailState.startOffsetMs > loopedElapsed
+          ) {
+            // Drawn in an earlier pass and not yet drawing in this one: hold
+            // the whole line at the resting opacity. No cursor, sound or
+            // clicks: nothing is happening on it right now.
+            handle.update(
+              loopedElapsed,
+              trailOpacity,
+              strokeWidth,
+              heldOpacity(idx),
+              1,
+            );
+            cursorHandles.current[idx]?.update(
+              { x: 0, y: 0 },
+              undefined,
+              true,
+              1,
+              0,
+            );
+            continue;
+          }
+
           const fade = computeTrailFade(
-            currentTrailStates[idx],
+            trailState,
             finishPositionByTrailRef.current[idx],
             sortedFinishOrder,
             loopedElapsed,
             windowSizeRef.current,
             finishedRange.finishedCount,
+            keepFinished ? RESTING_OPACITY : undefined,
           );
           if (fade <= 0) continue;
 
@@ -617,12 +719,44 @@ export const AnimatedTrails: React.FC<AnimatedTrailsProps> = memo(
             ? soundEngine?.getArticulation(idx)
             : null;
           const breath = articulationBreath(articulation);
-          const result = handle.update(
-            loopedElapsed,
-            trailOpacity * breath.opacityScale,
-            strokeWidth * breath.widthScale,
-            fade,
-          );
+          const redrawing =
+            keptFromEarlierPass &&
+            loopedElapsed < trailState.startOffsetMs + trailState.durationMs;
+          // The opacity a kept line holds after the next wrap. While a
+          // line redraws, the redraw's fade belongs to the new stroke, not to
+          // the line underneath, so it is left as it was.
+          if (keepFinished && !redrawing) lastFade[idx] = fade;
+          const result = redrawing
+            ? // Drawing again over its own faded line from an earlier pass:
+              // the whole line stays at the resting opacity underneath and
+              // the new stroke draws over it at full strength.
+              handle.update(
+                loopedElapsed,
+                trailOpacity * heldOpacity(idx),
+                strokeWidth * breath.widthScale,
+                1,
+                undefined,
+                {
+                  startProgress: 0,
+                  baseProgress: 1,
+                  opacity: trailOpacity * breath.opacityScale * fade,
+                },
+              )
+            : handle.update(
+                loopedElapsed,
+                trailOpacity * breath.opacityScale,
+                strokeWidth * breath.widthScale,
+                fade,
+              );
+          if (
+            keepFinished &&
+            result &&
+            result.trailProgress >= 1 &&
+            drawnBefore[idx] === 0
+          ) {
+            drawnBefore[idx] = 1;
+            drawnBeforeListRef.current.push(idx);
+          }
 
           if (result && fade > 0 && result.trailProgress < 1) {
             activePaintOrderIndices.push(idx);
@@ -972,6 +1106,7 @@ export const AnimatedTrails: React.FC<AnimatedTrailsProps> = memo(
       prevProps.frozen === nextProps.frozen &&
       prevProps.windowSize === nextProps.windowSize &&
       prevProps.documentSpace === nextProps.documentSpace &&
+      prevProps.keepFinishedTrails === nextProps.keepFinishedTrails &&
       prevProps.cinematic === nextProps.cinematic &&
       prevProps.cinematicNextSignal === nextProps.cinematicNextSignal &&
       prevProps.soundEngine === nextProps.soundEngine &&
