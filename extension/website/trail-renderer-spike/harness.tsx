@@ -634,7 +634,7 @@ in float aTrail;
 uniform vec4 uView;
 uniform float uTime;
 uniform float uCount;
-uniform highp sampler2D uTrails; // 2 texels per trail: (start, dur, evict, start rank), (r, g, b, settle rank)
+uniform highp sampler2D uTrails; // 2 texels per trail: (start, dur, evict, start rank), (r, g, b, 0)
 // uPass 0: every trail. 1: bake trails that settled in (uLo, uHi] into the
 // cached layer. 2: live, only trails not yet in the layer (settle > uHi).
 uniform int uPass;
@@ -648,10 +648,7 @@ void main() {
   vec4 color = texelFetch(uTrails, base + ivec2(1, 0), 0);
   vec2 p = aPos.xy;
   vec2 ndc = (p - uView.xy) / uView.zw * 2.0 - 1.0;
-  // In the layer, depth follows settle order, so each newly baked trail lands
-  // on top of what is already there; its own depth still stops self-overlap.
-  float rank = uPass == 1 ? color.w : timing.w;
-  gl_Position = vec4(ndc.x, -ndc.y, 0.999 - 1.998 * (rank + 1.0) / uCount, 1.0);
+  gl_Position = vec4(ndc.x, -ndc.y, 0.999 - 1.998 * (timing.w + 1.0) / uCount, 1.0);
   float start = timing.x, dur = timing.y, evict = timing.z;
   float prog = (uTime - start) / dur;
   float alpha = 1.0;
@@ -900,29 +897,10 @@ function mountGl2(container: HTMLElement) {
   const texW = 2048,
     texH = Math.ceil((states.length * 2) / texW);
   const data = new Float32Array(texW * texH * 4);
-  // Settle order, for depth inside the cached layer (newest settled on top).
-  const settleRank = new Float32Array(states.length);
-  states
-    .map((s, i) => ({
-      i,
-      at: s.startOffsetMs + s.durationMs,
-      start: s.startOffsetMs,
-    }))
-    .sort((a, b) => a.at - b.at || a.start - b.start)
-    .forEach((e, rank) => (settleRank[e.i] = rank));
   states.forEach((s, i) => {
     const [r, g, b] = hslToRgb(s.trail.color);
     data.set(
-      [
-        s.startOffsetMs,
-        s.durationMs,
-        evict[i],
-        startRank[i],
-        r,
-        g,
-        b,
-        settleRank[i],
-      ],
+      [s.startOffsetMs, s.durationMs, evict[i], startRank[i], r, g, b, 0],
       i * 8,
     );
   });
@@ -1407,9 +1385,13 @@ void main() {
       gl.viewport(0, 0, c.cw, c.ch);
       if (full) {
         gl.clearColor(0, 0, 0, 0);
-        gl.clearDepth(1);
-        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+        gl.clear(gl.COLOR_BUFFER_BIT);
       }
+      // Depth only stops a trail from blending over itself. Clearing it per
+      // batch lets each batch (drawn oldest first) blend over the whole layer,
+      // as trails stack in the uncached draw.
+      gl.clearDepth(1);
+      gl.clear(gl.DEPTH_BUFFER_BIT);
       if (bFrom >= 0)
         drawScene(
           1,
