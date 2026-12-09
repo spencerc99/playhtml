@@ -37,6 +37,13 @@ const INK = q.get("style") === "monochrome";
 const START_FRAC = Number(q.get("start") ?? 0); // start playback partway through
 const FREEZE = q.get("freeze"); // fixed elapsed fraction for screenshots
 const VIEW = q.get("view"); // "x,y,w" fixed viewBox for screenshots
+// gl2 only: draw settled trails and ripples once into an offscreen layer and
+// redraw only the ones still moving. Needs window=all (nothing ever evicts).
+const CACHE = q.get("cache") === "1" && WINDOW >= 1e9;
+// With the camera on, the layer is drawn with a margin around the view and
+// redrawn once the view leaves it or zooms more than this fraction.
+const CACHE_MARGIN = Number(q.get("margin") ?? 0.25);
+const CACHE_ZOOM_TOLERANCE = Number(q.get("rebake") ?? 0.15);
 const W = innerWidth,
   H = innerHeight;
 let seed = 1;
@@ -233,6 +240,10 @@ const hudLinks = [
     { speed: SPEED === 1 ? "20" : "1" },
     SPEED === 1 ? "20× speed" : "1× speed",
   ),
+  link(
+    { mode: "gl2", window: "all", cache: CACHE ? "0" : "1" },
+    CACHE ? "cache off" : "cache on",
+  ),
 ].join(" · ");
 let hudFrames = 0,
   hudLast = performance.now();
@@ -244,6 +255,9 @@ const hudTick = (t: number) => {
       `${MODE} · ${states.length} trails · ${dataNote} · ${SPEED}× · ${Math.round((hudFrames * 1000) / (t - hudLast))} fps` +
       (w.__glVerts
         ? ` · ${(w.__glVerts / 1e6).toFixed(2)}M verts · built in ${Math.round(w.__glBuildMs)}ms`
+        : "") +
+      (w.__cache
+        ? ` · cache: ${w.__cache.fullBakes} full / ${w.__cache.bakes} bakes, ${w.__cache.liveTrails} live`
         : "") +
       `<br>${hudLinks}`;
     hudFrames = 0;
@@ -620,7 +634,12 @@ in float aTrail;
 uniform vec4 uView;
 uniform float uTime;
 uniform float uCount;
-uniform highp sampler2D uTrails; // 2 texels per trail: (start, dur, evict, 0), (r, g, b, 0)
+uniform highp sampler2D uTrails; // 2 texels per trail: (start, dur, evict, start rank), (r, g, b, settle rank)
+// uPass 0: every trail. 1: bake trails that settled in (uLo, uHi] into the
+// cached layer. 2: live, only trails not yet in the layer (settle > uHi).
+uniform int uPass;
+uniform float uLo;
+uniform float uHi;
 out vec3 vColor; out float vT; out vec2 vLocal; out vec2 vWorld; out float vAlpha; out float vProgress;
 void main() {
   int id = int(aTrail);
@@ -629,7 +648,10 @@ void main() {
   vec4 color = texelFetch(uTrails, base + ivec2(1, 0), 0);
   vec2 p = aPos.xy;
   vec2 ndc = (p - uView.xy) / uView.zw * 2.0 - 1.0;
-  gl_Position = vec4(ndc.x, -ndc.y, 0.999 - 1.998 * (timing.w + 1.0) / uCount, 1.0);
+  // In the layer, depth follows settle order, so each newly baked trail lands
+  // on top of what is already there; its own depth still stops self-overlap.
+  float rank = uPass == 1 ? color.w : timing.w;
+  gl_Position = vec4(ndc.x, -ndc.y, 0.999 - 1.998 * (rank + 1.0) / uCount, 1.0);
   float start = timing.x, dur = timing.y, evict = timing.z;
   float prog = (uTime - start) / dur;
   float alpha = 1.0;
@@ -638,6 +660,10 @@ void main() {
     alpha = 1.0 - min(1.0, (uTime - start - dur) / 3000.0) * 0.5;
     if (uTime > evict) alpha = max(0.0, 0.5 * (1.0 - (uTime - evict) / 3000.0));
   }
+  // Settled: finished and done fading to its resting weight; it never changes again.
+  float settle = start + dur + 3000.0;
+  if (uPass == 1 && !(settle > uLo && settle <= uHi)) alpha = 0.0;
+  if (uPass == 2 && settle <= uHi) alpha = 0.0;
   if (alpha <= 0.0) gl_Position = vec4(2.0, 2.0, 2.0, 1.0); // cull whole trail before raster
   vAlpha = alpha; vProgress = prog; vT = aPos.z; vLocal = aLocal; vWorld = p; vColor = color.rgb;
 }`;
@@ -693,6 +719,13 @@ in float aVel;   // ring expansion velocity, px per real ms
 uniform vec4 uView;
 uniform highp sampler2D uTrails;
 uniform float uFirstPass;
+uniform float uTime;
+uniform float uSpeed;
+uniform int uRings;
+uniform float uRingDelay;
+uniform int uPass; // as in the trail shader: 0 all, 1 bake (uLo, uHi], 2 live
+uniform float uLo;
+uniform float uHi;
 out vec2 vLocal; out float vClickT; out float vOuter; out float vCore; out float vVel; out vec3 vColor;
 void main() {
   int id = int(aClick.y);
@@ -703,10 +736,18 @@ void main() {
   vec2 world = center + aPos.zw;
   vec2 ndc = (world - uView.xy) / uView.zw * 2.0 - 1.0;
   gl_Position = vec4(ndc.x, -ndc.y, 0.0, 1.0);
+  float spawn = first ? aFirst.z : aClick.x;
+  // The last ring stops growing here; after that the ripple never changes.
+  float settle = spawn + (float(uRings - 1) * uRingDelay + max(1.0, aClick.z / aVel)) * uSpeed;
+  bool skip = spawn > uTime
+    || (uPass == 1 && !(settle > uLo && settle <= uHi))
+    || (uPass == 2 && settle <= uHi);
+  if (skip) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
   vLocal = aPos.zw; vClickT = first ? aFirst.z : aClick.x; vOuter = aClick.z; vCore = aClick.w; vVel = aVel; vColor = color.rgb;
 }`;
 const RIPPLE_FRAG = `#version 300 es
 precision highp float;
+precision highp int; // uRings is shared with the vertex stage, so precisions must match
 in vec2 vLocal; in float vClickT; in float vOuter; in float vCore; in float vVel; in vec3 vColor;
 uniform float uTime;
 uniform float uSpeed;
@@ -777,7 +818,12 @@ function mountGl2(container: HTMLElement) {
     .map((st, i) => ({ i, start: st.startOffsetMs }))
     .sort((a, b) => a.start - b.start)
     .map((e) => e.i);
-  drawOrder.forEach((idx) => {
+  // Each trail's vertex range, by draw position, so a pass can draw only the
+  // span of the buffer that holds the trails it needs.
+  const rangeStart = new Int32Array(drawOrder.length);
+  const rangeEnd = new Int32Array(drawOrder.length);
+  drawOrder.forEach((idx, pos) => {
+    rangeStart[pos] = rangeEnd[pos] = count;
     const s = states[idx];
     const size = INK ? 1 + ((idx * 7 + 3) % 5) : settings.strokeWidth;
     const pts = freehandCenterline(s.variedPoints, size);
@@ -823,6 +869,7 @@ function mountGl2(container: HTMLElement) {
     }
     chunks.push(buf);
     count += buf.length / 7;
+    rangeEnd[pos] = count;
   });
   const verts = new Float32Array(count * 7);
   let off = 0;
@@ -853,10 +900,29 @@ function mountGl2(container: HTMLElement) {
   const texW = 2048,
     texH = Math.ceil((states.length * 2) / texW);
   const data = new Float32Array(texW * texH * 4);
+  // Settle order, for depth inside the cached layer (newest settled on top).
+  const settleRank = new Float32Array(states.length);
+  states
+    .map((s, i) => ({
+      i,
+      at: s.startOffsetMs + s.durationMs,
+      start: s.startOffsetMs,
+    }))
+    .sort((a, b) => a.at - b.at || a.start - b.start)
+    .forEach((e, rank) => (settleRank[e.i] = rank));
   states.forEach((s, i) => {
     const [r, g, b] = hslToRgb(s.trail.color);
     data.set(
-      [s.startOffsetMs, s.durationMs, evict[i], startRank[i], r, g, b, 0],
+      [
+        s.startOffsetMs,
+        s.durationMs,
+        evict[i],
+        startRank[i],
+        r,
+        g,
+        b,
+        settleRank[i],
+      ],
       i * 8,
     );
   });
@@ -888,6 +954,9 @@ function mountGl2(container: HTMLElement) {
   if (!gl.getProgramParameter(rippleProg, gl.LINK_STATUS))
     throw new Error(gl.getProgramInfoLog(rippleProg)!);
   const rippleVerts: number[] = [];
+  const RINGS = Math.max(1, Math.min(8, settings.clickNumRings));
+  const rippleSettleFirst: number[] = [];
+  const rippleSettleLater: number[] = [];
   const firstPassStart =
     (FREEZE !== null ? Number(FREEZE) : START_FRAC) * DURATION;
   // createClickEffect's radiusFactor is Math.random(); match it.
@@ -940,6 +1009,12 @@ function mountGl2(container: HTMLElement) {
           firstT = 1e12;
         }
       }
+      // Same settle moment as RIPPLE_VERT: the last ring has stopped growing.
+      const settleAfter =
+        ((RINGS - 1) * settings.clickRingDelayMs + Math.max(1, outer / vel)) *
+        SPEED;
+      rippleSettleFirst.push(firstT + settleAfter);
+      rippleSettleLater.push(clickT + settleAfter);
       const h = outer + settings.clickStrokeWidth;
       const corner = (dx: number, dy: number) =>
         rippleVerts.push(
@@ -985,10 +1060,10 @@ function mountGl2(container: HTMLElement) {
     rFirstPass = gl.getUniformLocation(rippleProg, "uFirstPass");
   gl.uniform1i(gl.getUniformLocation(rippleProg, "uTrails"), 0);
   gl.uniform1f(gl.getUniformLocation(rippleProg, "uSpeed"), SPEED);
-  gl.uniform1i(
-    gl.getUniformLocation(rippleProg, "uRings"),
-    Math.max(1, Math.min(8, settings.clickNumRings)),
-  );
+  gl.uniform1i(gl.getUniformLocation(rippleProg, "uRings"), RINGS);
+  const rPass = gl.getUniformLocation(rippleProg, "uPass"),
+    rLo = gl.getUniformLocation(rippleProg, "uLo"),
+    rHi = gl.getUniformLocation(rippleProg, "uHi");
   gl.uniform1f(
     gl.getUniformLocation(rippleProg, "uRingDelay"),
     settings.clickRingDelayMs,
@@ -1005,7 +1080,10 @@ function mountGl2(container: HTMLElement) {
 
   gl.useProgram(prog);
   const uView = gl.getUniformLocation(prog, "uView"),
-    uTime = gl.getUniformLocation(prog, "uTime");
+    uTime = gl.getUniformLocation(prog, "uTime"),
+    uPass = gl.getUniformLocation(prog, "uPass"),
+    uLo = gl.getUniformLocation(prog, "uLo"),
+    uHi = gl.getUniformLocation(prog, "uHi");
   gl.uniform1f(gl.getUniformLocation(prog, "uOpacity"), settings.trailOpacity);
   gl.uniform1f(gl.getUniformLocation(prog, "uInk"), INK ? 1 : 0);
   gl.uniform1i(gl.getUniformLocation(prog, "uTrails"), 0);
@@ -1017,6 +1095,383 @@ function mountGl2(container: HTMLElement) {
   gl.viewport(0, 0, canvas.width, canvas.height);
 
   const camera = cinematicConfig ? new CinematicCamera(cinematicConfig) : null;
+  const showClicks = q.get("clicks") !== "0" && rippleCount > 0;
+
+  // One pass over ripples then trails. pass 0 draws everything; 1 bakes what
+  // settled in (lo, hi]; 2 draws only what the cached layer doesn't hold yet.
+  const drawScene = (
+    pass: number,
+    lo: number,
+    hi: number,
+    time: number,
+    v: ViewBox,
+    firstPass: boolean,
+    trailFrom: number,
+    trailTo: number,
+    ripples: boolean,
+  ) => {
+    // Ripples first, without depth, so trails paint over them as in SVG.
+    if (ripples) {
+      gl.disable(gl.DEPTH_TEST);
+      // mix-blend-mode: multiply, as the SVG rings use: with premultiplied
+      // (c*a, a) this gives dst * (1 - a + a*c).
+      gl.blendFunc(gl.DST_COLOR, gl.ONE_MINUS_SRC_ALPHA);
+      gl.useProgram(rippleProg);
+      gl.bindVertexArray(rippleVao);
+      gl.uniform4f(rView, v.x, v.y, v.w, v.h);
+      gl.uniform1f(rTime, time);
+      gl.uniform1f(rFirstPass, firstPass ? 1 : 0);
+      gl.uniform1i(rPass, pass);
+      gl.uniform1f(rLo, lo);
+      gl.uniform1f(rHi, hi);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, rippleCount);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      gl.enable(gl.DEPTH_TEST);
+    }
+    if (trailTo > trailFrom) {
+      gl.useProgram(prog);
+      gl.bindVertexArray(vao);
+      gl.uniform4f(uView, v.x, v.y, v.w, v.h);
+      gl.uniform1f(uTime, time);
+      gl.uniform1i(uPass, pass);
+      gl.uniform1f(uLo, lo);
+      gl.uniform1f(uHi, hi);
+      gl.drawArrays(gl.TRIANGLE_STRIP, trailFrom, trailTo - trailFrom);
+    }
+  };
+
+  // Cached layer: settled trails and ripples never change again, so they are
+  // drawn once into a multisampled offscreen buffer, resolved to a texture, and
+  // copied to the screen each frame. Only moving trails are drawn per frame.
+  const settleAt = new Float64Array(drawOrder.length);
+  const startAt = new Float64Array(drawOrder.length);
+  drawOrder.forEach((idx, pos) => {
+    startAt[pos] = states[idx].startOffsetMs;
+    settleAt[pos] = states[idx].startOffsetMs + states[idx].durationMs + 3000;
+  });
+  rippleSettleFirst.sort((a, b) => a - b);
+  rippleSettleLater.sort((a, b) => a - b);
+  // Index of the first value > x in a sorted array.
+  const upper = (arr: number[], x: number) => {
+    let lo = 0,
+      hi = arr.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (arr[mid] <= x) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+  const BG = [0xfa / 255, 0xf7 / 255, 0xf2 / 255] as const;
+  const margin = camera ? CACHE_MARGIN : 0;
+  // Two cached layers, so settled ripples stay under every trail as in SVG:
+  // ripples (opaque, multiplied over the page) and trails (transparent,
+  // premultiplied). Each is a multisampled buffer resolved to a texture.
+  type Layer = {
+    msaaFb: WebGLFramebuffer;
+    resolveFb: WebGLFramebuffer;
+    unit: number;
+  };
+  const cache = CACHE
+    ? (() => {
+        const maxSize = Math.min(
+          gl.getParameter(gl.MAX_RENDERBUFFER_SIZE),
+          gl.getParameter(gl.MAX_TEXTURE_SIZE),
+        );
+        const cw = Math.min(
+          maxSize,
+          Math.round(canvas.width * (1 + 2 * margin)),
+        );
+        const ch = Math.min(
+          maxSize,
+          Math.round(canvas.height * (1 + 2 * margin)),
+        );
+        const samples = Math.min(4, gl.getParameter(gl.MAX_SAMPLES));
+        const makeLayer = (unit: number, withDepth: boolean): Layer => {
+          const msaaFb = gl.createFramebuffer()!;
+          gl.bindFramebuffer(gl.FRAMEBUFFER, msaaFb);
+          const colorRb = gl.createRenderbuffer();
+          gl.bindRenderbuffer(gl.RENDERBUFFER, colorRb);
+          gl.renderbufferStorageMultisample(
+            gl.RENDERBUFFER,
+            samples,
+            gl.RGBA8,
+            cw,
+            ch,
+          );
+          gl.framebufferRenderbuffer(
+            gl.FRAMEBUFFER,
+            gl.COLOR_ATTACHMENT0,
+            gl.RENDERBUFFER,
+            colorRb,
+          );
+          if (withDepth) {
+            const depthRb = gl.createRenderbuffer();
+            gl.bindRenderbuffer(gl.RENDERBUFFER, depthRb);
+            gl.renderbufferStorageMultisample(
+              gl.RENDERBUFFER,
+              samples,
+              gl.DEPTH_COMPONENT24,
+              cw,
+              ch,
+            );
+            gl.framebufferRenderbuffer(
+              gl.FRAMEBUFFER,
+              gl.DEPTH_ATTACHMENT,
+              gl.RENDERBUFFER,
+              depthRb,
+            );
+          }
+          const tex = gl.createTexture();
+          gl.activeTexture(gl.TEXTURE0 + unit);
+          gl.bindTexture(gl.TEXTURE_2D, tex);
+          gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, cw, ch);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+          gl.activeTexture(gl.TEXTURE0);
+          const resolveFb = gl.createFramebuffer()!;
+          gl.bindFramebuffer(gl.FRAMEBUFFER, resolveFb);
+          gl.framebufferTexture2D(
+            gl.FRAMEBUFFER,
+            gl.COLOR_ATTACHMENT0,
+            gl.TEXTURE_2D,
+            tex,
+            0,
+          );
+          gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+          return { msaaFb, resolveFb, unit };
+        };
+        const rippleLayer = makeLayer(1, false);
+        const trailLayer = makeLayer(2, true);
+
+        const compProg = gl.createProgram()!;
+        gl.attachShader(
+          compProg,
+          compile(
+            gl.VERTEX_SHADER,
+            `#version 300 es
+in vec2 aQuad;
+void main() { gl_Position = vec4(aQuad, 0.0, 1.0); }`,
+          ),
+        );
+        gl.attachShader(
+          compProg,
+          compile(
+            gl.FRAGMENT_SHADER,
+            `#version 300 es
+precision highp float;
+uniform sampler2D uCache;
+uniform vec4 uView;    // what the screen shows, world units
+uniform vec4 uBaked;   // what the layer covers, world units
+uniform vec2 uCanvas;
+uniform vec4 uOutside; // color past the layer's edge
+out vec4 outColor;
+void main() {
+  vec2 uv = gl_FragCoord.xy / uCanvas;
+  vec2 world = vec2(uView.x + uv.x * uView.z, uView.y + (1.0 - uv.y) * uView.w);
+  vec2 c = vec2((world.x - uBaked.x) / uBaked.z, 1.0 - (world.y - uBaked.y) / uBaked.w);
+  outColor = (c.x < 0.0 || c.y < 0.0 || c.x > 1.0 || c.y > 1.0)
+    ? uOutside
+    : texture(uCache, c);
+}`,
+          ),
+        );
+        gl.linkProgram(compProg);
+        if (!gl.getProgramParameter(compProg, gl.LINK_STATUS))
+          throw new Error(gl.getProgramInfoLog(compProg)!);
+        const quadVao = gl.createVertexArray();
+        gl.bindVertexArray(quadVao);
+        const quadVbo = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, quadVbo);
+        gl.bufferData(
+          gl.ARRAY_BUFFER,
+          new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]),
+          gl.STATIC_DRAW,
+        );
+        const aQuad = gl.getAttribLocation(compProg, "aQuad");
+        gl.enableVertexAttribArray(aQuad);
+        gl.vertexAttribPointer(aQuad, 2, gl.FLOAT, false, 0, 0);
+        gl.useProgram(compProg);
+        gl.uniform2f(
+          gl.getUniformLocation(compProg, "uCanvas"),
+          canvas.width,
+          canvas.height,
+        );
+        return {
+          cw,
+          ch,
+          rippleLayer,
+          trailLayer,
+          compProg,
+          quadVao,
+          cView: gl.getUniformLocation(compProg, "uView"),
+          cBaked: gl.getUniformLocation(compProg, "uBaked"),
+          cTex: gl.getUniformLocation(compProg, "uCache"),
+          cOutside: gl.getUniformLocation(compProg, "uOutside"),
+          baked: null as ViewBox | null,
+          bakedW: 0,
+          cachedHi: -1e12,
+          stats: { bakes: 0, fullBakes: 0, liveTrails: 0, lastFullMs: 0 },
+        };
+      })()
+    : null;
+  if (cache) (window as any).__cache = cache.stats;
+  let prevCacheLooped = Infinity;
+
+  const resolve = (layer: Layer) => {
+    const c = cache!;
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, layer.msaaFb);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, layer.resolveFb);
+    gl.blitFramebuffer(
+      0,
+      0,
+      c.cw,
+      c.ch,
+      0,
+      0,
+      c.cw,
+      c.ch,
+      gl.COLOR_BUFFER_BIT,
+      gl.NEAREST,
+    );
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  };
+  const composite = (layer: Layer, view: ViewBox, outside: number[]) => {
+    const c = cache!;
+    gl.useProgram(c.compProg);
+    gl.bindVertexArray(c.quadVao);
+    gl.uniform1i(c.cTex, layer.unit);
+    gl.uniform4f(c.cView, view.x, view.y, view.w, view.h);
+    const bk = c.baked!;
+    gl.uniform4f(c.cBaked, bk.x, bk.y, bk.w, bk.h);
+    gl.uniform4f(c.cOutside, outside[0], outside[1], outside[2], outside[3]);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  };
+
+  const renderCached = (looped: number, view: ViewBox, firstPass: boolean) => {
+    const c = cache!;
+    if (looped < prevCacheLooped) {
+      // New pass (or first frame): nothing settled yet at the loop's start.
+      c.baked = null;
+    }
+    prevCacheLooped = looped;
+    const b = c.baked;
+    const zoom = b ? view.w / c.bakedW : 1;
+    const full =
+      !b ||
+      view.x < b.x ||
+      view.y < b.y ||
+      view.x + view.w > b.x + b.w ||
+      view.y + view.h > b.y + b.h ||
+      zoom > 1 + CACHE_ZOOM_TOLERANCE ||
+      zoom < 1 / (1 + CACHE_ZOOM_TOLERANCE);
+    const lo = full ? -1e12 : c.cachedHi;
+    const hi = looped;
+    if (full) {
+      c.baked = {
+        x: view.x - view.w * margin,
+        y: view.y - view.h * margin,
+        w: view.w * (1 + 2 * margin),
+        h: view.h * (1 + 2 * margin),
+      };
+      c.bakedW = view.w;
+    }
+    // Trails to bake: draw positions whose settle time is in (lo, hi].
+    let bFrom = -1,
+      bTo = -1;
+    for (let pos = 0; pos < settleAt.length; pos++) {
+      if (startAt[pos] > hi) break;
+      if (settleAt[pos] > lo && settleAt[pos] <= hi) {
+        if (bFrom < 0) bFrom = pos;
+        bTo = pos;
+      }
+    }
+    const rs = firstPass ? rippleSettleFirst : rippleSettleLater;
+    const ripplesToBake = showClicks && upper(rs, hi) > upper(rs, lo);
+    const t0 = performance.now();
+    if (full || ripplesToBake) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, c.rippleLayer.msaaFb);
+      gl.viewport(0, 0, c.cw, c.ch);
+      if (full) {
+        gl.clearColor(BG[0], BG[1], BG[2], 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+      }
+      if (ripplesToBake)
+        drawScene(1, lo, hi, hi, c.baked!, firstPass, 0, 0, true);
+      resolve(c.rippleLayer);
+    }
+    if (full || bFrom >= 0) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, c.trailLayer.msaaFb);
+      gl.viewport(0, 0, c.cw, c.ch);
+      if (full) {
+        gl.clearColor(0, 0, 0, 0);
+        gl.clearDepth(1);
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      }
+      if (bFrom >= 0)
+        drawScene(
+          1,
+          lo,
+          hi,
+          hi,
+          c.baked!,
+          firstPass,
+          rangeStart[bFrom],
+          rangeEnd[bTo],
+          false,
+        );
+      resolve(c.trailLayer);
+    }
+    if (full || ripplesToBake || bFrom >= 0) c.stats.bakes++;
+    if (full) {
+      c.stats.fullBakes++;
+      c.stats.lastFullMs = performance.now() - t0;
+    }
+    c.cachedHi = hi;
+
+    // Live trails: started, and not yet in the layer.
+    let lFrom = -1,
+      lTo = -1,
+      live = 0;
+    for (let pos = 0; pos < settleAt.length; pos++) {
+      if (startAt[pos] > looped) break;
+      if (settleAt[pos] > hi) {
+        if (lFrom < 0) lFrom = pos;
+        lTo = pos;
+        live++;
+      }
+    }
+    c.stats.liveTrails = live;
+
+    // Screen, bottom to top: settled ripples, moving ripples, settled trails,
+    // moving trails (moving ones on top, as the SVG renderer re-appends active heads).
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.BLEND);
+    composite(c.rippleLayer, view, [BG[0], BG[1], BG[2], 1]);
+    gl.enable(gl.BLEND);
+    drawScene(2, -1e12, hi, looped, view, firstPass, 0, 0, showClicks);
+    gl.disable(gl.DEPTH_TEST);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    composite(c.trailLayer, view, [0, 0, 0, 0]);
+    gl.enable(gl.DEPTH_TEST);
+    gl.clearDepth(1);
+    gl.clear(gl.DEPTH_BUFFER_BIT);
+    drawScene(
+      2,
+      -1e12,
+      hi,
+      looped,
+      view,
+      firstPass,
+      lFrom >= 0 ? rangeStart[lFrom] : 0,
+      lFrom >= 0 ? rangeEnd[lTo] : 0,
+      false,
+    );
+  };
+
   const active: Array<{
     index: number;
     x: number;
@@ -1120,30 +1575,16 @@ function mountGl2(container: HTMLElement) {
     overlay.setAttribute("viewBox", `${view.x} ${view.y} ${view.w} ${view.h}`);
     updateCursors();
     (window as any).__view = view;
-    // Opaque page background, so multiplied ripples have something to darken.
-    gl.clearColor(0xfa / 255, 0xf7 / 255, 0xf2 / 255, 1);
-    gl.clearDepth(1);
-    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    // Ripples first, without depth, so trails paint over them as in SVG.
-    if (q.get("clicks") !== "0" && rippleCount > 0) {
-      gl.disable(gl.DEPTH_TEST);
-      // mix-blend-mode: multiply, as the SVG rings use: with premultiplied
-      // (c*a, a) this gives dst * (1 - a + a*c).
-      gl.blendFunc(gl.DST_COLOR, gl.ONE_MINUS_SRC_ALPHA);
-      gl.useProgram(rippleProg);
-      gl.bindVertexArray(rippleVao);
-      gl.uniform4f(rView, view.x, view.y, view.w, view.h);
-      gl.uniform1f(rTime, looped);
-      gl.uniform1f(rFirstPass, elapsedMs() < DURATION ? 1 : 0);
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, rippleCount);
-      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-      gl.enable(gl.DEPTH_TEST);
+    const firstPass = elapsedMs() < DURATION;
+    if (cache) {
+      renderCached(looped, view, firstPass);
+    } else {
+      // Opaque page background, so multiplied ripples have something to darken.
+      gl.clearColor(BG[0], BG[1], BG[2], 1);
+      gl.clearDepth(1);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      drawScene(0, 0, 0, looped, view, firstPass, 0, count, showClicks);
     }
-    gl.useProgram(prog);
-    gl.bindVertexArray(vao);
-    gl.uniform4f(uView, view.x, view.y, view.w, view.h);
-    gl.uniform1f(uTime, looped);
-    gl.drawArrays(gl.TRIANGLE_STRIP, 0, count);
     requestAnimationFrame(frame);
   };
   requestAnimationFrame(frame);
