@@ -1,4 +1,4 @@
-// ABOUTME: Tests paced drawing in useCursorTrails: fast or sparse trails draw over a readable span.
+// ABOUTME: Tests paced drawing in useCursorTrails: in stagger playback, fast or sparse trails draw over a readable span.
 // ABOUTME: Checks segment length, paced duration, and that the loop outlasts every trail.
 // @vitest-environment jsdom
 
@@ -42,7 +42,9 @@ const EVENTS: CollectionEvent[] = [
   ),
 ];
 
-function settings(pacedDrawing: boolean): CursorTrailSettings {
+function settings(
+  trailAnimationMode: CursorTrailSettings["trailAnimationMode"],
+): CursorTrailSettings {
   return {
     randomizeColors: false,
     filters: [],
@@ -50,22 +52,23 @@ function settings(pacedDrawing: boolean): CursorTrailSettings {
     eventFilter: { move: true, click: true, hold: true, cursor_change: true },
     trailStyle: "chaotic",
     chaosIntensity: 1,
-    trailAnimationMode: "stagger",
+    trailAnimationMode,
     maxConcurrentTrails: 15,
     overlapFactor: 0.75,
     minGapBetweenTrails: 0.2,
     documentSpace: false,
-    pacedDrawing,
   };
 }
 
-async function deriveTrails(pacedDrawing: boolean) {
+async function deriveTrails(
+  trailAnimationMode: CursorTrailSettings["trailAnimationMode"],
+) {
   const testGlobal = globalThis as typeof globalThis & {
     IS_REACT_ACT_ENVIRONMENT?: boolean;
   };
   testGlobal.IS_REACT_ACT_ENVIRONMENT = true;
   let result: UseCursorTrailsResult | null = null;
-  const options = settings(pacedDrawing);
+  const options = settings(trailAnimationMode);
   function Probe() {
     result = useCursorTrails(EVENTS, VIEWPORT, options);
     return null;
@@ -84,11 +87,12 @@ function fastTrail(result: UseCursorTrailsResult) {
   return state;
 }
 
-it("draws a fast flick over a readable span instead of in one step", async () => {
-  const unpaced = fastTrail(await deriveTrails(false));
+it("paces a fast flick in stagger playback instead of drawing it in one step", async () => {
+  // Natural mode replays the captured timing as is.
+  const unpaced = fastTrail(await deriveTrails("natural"));
   expect(unpaced.durationMs).toBe(10);
 
-  const paced = fastTrail(await deriveTrails(true));
+  const paced = fastTrail(await deriveTrails("stagger"));
   // 800px at the paced speed limit takes at least this long.
   expect(paced.durationMs).toBeGreaterThanOrEqual(
     (800 / MAX_DRAW_SPEED_PX_PER_SECOND) * 1000,
@@ -103,7 +107,7 @@ it("draws a fast flick over a readable span instead of in one step", async () =>
 });
 
 it("keeps the loop going until every paced trail has finished drawing", async () => {
-  const result = await deriveTrails(true);
+  const result = await deriveTrails("stagger");
   for (const state of result.trailStates) {
     expect(state.startOffsetMs + state.durationMs).toBeLessThanOrEqual(
       result.cycleDuration,

@@ -517,9 +517,6 @@ export function HistoricalOverlay({
       overlapFactor: 0.75,
       minGapBetweenTrails: 0.2,
       documentSpace: settings.documentSpace,
-      // Fast or sparse movement draws over a readable span rather than in
-      // one step, the same pacing the live portrait uses.
-      pacedDrawing: true,
     }),
     [settings, filters],
   );

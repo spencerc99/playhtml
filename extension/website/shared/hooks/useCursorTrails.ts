@@ -55,12 +55,6 @@ export interface CursorTrailSettings {
   // segment. The segment keeps a stable id while its accumulated points grow,
   // and a replacement segment gets a distinct id.
   singleSegmentPerGroup?: boolean;
-  // When true, each trail is split into short segments and drawn at a paced
-  // duration (getPacedDrawDuration) instead of its raw captured duration, so
-  // sparse or fast movement draws continuously rather than landing at once.
-  // The loop also lasts long enough for every trail to finish drawing, so
-  // none is cut off mid-line when playback wraps.
-  pacedDrawing?: boolean;
 }
 
 // Trail schedule item for animation timing
@@ -140,6 +134,21 @@ export function densifyGrowingTrail(
   }
 
   return densified;
+}
+
+/**
+ * Whether trails draw at a paced duration (getPacedDrawDuration) over short
+ * segments instead of their raw captured duration. Stagger playback already
+ * invents each trail's timing, so it always paces: otherwise a quick flick
+ * (two or three samples a few ms apart) lands in one frame, and a loop sized
+ * to a short burst of data blinks it on and off. Natural mode replays the
+ * real timing, and live segments (singleSegmentPerGroup) are paced by
+ * LiveTrails itself.
+ */
+export function pacesDrawing(settings: CursorTrailSettings): boolean {
+  return (
+    settings.trailAnimationMode === "stagger" && !settings.singleSegmentPerGroup
+  );
 }
 
 export interface UseCursorTrailsResult {
@@ -453,10 +462,11 @@ export function useCursorTrails(
     const max = Math.max(...allTimes);
     const dataDuration = max - min;
 
-    // How long each trail takes to draw: its captured duration, or with
-    // pacedDrawing the paced duration of its densified geometry.
+    // How long each trail takes to draw: its captured duration, or when paced
+    // the paced duration of its densified geometry.
+    const paced = pacesDrawing(settings);
     const drawDurations = trails.map((t) =>
-      settings.pacedDrawing
+      paced
         ? getPacedDrawDuration(
             densifyGrowingTrail(t.points),
             t.endTime - t.startTime,
@@ -538,7 +548,7 @@ export function useCursorTrails(
       }
     });
 
-    if (settings.pacedDrawing) {
+    if (paced) {
       // A paced trail can outlast its captured span, so stretch the loop until
       // the last one finishes; otherwise the wrap would erase it mid-line.
       // Measured as each trail's start offset plus its draw time, the same sum
@@ -557,8 +567,8 @@ export function useCursorTrails(
     };
   }, [
     trails,
-    settings.pacedDrawing,
     settings.trailAnimationMode,
+    settings.singleSegmentPerGroup,
     settings.maxConcurrentTrails,
     settings.overlapFactor,
     settings.minGapBetweenTrails,
@@ -620,7 +630,7 @@ export function useCursorTrails(
             : resampleUniform(roundedPoints, roundedPoints.length);
         // Drawing advances one rendered point at a time, so a long gap between
         // two samples would appear in one step. Short segments keep it moving.
-        if (settings.pacedDrawing) {
+        if (pacesDrawing(settings)) {
           variedPoints = densifyGrowingTrail(variedPoints);
         }
       }
@@ -666,7 +676,7 @@ export function useCursorTrails(
     timeBounds.min,
     settings.trailStyle,
     settings.chaosIntensity,
-    settings.pacedDrawing,
+    settings.trailAnimationMode,
     applyStyleVariationsLocal,
   ]);
 
