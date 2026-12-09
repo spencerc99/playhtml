@@ -49,28 +49,34 @@ async function playFrames(
   trailStates: TrailState[] = [0, 1, 2].map(trailState),
   cycleMs = CYCLE_MS,
   maxKeptTrails?: number,
+  rebuildAtMs?: number,
 ) {
   const testGlobal = globalThis as typeof globalThis & {
     IS_REACT_ACT_ENVIRONMENT?: boolean;
   };
   testGlobal.IS_REACT_ACT_ENVIRONMENT = true;
-  const scheduledFrames: FrameRequestCallback[] = [];
+  const scheduledFrames = new Map<number, FrameRequestCallback>();
+  let nextFrameId = 1;
   vi.stubGlobal(
     "requestAnimationFrame",
     vi.fn((callback: FrameRequestCallback) => {
-      scheduledFrames.push(callback);
-      return scheduledFrames.length;
+      const id = nextFrameId++;
+      scheduledFrames.set(id, callback);
+      return id;
     }),
   );
-  vi.stubGlobal("cancelAnimationFrame", vi.fn());
+  vi.stubGlobal(
+    "cancelAnimationFrame",
+    vi.fn((id: number) => scheduledFrames.delete(id)),
+  );
 
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  await act(async () => {
+  const render = (states: TrailState[]) =>
     root.render(
       React.createElement(AnimatedTrails, {
-        trailStates,
+        trailStates: states,
         timeRange: { min: 0, max: cycleMs, duration: cycleMs },
         showClickRipples: false,
         windowSize: 1,
@@ -79,14 +85,39 @@ async function playFrames(
         settings: DEFAULT_SETTINGS,
       }),
     );
-  });
+  await act(async () => render(trailStates));
 
-  const frames: Array<{ atMs: number; opacity: number[]; drawn: boolean[] }> =
-    [];
+  const frames: Array<{
+    atMs: number;
+    opacity: number[];
+    drawn: boolean[];
+    d: string[];
+  }> = [];
   for (let atMs = 0; atMs <= untilMs; atMs += 50) {
-    act(() => scheduledFrames.shift()?.(atMs));
+    if (atMs === rebuildAtMs) {
+      // Same trails rebuilt with shifted geometry, the way a resize rebuilds
+      // them.
+      // Playback restarts from the top on the next frame.
+      await act(async () =>
+        render(
+          trailStates.map((state) => ({
+            ...state,
+            variedPoints: state.variedPoints.map((point) => ({
+              x: point.x,
+              y: point.y + 5,
+            })),
+          })),
+        ),
+      );
+    }
+    act(() => {
+      const due = [...scheduledFrames.values()];
+      scheduledFrames.clear();
+      for (const callback of due) callback(atMs);
+    });
     const opacity: number[] = [];
     const drawn: boolean[] = [];
+    const d: string[] = [];
     for (const color of COLORS) {
       const [path, activePath] = Array.from(
         container.querySelectorAll<SVGPathElement>(`path[fill="${color}"]`),
@@ -101,12 +132,13 @@ async function playFrames(
           Math.max(pathOpacity(path), pathOpacity(activePath))) /
           DEFAULT_SETTINGS.trailOpacity,
       );
+      d.push(path?.getAttribute("d") ?? "");
       drawn.push(
         Boolean(path?.getAttribute("d")) &&
           (path as SVGPathElement).style.display !== "none",
       );
     }
-    frames.push({ atMs, opacity, drawn });
+    frames.push({ atMs, opacity, drawn, d });
   }
 
   await act(async () => root.unmount());
@@ -200,6 +232,58 @@ describe("AnimatedTrails keepFinishedTrails", () => {
         expect(drop, `trail ${trail} at ${frames[index].atMs}ms`).toBeLessThan(
           0.05,
         );
+      }
+    }
+  });
+
+  it("lets a trail pushed past the cap just before a wrap finish fading", async () => {
+    const late = {
+      ...trailState(1),
+      startOffsetMs: CYCLE_MS - 1100,
+      durationMs: 900,
+    };
+    const frames = await playFrames(
+      true,
+      CYCLE_MS + 4000,
+      [trailState(0), late],
+      CYCLE_MS,
+      1,
+    );
+    for (let index = 1; index < frames.length; index++) {
+      const drop = frames[index - 1].opacity[0] - frames[index].opacity[0];
+      expect(drop, `at ${frames[index].atMs}ms`).toBeLessThan(0.05);
+    }
+  });
+
+  it("keeps lines on screen when the trails are rebuilt mid-pass", async () => {
+    const frames = await playFrames(
+      true,
+      4000,
+      [0, 1, 2].map(trailState),
+      CYCLE_MS,
+      undefined,
+      3000,
+    );
+    const before = frames.find((frame) => frame.atMs === 2950)!;
+    const after = frames.find((frame) => frame.atMs === 3000)!;
+    for (let trail = 0; trail < COLORS.length; trail++) {
+      // Held at its kept opacity and redrawn in the new geometry at once,
+      // not left stale until its turn comes round again.
+      expect(after.opacity[trail], `trail ${trail}`).toBeGreaterThan(0);
+      expect(after.d[trail], `trail ${trail}`).not.toBe(before.d[trail]);
+    }
+    // The restart redraws each line over itself rather than from nothing:
+    // the full line stays drawn underneath while the new stroke runs.
+    for (const frame of frames.filter((f) => f.atMs >= 3000)) {
+      for (let trail = 0; trail < COLORS.length; trail++) {
+        expect(
+          frame.opacity[trail],
+          `trail ${trail} at ${frame.atMs}ms`,
+        ).toBeGreaterThan(0);
+        expect(
+          frame.d[trail].length,
+          `trail ${trail} at ${frame.atMs}ms`,
+        ).toBeGreaterThan(before.d[trail].length * 0.8);
       }
     }
   });
