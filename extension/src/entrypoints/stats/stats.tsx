@@ -267,7 +267,7 @@ const StatsPage = () => {
           {!loading && totalTimeMs > 0 && (
             <p className="stats-page__subtitle">
               {formatDuration(totalTimeMs)} tracked across{" "}
-              {domains.length} domains
+              {domains.length} {domains.length === 1 ? "domain" : "domains"}
             </p>
           )}
         </div>
@@ -374,7 +374,10 @@ const StatsPage = () => {
                         )}
                         <div className="domain-row__meta">
                           {domain.stats?.uniquePageCount != null && (
-                            <span>{domain.stats.uniquePageCount} pages</span>
+                            <span>
+                              {domain.stats.uniquePageCount}{" "}
+                              {domain.stats.uniquePageCount === 1 ? "page" : "pages"}
+                            </span>
                           )}
                           <span>{formatLastVisit(domain.lastVisit)}</span>
                         </div>

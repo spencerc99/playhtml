@@ -17,7 +17,7 @@ import { savePlayerColor } from "../storage/playerColor";
 import { getPublicPlayerIdentity } from "../storage/playerIdentity";
 import { LEGIBILITY_KEY } from "../utils/keyboardRedaction";
 import "./SetupPage.scss";
-import { hslToHex } from "../utils/color";
+import { cssColorToHex, hslToHex } from "../utils/color";
 import { MilestoneToastPreview } from "./MilestoneToastPreview";
 import { isSafariExtensionPageUrl } from "../utils/extensionPage";
 import { WORKER_URL } from "@movement/config";
@@ -413,7 +413,8 @@ export default function SetupPage() {
                 <input
                   ref={colorInputRef}
                   type="color"
-                  value={color}
+                  // The picker takes hex only; saved identities can hold hsl().
+                  value={cssColorToHex(color) ?? "#000000"}
                   onChange={(e) => setColor(e.target.value)}
                   className="setup-step__color-input--hidden"
                 />
