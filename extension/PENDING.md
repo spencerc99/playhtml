@@ -23,5 +23,5 @@ extension/website/public/changelog/media/ and reference them here:
 - Cursor trails on a page now play smoothly in Safari instead of stuttering.
 - Group your scraps archive by site, day or kind, sort by the ones you see most, and see how many times you came across each button, heading and icon.
 - In Safari, exporting a collage picture now saves both the front and the back, and dragging a piece no longer highlights the others.
-- Beta [SCRAPS]: Save the drifting scraps on the scraps page as a picture. Shuffle and save now sit in a small toolbar above the controls and stay when the controls are hidden.
+- Beta [SCRAPS]: Save the drifting scraps on the scraps page as a picture. Shuffle and save are now icons in the controls, and stay at hand when the controls are hidden.
 - Beta [SCRAPS]: A new packed view lays your scraps side by side at their own sizes, filling the screen.
