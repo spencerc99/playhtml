@@ -203,8 +203,7 @@ try {
   await tiles.first().waitFor({ state: "visible", timeout: 30000 });
   await page.waitForTimeout(2500);
   const exportButton = page.getByRole("button", {
-    name: "export",
-    exact: true,
+    name: "Export as a picture",
   });
   await exportButton.waitFor({ state: "visible" });
   await page.screenshot({ path: `${evidence}/1-drift-with-export.png` });
@@ -215,7 +214,7 @@ try {
   // Archive view has no export: it is a list, not an arrangement.
   await page.getByRole("button", { name: "archive", exact: true }).click();
   assert.equal(
-    await page.getByRole("button", { name: "export", exact: true }).count(),
+    await page.getByRole("button", { name: "Export as a picture" }).count(),
     0,
   );
   await page.getByRole("button", { name: "drift", exact: true }).click();
@@ -230,7 +229,7 @@ try {
   const saved = `${evidence}/3-${name}`;
   await download.saveAs(saved);
   await page
-    .getByRole("button", { name: "export", exact: true })
+    .getByRole("button", { name: "Export as a picture" })
     .waitFor({ state: "visible" });
   const bytes = await readFile(saved);
   const size = jpegSize(bytes);
@@ -247,7 +246,7 @@ try {
   await tiles.first().waitFor({ state: "visible", timeout: 30000 });
   await page.waitForTimeout(1500);
   const again = page.waitForEvent("download", { timeout: 60000 });
-  await page.getByRole("button", { name: "export", exact: true }).click();
+  await page.getByRole("button", { name: "Export as a picture" }).click();
   const second = await again;
   await second.saveAs(`${evidence}/4-after-reload.jpg`);
   jpegSize(await readFile(`${evidence}/4-after-reload.jpg`));
