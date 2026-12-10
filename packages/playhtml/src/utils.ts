@@ -19,8 +19,12 @@ export function cloneStoreValue<T>(value: T): T {
 const warnedHashedElements = new WeakSet<Element>();
 
 /** Warns, once per element, that its data is keyed by a hash of its markup and
- * is orphaned by any change to that HTML. Callers gate it on development mode. */
+ * is orphaned by any change to that HTML. Callers gate it on development mode.
+ * An element with a non-empty `data-source` reads and writes the source
+ * element's data (the same check getIdForElement uses), so its hashed id keys
+ * nothing and it gets no warning. */
 export function warnHashedElementId(tag: string, element: Element): void {
+  if (element.getAttribute("data-source")) return;
   if (warnedHashedElements.has(element)) return;
   warnedHashedElements.add(element);
   console.warn(
@@ -29,13 +33,14 @@ export function warnHashedElementId(tag: string, element: Element): void {
   );
 }
 
-export async function hashElement(
-  tag: string,
-  element: Element
-): Promise<string> {
+export function hashElement(tag: string, element: Element): Promise<string> {
+  return hashHtml(tag, element.outerHTML);
+}
+
+export async function hashHtml(tag: string, html: string): Promise<string> {
   // The input string (stray "}" included) is frozen: changing it would re-key
   // the saved data of every element that uses a hashed id.
-  const msgUint8 = new TextEncoder().encode(`${tag}-${element.outerHTML}}`);
+  const msgUint8 = new TextEncoder().encode(`${tag}-${html}}`);
   const hashBuffer = await crypto.subtle.digest("SHA-1", msgUint8);
 
   const hashArray = Array.from(new Uint8Array(hashBuffer)); // convert buffer to byte array
