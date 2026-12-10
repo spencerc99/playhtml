@@ -23,4 +23,5 @@ extension/website/public/changelog/media/ and reference them here:
 - Cursor trails on a page now play smoothly in Safari instead of stuttering.
 - Group your scraps archive by site, day or kind, sort by the ones you see most, and see how many times you came across each button, heading and icon.
 - In Safari, exporting a collage picture now saves both the front and the back, and dragging a piece no longer highlights the others.
-- Cursor trails on a page now keep every earlier trail on screen, faded underneath the newest ones, and quick movements draw in smoothly instead of flashing on and off.
+- Cursor trails on a page now keep earlier trails on screen, faded underneath the newest ones, and quick movements draw in smoothly instead of flashing on and off.
+- Scraps now only save buttons that look like buttons, and keep their icons on the side they were on.
