@@ -1,12 +1,12 @@
-// ABOUTME: Tests the scrap packer and the fit that scales a packing to fill the drift's stage.
-// ABOUTME: Guards that packed scraps stay on the stage, never overlap, keep their visits together, and fill it.
+// ABOUTME: Tests the scrap packer and the packed view's scrolling field.
+// ABOUTME: Guards that packed scraps stay in the field, never overlap, fill its gaps, and only grow downward as more are packed.
 
 import { describe, expect, it } from "vitest";
 import type { ScrapItem } from "../../components/ScrapCollage";
 import {
   DEFAULT_PACK_OPTIONS,
-  fitPacking,
   groupVisits,
+  packField,
   packScraps,
   type PackedScrap,
 } from "../scrapPacking";
@@ -100,41 +100,45 @@ describe("packScraps", () => {
   });
 });
 
-describe("fitPacking", () => {
-  const stage = { width: 1440, height: 836, seed: 7, inset: 8 };
+describe("packField", () => {
+  const field = { width: 1424, seed: 7 };
 
-  it("keeps every scrap on the stage", () => {
-    const { scraps } = fitPacking(mixed(120), stage);
-    expect(scraps.length).toBeGreaterThan(0);
+  it("keeps every scrap inside the field's width, with none overlapping", () => {
+    const { scraps } = packField(mixed(160), field);
+    expect(scraps).toHaveLength(160);
     for (const scrap of scraps) {
-      expect(scrap.x).toBeGreaterThanOrEqual(stage.inset - 0.01);
-      expect(scrap.y).toBeGreaterThanOrEqual(stage.inset - 0.01);
-      expect(scrap.x + scrap.width).toBeLessThanOrEqual(
-        stage.width - stage.inset + 0.01,
-      );
-      expect(scrap.y + scrap.height).toBeLessThanOrEqual(
-        stage.height - stage.inset + 0.01,
-      );
+      expect(scrap.x).toBeGreaterThanOrEqual(-0.01);
+      expect(scrap.y).toBeGreaterThanOrEqual(-0.01);
+      expect(scrap.x + scrap.width).toBeLessThanOrEqual(field.width + 0.01);
+    }
+    for (let i = 0; i < scraps.length; i += 1) {
+      for (let j = i + 1; j < scraps.length; j += 1) {
+        expect(overlaps(scraps[i], scraps[j])).toBe(false);
+      }
     }
   });
 
-  it("grows a few scraps to fill the stage and shrinks many to fit it", () => {
-    const few = fitPacking(mixed(12), stage);
-    const many = fitPacking(mixed(200), stage);
-    expect(few.scraps).toHaveLength(12);
-    expect(many.scraps).toHaveLength(200);
-    expect(few.scale).toBeGreaterThan(many.scale);
-    const covered = (scraps: PackedScrap[]) =>
-      scraps.reduce((sum, scrap) => sum + scrap.width * scrap.height, 0) /
-      (stage.width * stage.height);
-    expect(covered(few.scraps)).toBeGreaterThan(0.35);
-    expect(covered(many.scraps)).toBeGreaterThan(0.35);
+  it("fills the field densely above its last row", () => {
+    const { scraps, height } = packField(mixed(300), field);
+    const lastRow = 260;
+    const filled = scraps
+      .filter((scrap) => scrap.y + scrap.height <= height - lastRow)
+      .reduce((sum, scrap) => sum + scrap.width * scrap.height, 0);
+    expect(filled / (field.width * (height - lastRow))).toBeGreaterThan(0.6);
+  });
+
+  it("only adds to the bottom when more of the same list is packed", () => {
+    const items = mixed(240);
+    const first = packField(items.slice(0, 120), field);
+    const more = packField(items, field);
+    expect(more.scraps.slice(0, 120)).toEqual(first.scraps);
+    expect(more.height).toBeGreaterThan(first.height);
   });
 
   it("keeps words at the size the page gives them", () => {
     const items = [heading(0, 1), ...mixed(30).slice(1)];
-    const { scraps } = fitPacking(items, {
-      ...stage,
+    const { scraps } = packField(items, {
+      ...field,
       wordSize: () => ({ width: 260, height: 44 }),
     });
     const words = scraps.find((scrap) => scrap.item.kind === "heading");
@@ -142,15 +146,13 @@ describe("fitPacking", () => {
   });
 
   it("lays out the same scraps the same way every time", () => {
-    const first = fitPacking(mixed(80), stage);
-    const second = fitPacking(mixed(80), stage);
-    expect(second).toEqual(first);
+    expect(packField(mixed(80), field)).toEqual(packField(mixed(80), field));
   });
 
-  it("packs a full drift quickly enough to run on every shuffle", () => {
-    const items = mixed(300);
+  it("packs a long history quickly enough to extend while scrolling", () => {
+    const items = mixed(1200);
     const started = performance.now();
-    fitPacking(items, stage);
+    packField(items, field);
     expect(performance.now() - started).toBeLessThan(1500);
   });
 });

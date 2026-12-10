@@ -1,5 +1,5 @@
 // ABOUTME: Packs scraps at their own sizes into a field, newest first, one visit at a time.
-// ABOUTME: A visit is a run of scraps from one page; `fitPacking` scales the packing to fill a fixed stage.
+// ABOUTME: A visit is a run of scraps from one page; `packField` is the scraps page's scrolling packed view.
 
 import type { ScrapItem } from "../components/ScrapCollage";
 
@@ -44,11 +44,6 @@ export interface PackOptions {
    * `pieces` places every scrap on its own, near the rest of its visit.
    */
   placement: "visits" | "pieces";
-  /**
-   * Gives up once any scrap lands lower than this, returning what was placed
-   * with an infinite height. A fit only needs to know the packing is too tall.
-   */
-  stopPast?: number;
 }
 
 export const DEFAULT_PACK_OPTIONS: Omit<
@@ -583,9 +578,6 @@ function packPieces(
         : { left: x, top: y, right: x + piece.width, bottom: y + piece.height };
       height = Math.max(height, y + piece.height);
       visitFloor = Math.max(visitFloor, y);
-      if (options.stopPast !== undefined && height > options.stopPast) {
-        return { scraps, visits, height: Number.POSITIVE_INFINITY };
-      }
     }
 
     if (!bounds) throw new Error("A visit had no scraps");
@@ -688,107 +680,40 @@ export function packScraps(
   return { scraps, visits, height };
 }
 
-/** Bounds of the scale `fitPacking` searches between. */
-const FIT_MIN_SCALE = 0.15;
-const FIT_MAX_SCALE = 8;
-/**
- * Halvings of the scale range, taken in log space: eight narrow the scale to
- * within about 2%, which moves a 240px picture by a few pixels.
- */
-const FIT_STEPS = 8;
-
-export interface FitOptions {
+export interface FieldOptions {
   width: number;
-  height: number;
   seed: number;
-  /** Space kept clear around the edge of the stage. */
-  inset?: number;
   wordSize?: PackOptions["wordSize"];
   measureText?: PackOptions["measureText"];
 }
 
-export interface FittedPacking {
-  /** Scraps in stage pixels, vertically centered. */
-  scraps: PackedScrap[];
-  /** The scale the images were drawn at to fill the stage. */
-  scale: number;
-}
+/**
+ * Gaps for the scraps page's packed view: tighter than the prototype's, so
+ * visits still read as groups with little bare paper between them.
+ */
+const FIELD_GAP = 3;
+const FIELD_VISIT_GAP = 6;
 
 /**
- * Gaps for a stage-filling packing: tighter than the scrolling field's, so
- * visits still read as groups with less bare paper between them.
+ * The scraps page's packed view: every scrap at its own size, newest first,
+ * filling each gap before the field grows downward. Placing a scrap never
+ * moves one placed before it, so packing more of the same list only adds to
+ * the bottom of the field, and the view can pack history as it scrolls.
  */
-const FIT_GAP = 3;
-const FIT_VISIT_GAP = 6;
-
-/** The pack options for one try at a scale. */
-function fitPackOptions(
-  options: FitOptions,
-  width: number,
-  scale: number,
-): PackOptions {
-  return {
+export function packField(
+  items: readonly ScrapItem[],
+  options: FieldOptions,
+): Packing {
+  if (items.length === 0 || options.width <= 0) {
+    return { scraps: [], visits: [], height: 0 };
+  }
+  return packScraps(items, {
     ...DEFAULT_PACK_OPTIONS,
-    width,
+    width: options.width,
     seed: options.seed,
-    scale,
-    maxEdge: DEFAULT_PACK_OPTIONS.maxEdge * scale,
-    minEdge: DEFAULT_PACK_OPTIONS.minEdge * Math.min(1, scale),
-    gap: FIT_GAP,
-    visitGap: FIT_VISIT_GAP,
-    backtrack: DEFAULT_PACK_OPTIONS.backtrack * Math.max(1, scale),
+    gap: FIELD_GAP,
+    visitGap: FIELD_VISIT_GAP,
     wordSize: options.wordSize,
     measureText: options.measureText,
-  };
-}
-
-/**
- * Packs the scraps as large as they can be drawn while the whole packing
- * still fits the stage's height, so the stage fills with as little bare paper
- * as the packing leaves. Scraps that cannot fit even at the smallest scale
- * are left off rather than hanging past the bottom.
- */
-export function fitPacking(
-  items: readonly ScrapItem[],
-  options: FitOptions,
-): FittedPacking {
-  const inset = options.inset ?? 0;
-  const width = options.width - inset * 2;
-  const height = options.height - inset * 2;
-  if (items.length === 0 || width <= 0 || height <= 0) {
-    return { scraps: [], scale: 1 };
-  }
-  let low = FIT_MIN_SCALE;
-  let high = FIT_MAX_SCALE;
-  let best = packScraps(items, fitPackOptions(options, width, low));
-  let bestScale = low;
-  if (best.height <= height) {
-    for (let step = 0; step < FIT_STEPS; step += 1) {
-      const scale = Math.sqrt(low * high);
-      const packing = packScraps(items, {
-        ...fitPackOptions(options, width, scale),
-        stopPast: height,
-      });
-      if (packing.height <= height) {
-        best = packing;
-        bestScale = scale;
-        low = scale;
-      } else {
-        high = scale;
-      }
-    }
-  }
-  const visible = best.scraps.filter(
-    (scrap) => scrap.y + scrap.height <= height,
-  );
-  const used = Math.max(0, ...visible.map((scrap) => scrap.y + scrap.height));
-  const offsetY = inset + Math.max(0, (height - used) / 2);
-  return {
-    scraps: visible.map((scrap) => ({
-      ...scrap,
-      x: scrap.x + inset,
-      y: scrap.y + offsetY,
-    })),
-    scale: bestScale,
-  };
+  });
 }

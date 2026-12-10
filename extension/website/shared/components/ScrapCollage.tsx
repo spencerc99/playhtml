@@ -29,7 +29,7 @@ import {
 import type { FilterChip } from "../utils/eventUtils";
 import { hasExactScrapSearch } from "../utils/scrapFilters";
 import { hashString, seededRandom } from "../utils/styleUtils";
-import { fitPacking } from "../utils/scrapPacking";
+import { packField } from "../utils/scrapPacking";
 import { buttonIconStyle, iconSizedInEms } from "../utils/buttonIcon";
 import { ScrapLightbox, type ScrapOrigin } from "./ScrapLightbox";
 import {
@@ -189,8 +189,8 @@ export type ScrapDisplay = "pile" | "grid";
 const COLLAGE_DISPLAY: ScrapDisplay = "pile";
 /**
  * How the drift lays its scraps out: a loose, overlapping pile ("drift" in
- * the view switch), or packed at their own sizes, newest first and grouped by
- * page, to fill the screen ("packed").
+ * the view switch), or every scrap packed at its own size, newest first and
+ * grouped by page, in a field that scrolls back through history ("packed").
  */
 export type DriftLayout = "pile" | "packed";
 const DRIFT_LAYOUT_STORAGE_KEY = "scraps-drift-layout";
@@ -203,8 +203,12 @@ function readDriftLayout(): DriftLayout {
     return "pile";
   }
 }
-/** Space the packed drift keeps clear around the stage's edge. */
+/** Space the packed field keeps clear at its edges. */
 const PACKED_INSET = 8;
+/** Room under the packed field so its last scraps scroll clear of the controls. */
+const PACKED_BOTTOM_ROOM = 160;
+/** How many more scraps the packed field takes each time the reader nears its end. */
+const PACKED_CHUNK = 160;
 const GROUP_STORAGE_KEY = "scraps-archive-group";
 const SORT_STORAGE_KEY = "scraps-archive-sort";
 /** Outlines that were turned on before grouping existed meant by site. */
@@ -1295,46 +1299,61 @@ function buildLayout(
 }
 
 /**
- * The drift packed instead of piled: the same scraps on shore, at their own
- * sizes, newest first and grouped by the page they came from, scaled together
- * so they fill the stage. Words keep the size the pile gives them.
+ * The packed view: every scrap at its own size, newest first and grouped by
+ * the page it came from, filling each gap before the field grows downward.
+ * Words keep the size the pile gives them. Positions are in field pixels.
  */
-export function buildPackedLayout(
-  slots: (ScrapItem | null)[],
+export function buildPackedField(
+  items: readonly ScrapItem[],
   width: number,
-  height: number,
   seed: number,
-): ScrapLayout[] {
-  if (width === 0 || height === 0) return [];
-  const slotOf = new Map<string, number>();
-  const ashore: ScrapItem[] = [];
-  slots.forEach((item, slotIndex) => {
-    if (item === null || slotOf.has(item.key)) return;
-    slotOf.set(item.key, slotIndex);
-    ashore.push(item);
-  });
-  if (ashore.length === 0) return [];
-  const newestFirst = ashore.sort((a, b) => b.ts - a.ts);
-  const { scraps } = fitPacking(newestFirst, {
-    width,
-    height,
+): { height: number; layout: ScrapLayout[] } {
+  const packing = packField(items, {
+    width: width - PACKED_INSET * 2,
     seed,
-    inset: PACKED_INSET,
     wordSize: (item) => itemSize(item, 0, seed + hashString(item.key)),
   });
-  return scraps.map((scrap) => ({
-    item: scrap.item,
-    slotIndex: slotOf.get(scrap.item.key) ?? 0,
-    x: scrap.x,
-    y: scrap.y,
-    width: scrap.width,
-    height: scrap.height,
-    rotation: scrap.rotation,
-    zIndex:
-      Math.floor(seededRandom(seed + hashString(scrap.item.key), 5) * 80) + 1,
-    cardAbove: scrap.y > height * 0.58,
-    cardRightAligned: scrap.x > width * 0.68,
-  }));
+  if (packing.scraps.length === 0) return { height: 0, layout: [] };
+  return {
+    height: packing.height + PACKED_INSET + PACKED_BOTTOM_ROOM,
+    layout: packing.scraps.map((scrap, index) => ({
+      item: scrap.item,
+      slotIndex: index,
+      x: scrap.x + PACKED_INSET,
+      y: scrap.y + PACKED_INSET,
+      width: scrap.width,
+      height: scrap.height,
+      rotation: scrap.rotation,
+      zIndex:
+        Math.floor(seededRandom(seed + hashString(scrap.item.key), 5) * 80) + 1,
+      cardAbove: false,
+      cardRightAligned: scrap.x > width * 0.68,
+    })),
+  };
+}
+
+/**
+ * The packed field's scraps near the visible stretch, with their cards
+ * opening away from the viewport's bottom edge.
+ */
+function packedWindow(
+  layout: readonly ScrapLayout[],
+  scrollTop: number,
+  viewportHeight: number,
+): ScrapLayout[] {
+  const overscan = viewportHeight * ARCHIVE_OVERSCAN_VIEWPORTS;
+  const top = scrollTop - overscan;
+  const bottom = scrollTop + viewportHeight + overscan;
+  return layout.flatMap((scrap) =>
+    scrap.y + scrap.height < top || scrap.y > bottom
+      ? []
+      : [
+          {
+            ...scrap,
+            cardAbove: scrap.y - scrollTop > viewportHeight * 0.58,
+          },
+        ],
+  );
 }
 
 export const COLLAGE_STYLES = `
@@ -2575,6 +2594,12 @@ export function ScrapCollage({
     [filteredUniqueItems, groupBy, sort, meaningScores],
   );
   const archiveScraps = archiveOrder.items;
+  const packedItems = useMemo(
+    () => [...filteredUniqueItems].sort((a, b) => b.ts - a.ts),
+    [filteredUniqueItems],
+  );
+  /** How far into history the packed field has packed so far. */
+  const [packedLimit, setPackedLimit] = useState(PACKED_CHUNK);
   const filtersActive =
     selectedKind.length > 0 ||
     shape.length > 0 ||
@@ -2734,19 +2759,47 @@ export function ScrapCollage({
       layoutSeed,
     ],
   );
+  const packedField = useMemo(
+    () =>
+      packed
+        ? buildPackedField(
+            packedItems.slice(0, packedLimit),
+            containerSize.width,
+            seed,
+          )
+        : { height: 0, layout: [] },
+    [packed, packedItems, packedLimit, containerSize.width, seed],
+  );
+  // Pack further into history as the reader nears the end of the field, and
+  // until the field is taller than the screen.
+  useEffect(() => {
+    if (!packed || packedLimit >= packedItems.length) return;
+    if (archiveScrollTop + containerSize.height * 2 >= packedField.height) {
+      setPackedLimit((current) => current + PACKED_CHUNK);
+    }
+  }, [
+    packed,
+    packedLimit,
+    packedItems.length,
+    packedField.height,
+    archiveScrollTop,
+    containerSize.height,
+  ]);
+  const scrolling = archiveMode || packed;
   const fieldHeight = archiveMode
     ? archiveWindow.fieldHeight
-    : containerSize.height;
+    : packed
+      ? Math.max(containerSize.height, packedField.height)
+      : containerSize.height;
   const layout = useMemo(
     () =>
       archiveMode
         ? archiveWindow.layout
         : packed
-          ? buildPackedLayout(
-              slots,
-              containerSize.width,
+          ? packedWindow(
+              packedField.layout,
+              archiveScrollTop,
               containerSize.height,
-              layoutSeed,
             )
           : buildLayout(
               slots,
@@ -2757,6 +2810,8 @@ export function ScrapCollage({
             ),
     [
       packed,
+      packedField.layout,
+      archiveScrollTop,
       archiveMode,
       archiveWindow.layout,
       containerSize,
@@ -2825,10 +2880,21 @@ export function ScrapCollage({
   useLayoutEffect(() => {
     if (archiveScrollRef.current) archiveScrollRef.current.scrollTop = 0;
     setArchiveScrollTop(0);
+    setPackedLimit(PACKED_CHUNK);
     setHovered(false);
     setFocused(false);
     setWashingOut((current) => (current.length === 0 ? current : []));
-  }, [archiveMode, selectedKind, shape, places, search, when, groupBy, sort]);
+  }, [
+    archiveMode,
+    packed,
+    selectedKind,
+    shape,
+    places,
+    search,
+    when,
+    groupBy,
+    sort,
+  ]);
 
   /**
    * Drives the tide as a chain of self-scheduling events rather than a metronome:
@@ -3346,7 +3412,9 @@ export function ScrapCollage({
   };
 
   const washInKeys = new Set<string>();
-  if (!archiveMode && !prefersReducedMotion && renderedKeysRef.current) {
+  // Scraps scrolled into the packed field were there all along; only the
+  // drift's tide washes them in.
+  if (!scrolling && !prefersReducedMotion && renderedKeysRef.current) {
     for (const scrap of layout) {
       if (!renderedKeysRef.current.has(scrap.item.key)) {
         washInKeys.add(scrap.item.key);
@@ -3374,19 +3442,26 @@ export function ScrapCollage({
     if (!onExportDrift || archiveMode || layout.length === 0) return;
     setExportStep("exporting");
     try {
+      // The packed field saves the stretch on screen.
+      const offset = packed ? archiveScrollTop : 0;
       const save = await onExportDrift({
         width: containerSize.width,
         height: containerSize.height,
-        scraps: layout.map(
-          ({ item, x, y, width, height, rotation, zIndex }) => ({
-            item,
-            x,
-            y,
-            width,
-            height,
-            rotation,
-            zIndex,
-          }),
+        scraps: layout.flatMap(
+          ({ item, x, y, width, height, rotation, zIndex }) =>
+            y - offset + height <= 0 || y - offset >= containerSize.height
+              ? []
+              : [
+                  {
+                    item,
+                    x,
+                    y: y - offset,
+                    width,
+                    height,
+                    rotation,
+                    zIndex,
+                  },
+                ],
         ),
       });
       if (save) {
@@ -3431,24 +3506,27 @@ export function ScrapCollage({
           ? "could not save"
           : null;
 
+  // The packed field is every scrap in order, so it has nothing to shuffle.
   const driftTools = archiveMode ? null : (
     <>
-      <button
-        type="button"
-        className="scrap-collage__tool"
-        aria-label="Shuffle"
-        data-tip="shuffle"
-        onClick={() => {
-          shufflePreviousKeysRef.current = new Set(
-            tideRef.current?.ashore.filter(
-              (key): key is string => key !== null,
-            ) ?? [],
-          );
-          setShuffleIndex((current) => current + 1);
-        }}
-      >
-        {SHUFFLE_ICON}
-      </button>
+      {!packed && (
+        <button
+          type="button"
+          className="scrap-collage__tool"
+          aria-label="Shuffle"
+          data-tip="shuffle"
+          onClick={() => {
+            shufflePreviousKeysRef.current = new Set(
+              tideRef.current?.ashore.filter(
+                (key): key is string => key !== null,
+              ) ?? [],
+            );
+            setShuffleIndex((current) => current + 1);
+          }}
+        >
+          {SHUFFLE_ICON}
+        </button>
+      )}
       {onExportDrift && (
         <button
           type="button"
@@ -3759,7 +3837,7 @@ export function ScrapCollage({
           {renderTile(scrap.layout, " scrap-collage__tile--washing-out")}
         </React.Fragment>
       ))}
-      {archiveMode ? (
+      {scrolling ? (
         <div
           ref={archiveScrollRef}
           className={`scrap-collage__scroll${

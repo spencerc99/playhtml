@@ -32,6 +32,9 @@ const SIZES = [
   [800, 300],
 ];
 const PAGES = ["moss", "harbor", "kiln", "ledger", "orchard", "signal"];
+// Enough photos that the packed view runs past one screen and has to pack
+// more of the history as it scrolls.
+const PHOTOS_PER_PAGE = 30;
 
 function photo(index) {
   const [width, height] = SIZES[index % SIZES.length];
@@ -41,10 +44,10 @@ function photo(index) {
 }
 
 function pageMarkup(slug, pageIndex) {
-  const photos = [0, 1, 2, 3]
+  const photos = Array.from({ length: PHOTOS_PER_PAGE }, (_, n) => n)
     .map(
       (n) =>
-        `<img class="photo" alt="${slug} ${n}" src="/photo/${pageIndex * 4 + n}.svg">`,
+        `<img class="photo" alt="${slug} ${n}" src="/photo/${pageIndex * PHOTOS_PER_PAGE + n}.svg">`,
     )
     .join("\n");
   return `<!doctype html><html><head><title>${slug} notes</title>
@@ -161,6 +164,11 @@ try {
       }
     }
     await visit.waitForTimeout(1500);
+    // Read down the page so every photo passes through the window.
+    for (let step = 0; step < 6; step += 1) {
+      await visit.mouse.wheel(0, 500);
+      await visit.waitForTimeout(400);
+    }
     await visit.hover("button.pill");
     await visit.waitForTimeout(1500);
     await visit.mouse.wheel(0, 600);
@@ -191,6 +199,7 @@ try {
   });
   console.log(JSON.stringify({ collected: counts }));
   assert.ok((counts.image ?? 0) >= 12, "browsing collected too few images");
+  const collected = Object.values(counts).reduce((sum, n) => sum + n, 0);
 
   // The image host goes away: the export has to draw from the copies the
   // extension kept, as it would days later.
@@ -291,53 +300,102 @@ try {
   await second.saveAs(`${evidence}/4-after-reload.jpg`);
   jpegSize(await readFile(`${evidence}/4-after-reload.jpg`));
 
-  // Packed: the same scraps fill the stage at their own sizes, side by side.
+  // Packed: every scrap at its own size, newest first, side by side, in a
+  // field that scrolls back through history.
   await page.getByRole("button", { name: "packed", exact: true }).click();
   await page.waitForTimeout(900);
   const stage = await page
     .locator(".scraps-stage")
     .evaluate((element) => element.getBoundingClientRect().toJSON());
-  const boxes = await tiles.evaluateAll((elements) =>
-    elements.map((element) => ({
-      left: element.offsetLeft,
-      top: element.offsetTop,
-      width: element.offsetWidth,
-      height: element.offsetHeight,
-      packed: element.classList.contains("scrap-collage__tile--packed"),
-    })),
-  );
-  assert.ok(boxes.length > 0 && boxes.every((box) => box.packed));
-  for (const box of boxes) {
-    assert.ok(box.left >= 0 && box.top >= 0, "packed scrap off the stage");
-    assert.ok(
-      box.left + box.width <= stage.width + 1,
-      "packed scrap past the right edge",
+  const scroller = page.locator(".scrap-collage__scroll");
+  const packedBoxes = () =>
+    tiles.evaluateAll((elements) =>
+      elements.map((element) => ({
+        key: element.dataset.scrapKey,
+        left: element.offsetLeft,
+        top: element.offsetTop,
+        width: element.offsetWidth,
+        height: element.offsetHeight,
+        packed: element.classList.contains("scrap-collage__tile--packed"),
+      })),
     );
-    assert.ok(
-      box.top + box.height <= stage.height + 1,
-      "packed scrap past the bottom",
-    );
-  }
-  for (let i = 0; i < boxes.length; i += 1) {
-    for (let j = i + 1; j < boxes.length; j += 1) {
-      const a = boxes[i];
-      const b = boxes[j];
-      const overlap =
-        a.left < b.left + b.width - 1 &&
-        b.left < a.left + a.width - 1 &&
-        a.top < b.top + b.height - 1 &&
-        b.top < a.top + a.height - 1;
-      assert.ok(!overlap, "two packed scraps overlap");
+  const checkPacking = (boxes) => {
+    assert.ok(boxes.length > 0 && boxes.every((box) => box.packed));
+    for (const box of boxes) {
+      assert.ok(box.left >= 0 && box.top >= 0, "packed scrap off the field");
+      assert.ok(
+        box.left + box.width <= stage.width + 1,
+        "packed scrap past the right edge",
+      );
     }
-  }
+    for (let i = 0; i < boxes.length; i += 1) {
+      for (let j = i + 1; j < boxes.length; j += 1) {
+        const a = boxes[i];
+        const b = boxes[j];
+        const overlap =
+          a.left < b.left + b.width - 1 &&
+          b.left < a.left + a.width - 1 &&
+          a.top < b.top + b.height - 1 &&
+          b.top < a.top + a.height - 1;
+        assert.ok(!overlap, "two packed scraps overlap");
+      }
+    }
+  };
+  const firstScreen = await packedBoxes();
+  checkPacking(firstScreen);
+  // How much of the first screen the scraps cover.
   const covered =
-    boxes.reduce((sum, box) => sum + box.width * box.height, 0) /
+    firstScreen.reduce(
+      (sum, box) =>
+        sum +
+        box.width *
+          Math.max(0, Math.min(box.top + box.height, stage.height) - box.top),
+      0,
+    ) /
     (stage.width * stage.height);
-  console.log(JSON.stringify({ packed: boxes.length, covered }));
+  const firstHeight = await scroller.evaluate(
+    (element) => element.scrollHeight,
+  );
+  assert.ok(firstHeight > stage.height, "packed field does not scroll");
+  console.log(
+    JSON.stringify({
+      packedOnScreen: firstScreen.length,
+      covered,
+      firstHeight,
+    }),
+  );
+  assert.ok(covered > 0.55, "packed first screen has too much bare paper");
   await page.screenshot({ path: `${evidence}/6-packed.png` });
   await controlsShot(`${evidence}/7-packed-controls.png`);
 
-  // The packed drift holds still: no scrap washes in or out on its own.
+  // Scrolling to the end packs older scraps until every one has been shown.
+  const seen = new Set(firstScreen.map((box) => box.key));
+  let lastHeight = 0;
+  for (let step = 0; step < 60; step += 1) {
+    await scroller.evaluate((element) => {
+      element.scrollTop += element.clientHeight * 0.8;
+    });
+    await page.waitForTimeout(250);
+    const boxes = await packedBoxes();
+    checkPacking(boxes);
+    for (const box of boxes) seen.add(box.key);
+    const { top, height, client } = await scroller.evaluate((element) => ({
+      top: element.scrollTop,
+      height: element.scrollHeight,
+      client: element.clientHeight,
+    }));
+    if (top + client >= height - 2 && height === lastHeight) break;
+    lastHeight = height;
+  }
+  console.log(JSON.stringify({ packedSeen: seen.size, collected, lastHeight }));
+  assert.equal(seen.size, collected, "scrolling did not reach every scrap");
+  await page.screenshot({ path: `${evidence}/6b-packed-history.png` });
+  await scroller.evaluate((element) => {
+    element.scrollTop = 0;
+  });
+  await page.waitForTimeout(400);
+
+  // The packed field holds still: no scrap washes in or out on its own.
   const before = await tiles.evaluateAll((elements) =>
     elements.map((element) => element.dataset.scrapKey).sort(),
   );
@@ -346,7 +404,12 @@ try {
   const after = await tiles.evaluateAll((elements) =>
     elements.map((element) => element.dataset.scrapKey).sort(),
   );
-  assert.deepEqual(after, before, "packed drift changed on its own");
+  assert.deepEqual(after, before, "packed field changed on its own");
+  assert.equal(
+    await page.getByRole("button", { name: "Shuffle" }).count(),
+    0,
+    "packed field offers a shuffle",
+  );
 
   const packedDownload = page.waitForEvent("download", { timeout: 60000 });
   await page.getByRole("button", { name: "Save picture" }).click();
