@@ -1376,18 +1376,34 @@ export const COLLAGE_STYLES = `
     flex: 0 0 auto;
   }
 
-  /* Shuffle, save and hide are quiet icons beside the view switch, so the
-     view and the filters lead. When the panel is hidden they fold into one
-     pill with the way back, so shuffle and save stay at hand. */
+  /* Shuffle, save and hide share one quiet chip at the right of the panel,
+     so the view and the filters lead. It is square-cornered so it reads as
+     actions beside the round view and filter pills. When the panel is hidden the chip
+     stays, with the way back, so shuffle and save stay at hand. */
   .scrap-collage__toolbar {
     display: flex;
     align-items: center;
     padding: 3px;
     border: 1px solid rgba(61, 56, 51, 0.2);
-    border-radius: 999px;
+    border-radius: 8px;
     background: #f5f0e8;
     box-shadow: 0 4px 14px rgba(61, 56, 51, 0.18);
     pointer-events: auto;
+  }
+
+  /* Inside the open panel the same chip sits flat, sized to the view switch. */
+  .scrap-collage__toolbar--inset {
+    box-sizing: border-box;
+    height: 34px;
+    padding: 2px;
+    border-color: rgba(61, 56, 51, 0.18);
+    background: rgba(61, 56, 51, 0.05);
+    box-shadow: none;
+  }
+
+  .scrap-collage__toolbar--inset .scrap-collage__tool {
+    width: 28px;
+    height: 28px;
   }
 
   .scrap-collage__toolbar-rule {
@@ -1407,7 +1423,7 @@ export const COLLAGE_STYLES = `
     height: 32px;
     padding: 0;
     border: 0;
-    border-radius: 999px;
+    border-radius: 5px;
     background: transparent;
     color: #827a72;
     cursor: pointer;
@@ -3550,16 +3566,25 @@ export function ScrapCollage({
                     {archiveScraps.length} of {uniqueItems.length}
                   </span>
                 )}
-                {driftTools}
-                <button
-                  type="button"
-                  className="scrap-collage__tool"
-                  aria-label="Hide controls"
-                  data-tip="hide controls"
-                  onClick={() => setControlsExpanded(false)}
+                <div
+                  className="scrap-collage__toolbar scrap-collage__toolbar--inset"
+                  role="toolbar"
+                  aria-label="Drift actions"
                 >
-                  {HIDE_ICON}
-                </button>
+                  {driftTools}
+                  {driftTools && (
+                    <span className="scrap-collage__toolbar-rule" />
+                  )}
+                  <button
+                    type="button"
+                    className="scrap-collage__tool"
+                    aria-label="Hide controls"
+                    data-tip="hide controls"
+                    onClick={() => setControlsExpanded(false)}
+                  >
+                    {HIDE_ICON}
+                  </button>
+                </div>
               </div>
               <div className="scrap-collage__controls-filters">
                 <ScrapFilters
