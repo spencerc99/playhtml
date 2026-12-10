@@ -167,8 +167,8 @@ describe("ScrapCollage controls", () => {
         ),
       ).toBe(false);
       attributes.mockClear();
-      const shuffle = Array.from(container.querySelectorAll("button")).find(
-        (button) => button.textContent?.includes("shuffle"),
+      const shuffle = container.querySelector<HTMLButtonElement>(
+        '[aria-label="Shuffle"]',
       )!;
       act(() => shuffle.click());
       expect(
@@ -281,8 +281,8 @@ describe("ScrapCollage controls", () => {
     const before = new Set(
       Array.from(tiles(), (tile) => tile.dataset.scrapKey),
     );
-    const shuffle = Array.from(container.querySelectorAll("button")).find(
-      (button) => button.textContent?.endsWith("shuffle"),
+    const shuffle = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Shuffle"]',
     );
     act(() => shuffle?.click());
     expect(
@@ -311,17 +311,27 @@ describe("ScrapCollage controls", () => {
     const orderedKeys = () =>
       Array.from(tiles(), (tile) => tile.dataset.scrapKey);
     const beforeShuffle = orderedKeys();
-    const shuffle = Array.from(container.querySelectorAll("button")).find(
-      (button) => button.textContent?.endsWith("shuffle"),
+    const shuffle = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Shuffle"]',
     );
     act(() => shuffle?.click());
     expect(orderedKeys()).not.toEqual(beforeShuffle);
 
     const collapse = container.querySelector<HTMLButtonElement>(
-      '[aria-label="Collapse scrap controls"]',
+      '[aria-label="Hide controls"]',
     );
     act(() => collapse?.click());
-    expect(container.textContent).toContain("controls ↑");
+    // Hidden controls leave one pill: shuffle, save and the way back.
+    expect(
+      container.querySelector('[aria-label="Show controls"]'),
+    ).not.toBeNull();
+    const shuffleWhileHidden = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Shuffle"]',
+    );
+    expect(shuffleWhileHidden).not.toBeNull();
+    const beforeHiddenShuffle = orderedKeys();
+    act(() => shuffleWhileHidden?.click());
+    expect(orderedKeys()).not.toEqual(beforeHiddenShuffle);
     expect(
       container.querySelector('[aria-label="Number of scraps shown"]'),
     ).toBeNull();
