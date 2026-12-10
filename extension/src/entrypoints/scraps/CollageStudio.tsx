@@ -196,7 +196,7 @@ import {
 } from "./handleZones";
 import { pinchChange, pinchedPieces, type FingerPair } from "./pinchGesture";
 import { usePhoneLayout } from "./phoneLayout";
-import { ExportReady, downloadFile, type ReadyFile } from "./ExportReady";
+import { ExportReady, downloadFiles, type ReadyFile } from "./ExportReady";
 import {
   toolSessionActive,
   visiblePanel,
@@ -2493,20 +2493,25 @@ export function CollageStudio({
   };
 
   /**
-   * Hands the browser a file to save under the given name. A phone only lets
-   * a file be saved straight from a tap, and an export is long done baking
-   * by then, so there the file waits in a panel with its own save button.
+   * Hands the browser the files of one export to save. A phone only lets a
+   * file be saved straight from a tap, and an export is long done baking by
+   * then, so there each file waits in a panel with its own save button.
    */
-  const saveFile = (file: Blob, name: string, label?: string) => {
+  const saveFiles = (files: ReadyFile[]) => {
     if (phone) {
       setReadyFiles((current) => [
-        ...(current ?? []).filter((ready) => ready.name !== name),
-        { file, name, label },
+        ...(current ?? []).filter(
+          (ready) => !files.some((file) => file.name === ready.name),
+        ),
+        ...files,
       ]);
       return;
     }
-    downloadFile(file, name);
+    downloadFiles(files);
   };
+
+  const saveFile = (file: Blob, name: string, label?: string) =>
+    saveFiles([{ file, name, label }]);
 
   /** The caption the mat carries under an exported picture or flip. */
   const exportCaption = () => ({
@@ -2559,8 +2564,10 @@ export function CollageStudio({
         frameExport(front, caption),
         frameExport(back, caption),
       ]);
-      saveFile(frontFile, `${name} front.jpg`, "front · jpg");
-      saveFile(backFile, `${name} back.jpg`, "back · jpg");
+      saveFiles([
+        { file: frontFile, name: `${name} front.jpg`, label: "front · jpg" },
+        { file: backFile, name: `${name} back.jpg`, label: "back · jpg" },
+      ]);
     } catch (error) {
       // An export is asked for out loud, so it fails out loud, naming the
       // pieces that would have left holes in the picture.

@@ -8,6 +8,10 @@ file back to just the header. Merge that PR to ship.
 
 Format suggestion: "- short user-facing description (#PR)"
 
+For a feature still in beta, name it from extension/shared/featureCatalog.ts:
+"- Beta [COMMUTE]: short user-facing description". Release prep writes "Beta:"
+while the feature is in beta and drops the label once it is released.
+
 For public release-note media, add finished files under
 extension/website/public/changelog/media/ and reference them here:
 
@@ -18,4 +22,5 @@ extension/website/public/changelog/media/ and reference them here:
 - Trails on pages and sites you have visited a lot now open right away instead of sitting on "loading..." for minutes. The first time after updating, the extension spends a few minutes in the background getting your history ready.
 - Cursor trails on a page now play smoothly in Safari instead of stuttering.
 - Group your scraps archive by site, day or kind, sort by the ones you see most, and see how many times you came across each button, heading and icon.
-- Save the drifting scraps on the scraps page as a picture with the new export button.
+- In Safari, exporting a collage picture now saves both the front and the back, and dragging a piece no longer highlights the others.
+- Beta [SCRAPS]: Save the drifting scraps on the scraps page as a picture. Shuffle and save now sit in a small toolbar above the controls and stay when the controls are hidden.

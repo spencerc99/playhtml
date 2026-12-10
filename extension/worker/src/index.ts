@@ -32,6 +32,7 @@ import {
   handleAdminPeopleAdd,
   handleAdminPersonCohortsUpdate,
   handleFeatureAccessCheck,
+  handleFeatureStages,
 } from './routes/accessControl';
 import {
   handleInternetPlaceCatalog,
@@ -197,6 +198,10 @@ export default {
 
     if (path === '/quarantine/rip' && request.method === 'POST') {
       return handleQuarantineRip(request, env);
+    }
+
+    if (path === '/feature-stages' && request.method === 'GET') {
+      return handleFeatureStages(env);
     }
 
     const featureAccessMatch = path.match(/^\/feature-access\/(.+)$/);

@@ -58,6 +58,7 @@ export const COLLAGE_PEEK_STYLES = `
     line-height: 1.5;
     letter-spacing: 0.02em;
     pointer-events: none;
+    -webkit-user-select: none;
     user-select: none;
   }
 
@@ -851,6 +852,7 @@ ${COLLAGE_PIECE_TOOL_STYLES}
     overflow: hidden;
     /* A marquee or a handle drag sweeps across the stage; it must not pick up
        the readout or the bars' labels as selected text on the way. */
+    -webkit-user-select: none;
     user-select: none;
   }
 

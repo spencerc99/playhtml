@@ -42,6 +42,20 @@ jobs:
           BODY=$(awk '/<!--/{c=1} c{if(/-->/)c=0; next} 1' extension/PENDING.md \
             | sed '/^# Unreleased[[:space:]]*$/d' \
             | sed '/^[[:space:]]*$/d')
+          DRIFT_FILE="$RUNNER_TEMP/catalog-drift.md"
+          : > "$DRIFT_FILE"
+          if [ -n "$BODY" ]; then
+            # "Beta [FEATURE_ID]:" bullets become "Beta:" while the feature is in
+            # beta in production and lose the label once it is released.
+            BODY=$(printf '%s\n' "$BODY" | bun extension/scripts/resolvePendingChangelog.ts \
+              --stages-url https://api.wewere.online/feature-stages \
+              --drift-out "$DRIFT_FILE")
+          fi
+          {
+            echo "drift<<DRIFT_EOF"
+            cat "$DRIFT_FILE"
+            echo "DRIFT_EOF"
+          } >> "$GITHUB_OUTPUT"
           if [ -z "$BODY" ]; then
             echo "No pending changes — exiting."
             echo "has_changes=false" >> "$GITHUB_OUTPUT"
@@ -137,6 +151,10 @@ jobs:
 
           Format suggestion: "- short user-facing description (#PR)"
 
+          For a feature still in beta, name it from extension/shared/featureCatalog.ts:
+          "- Beta [COMMUTE]: short user-facing description". Release prep writes "Beta:"
+          while the feature is in beta and drops the label once it is released.
+
           For public release-note media, add finished files under
           extension/website/public/changelog/media/ and reference them here:
 
@@ -155,8 +173,13 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ steps.version.outputs.version }}
           BODY: ${{ steps.pending.outputs.body }}
+          DRIFT: ${{ steps.pending.outputs.drift }}
           RELEASE_BRANCH: extension-release
         run: |
+          DRIFT_SECTION=""
+          if [ -n "$DRIFT" ]; then
+            DRIFT_SECTION=$(printf '## Catalog defaults behind production\n\nChangelog labels above use the production stages. These defaults in `extension/shared/featureCatalog.ts` only apply before the extension has fetched feature access; update them when convenient:\n\n%s\n' "$DRIFT")
+          fi
           TITLE="Release: @playhtml/extension v$VERSION"
           PR_BODY=$(cat <<EOF
           Auto-generated release PR for the extension. Merging this:
@@ -169,6 +192,8 @@ jobs:
           ## Changes in this release
 
           $BODY
+
+          $DRIFT_SECTION
 
           ---
 

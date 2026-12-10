@@ -341,7 +341,7 @@ No one has a `cursor` when cursors are disabled. `page` is the page that cursor 
 
 Your cursor shows your name and color from `playhtml.people.me`. Set them there; the change is saved and shows up for everyone. See [names and colors](/docs/data/presence/#names-and-colors).
 
-To change cursor options such as `room` or `shouldRenderCursor` at runtime in React, use `configureCursors` from `usePlayContext()`.
+To change cursor options such as `shouldRenderCursor` or `onProximityEntered` at runtime in React, use `configureCursors` from `usePlayContext()`. You can call it as soon as your component mounts: the options apply once cursors load and stay set when the page moves to another room.
 
 ## Legacy global API (`window.cursors`)
 

@@ -6,7 +6,6 @@ import { createRoot, type Root } from "react-dom/client";
 import browser from "webextension-polyfill";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PILE_CAPACITY, ScrapsLaunchCard, scrapSites } from "./ScrapsLaunchCard";
-import { FLAGS } from "../flags";
 
 function cleanup(root: Root, container: HTMLDivElement) {
   act(() => root.unmount());
@@ -215,7 +214,6 @@ describe("ScrapsLaunchCard", () => {
   });
 
   it("does not render while the scraps feature is unreachable", async () => {
-    expect(FLAGS.SCRAPS).toBe(false);
     vi.mocked(browser.storage.local.get).mockResolvedValue({
       wwoFeatureAccess: { features: { SCRAPS: { stage: "beta", available: false } }, checkedAt: 1 },
       wwoFeatureOverrides: { SCRAPS: true },

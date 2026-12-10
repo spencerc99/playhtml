@@ -262,15 +262,77 @@ export function PlayProvider({
       document.removeEventListener(LOADING_CHANGE_EVENT, onLoadingChange);
   }, []);
 
-  const configureCursors = (options: Partial<CursorOptions>) => {
-    if (playhtml.cursorClient) {
-      playhtml.cursorClient.configure(options);
-    } else {
+  // Cursors load lazily, so configureCursors can run before a cursor client
+  // exists, and playhtml rebuilds the client on a room change or reset. Keep
+  // every option set here and apply them to each new client. playerIdentity is
+  // a one-time handoff to the users module, not a cursor setting, so it is
+  // held only until a client exists.
+  const savedCursorOptionsRef = useRef<Partial<CursorOptions>>({});
+  const pendingPlayerIdentityRef =
+    useRef<CursorOptions["playerIdentity"]>(undefined);
+  const configuredCursorClientRef = useRef<unknown>(null);
+  const warnedCursorsDisabledRef = useRef(false);
+
+  const applySavedCursorOptions = useCallback(() => {
+    const client = playhtml.cursorClient;
+    if (!client || client === configuredCursorClientRef.current) return;
+    configuredCursorClientRef.current = client;
+    const pendingIdentity = pendingPlayerIdentityRef.current;
+    pendingPlayerIdentityRef.current = undefined;
+    const options: Partial<CursorOptions> = {
+      ...savedCursorOptionsRef.current,
+      ...(pendingIdentity !== undefined
+        ? { playerIdentity: pendingIdentity }
+        : {}),
+    };
+    if (Object.keys(options).length > 0) client.configure(options);
+  }, []);
+
+  const configureCursors = useCallback(
+    (options: Partial<CursorOptions>) => {
+      const { playerIdentity, ...cursorOptions } = options;
+      savedCursorOptionsRef.current = {
+        ...savedCursorOptionsRef.current,
+        ...cursorOptions,
+      };
+      const client = playhtml.cursorClient;
+      if (client && client === configuredCursorClientRef.current) {
+        client.configure(options);
+        return;
+      }
+      if (playerIdentity !== undefined) {
+        pendingPlayerIdentityRef.current = playerIdentity;
+      }
+      // A client that appeared since the last check gets everything saved,
+      // including the options from this call.
+      applySavedCursorOptions();
+    },
+    [applySavedCursorOptions],
+  );
+
+  // Apply saved options once cursors load, and again whenever playhtml builds
+  // a new cursor client (room change, reset).
+  useEffect(() => {
+    if (!hasSynced) return;
+    applySavedCursorOptions();
+    if (
+      !playhtml.cursorClient &&
+      !warnedCursorsDisabledRef.current &&
+      (Object.keys(savedCursorOptionsRef.current).length > 0 ||
+        pendingPlayerIdentityRef.current !== undefined)
+    ) {
+      warnedCursorsDisabledRef.current = true;
       console.warn(
-        "[@playhtml/react]: Cursor client not initialized. Make sure cursors are enabled in initOptions."
+        "[@playhtml/react]: configureCursors was called, but cursors are not enabled. Set cursors.enabled in initOptions.",
       );
     }
-  };
+  }, [hasSynced, applySavedCursorOptions]);
+
+  useEffect(() => {
+    const onNavigated = () => applySavedCursorOptions();
+    document.addEventListener("playhtml:navigated", onNavigated);
+    return () => document.removeEventListener("playhtml:navigated", onNavigated);
+  }, [applySavedCursorOptions]);
 
   const getMyPlayerIdentity = (): PlayerIdentity | null => {
     return playhtml.cursorClient?.getMyPlayerIdentity() ?? null;

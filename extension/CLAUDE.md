@@ -51,11 +51,20 @@ the impact sound larger than it is, omit it.
 
 Changes behind a feature in `FEATURE_CATALOG` follow its stage. A feature at
 the `beta` stage (the closed-beta cohort can reach it) gets a bullet that starts
-with `Beta: `, so beta testers know what's new for them. A feature that is
-`internal` only gets no bullet; the public changelog should never describe a
-feature nobody outside the team can reach. Add the plain bullet (no `Beta: `)
-in the PR that releases the feature to everyone. The stage that counts is the
-production one in the admin dashboard, which can differ from `defaultStage`.
+with `Beta [FEATURE_ID]: `, for example `- Beta [COMMUTE]: ...`, so beta testers
+know what's new for them. A feature that is `internal` only gets no bullet; the
+public changelog should never describe a feature nobody outside the team can
+reach.
+
+The label follows the production stage set in the admin dashboard, read from
+the Worker's public `GET /feature-stages`, so nobody has to keep it in sync by
+hand. The `Extension Changelog Check` workflow fails a PR whose `PENDING.md`
+labels a released or internal feature as beta, or has a `Beta:` bullet that
+names no feature. Release prep writes `Beta: ` while the feature is still in
+beta and drops the label if it was released before the version ships. Check a
+stage with `curl https://api.wewere.online/feature-stages`. `defaultStage` in
+`shared/featureCatalog.ts` is only the fallback before the extension fetches
+feature access; the release PR lists any that lag production.
 
 When a change adds, removes, or changes a manifest permission in
 `wxt.config.ts`, update the matching Chrome Web Store reviewer justification in
