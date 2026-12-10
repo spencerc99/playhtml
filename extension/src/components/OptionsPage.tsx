@@ -24,7 +24,7 @@ import {
   getPublicPlayerIdentity,
   PLAYER_IDENTITY_STORAGE_KEY,
 } from "../storage/playerIdentity";
-import { hslToHex } from "../utils/color";
+import { cssColorToHex, hslToHex } from "../utils/color";
 import { isSafariExtensionPageUrl } from "../utils/extensionPage";
 import { NEWTAB_TAKEOVER_KEY } from "../features/newtab/takeover";
 import { MILESTONE_TOASTS_ENABLED_KEY } from "../milestones/state";
@@ -352,7 +352,8 @@ export function OptionsPage() {
                 <input
                   ref={colorInputRef}
                   type="color"
-                  value={color}
+                  // The picker takes hex only; saved identities can hold hsl().
+                  value={cssColorToHex(color) ?? "#000000"}
                   onChange={(event) => setColor(event.target.value)}
                   className="options-page__color-input"
                 />

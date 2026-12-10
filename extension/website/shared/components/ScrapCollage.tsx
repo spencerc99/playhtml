@@ -153,9 +153,12 @@ interface ScrapCollageProps {
   searchTools?: React.ReactNode;
   /**
    * Saves the drifting arrangement as it stands. When given, the drift view's
-   * controls offer to export it.
+   * controls offer to export it. Where the browser only saves from a tap, it
+   * resolves to a save the controls run from the next tap.
    */
-  onExportDrift?: (arrangement: DriftArrangement) => Promise<void>;
+  onExportDrift?: (
+    arrangement: DriftArrangement,
+  ) => Promise<void | (() => Promise<void>)>;
 }
 
 /** One scrap where the drift has it, in the stage's own pixels. */
@@ -176,15 +179,16 @@ export interface DriftArrangement {
   scraps: DriftPlacement[];
 }
 
-type DriftExportStep = "idle" | "exporting" | "failed";
+type DriftExportStep = "idle" | "exporting" | "ready" | "failed";
 
 export type ScrapView = "drift" | "archive";
 export type ScrapDisplay = "pile" | "grid";
 /** The collage always piles its scraps; the layout helpers still accept "grid". */
 const COLLAGE_DISPLAY: ScrapDisplay = "pile";
 /**
- * How the drift lays its scraps out: a loose, overlapping pile, or packed at
- * their own sizes, newest first and grouped by page, to fill the screen.
+ * How the drift lays its scraps out: a loose, overlapping pile ("drift" in
+ * the view switch), or packed at their own sizes, newest first and grouped by
+ * page, to fill the screen ("packed").
  */
 export type DriftLayout = "pile" | "packed";
 const DRIFT_LAYOUT_STORAGE_KEY = "scraps-drift-layout";
@@ -1372,18 +1376,117 @@ export const COLLAGE_STYLES = `
     flex: 0 0 auto;
   }
 
-  .scrap-collage__shuffle-mark {
-    font-size: 12px;
-  }
-
-  .scrap-collage__filter--icon {
+  /* Everyday actions (shuffle, save, hide) stay quiet so the view switch
+     and the filters lead. */
+  .scrap-collage__icon-action {
+    appearance: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     width: 28px;
+    height: 28px;
     padding: 0;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: #827a72;
+    cursor: pointer;
+    transition:
+      background-color 120ms ease,
+      color 120ms ease;
   }
 
-  .scrap-collage__export-mark {
-    font-size: 14px;
+  .scrap-collage__icon-action:hover,
+  .scrap-collage__icon-action:focus-visible {
+    background: rgba(61, 56, 51, 0.08);
+    color: #3d3833;
+    outline: none;
+  }
+
+  .scrap-collage__icon-action:disabled {
+    cursor: default;
+    opacity: 0.5;
+  }
+
+  /* Shuffle and save float above the panel, apart from the filters; when
+     the panel is hidden they become the whole pill, with the way back. */
+  .scrap-collage__toolbar {
+    display: flex;
+    align-items: center;
+    padding: 3px;
+    border: 1px solid rgba(61, 56, 51, 0.2);
+    border-radius: 999px;
+    background: #f5f0e8;
+    box-shadow: 0 4px 14px rgba(61, 56, 51, 0.18);
+    pointer-events: auto;
+  }
+
+  .scrap-collage__toolbar--float {
+    position: absolute;
+    right: 0;
+    bottom: calc(100% + 8px);
+  }
+
+  .scrap-collage__toolbar-rule {
+    align-self: stretch;
+    width: 1px;
+    margin: 6px 3px;
+    background: rgba(61, 56, 51, 0.14);
+  }
+
+  .scrap-collage__tool {
+    position: relative;
+    appearance: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: #827a72;
+    cursor: pointer;
+    transition:
+      background-color 120ms ease,
+      color 120ms ease;
+  }
+
+  .scrap-collage__tool:hover,
+  .scrap-collage__tool:focus-visible {
+    background: rgba(61, 56, 51, 0.08);
+    color: #3d3833;
+    outline: none;
+  }
+
+  .scrap-collage__tool:disabled {
+    cursor: default;
+  }
+
+  .scrap-collage__tool::after {
+    content: attr(data-tip);
+    position: absolute;
+    bottom: calc(100% + 8px);
+    left: 50%;
+    padding: 5px 7px;
+    border-radius: 4px;
+    background: #3d3833;
+    color: #faf9f6;
+    font-family: "Martian Mono", monospace;
+    font-size: 9px;
     line-height: 1;
+    white-space: nowrap;
+    opacity: 0;
+    pointer-events: none;
+    transform: translateX(-50%);
+    transition: opacity 120ms ease;
+  }
+
+  .scrap-collage__tool:hover::after,
+  .scrap-collage__tool:focus-visible::after,
+  .scrap-collage__tool--status::after {
+    opacity: 1;
   }
 
   .scrap-collage__controls-spacer {
@@ -1399,7 +1502,7 @@ export const COLLAGE_STYLES = `
     display: inline-flex;
     align-items: stretch;
     box-sizing: border-box;
-    height: 28px;
+    height: 34px;
     padding: 2px;
     border: 1px solid rgba(61, 56, 51, 0.18);
     border-radius: 999px;
@@ -1410,14 +1513,14 @@ export const COLLAGE_STYLES = `
     appearance: none;
     display: inline-flex;
     align-items: center;
-    padding: 0 12px;
+    padding: 0 16px;
     border: 0;
     border-radius: 999px;
     background: transparent;
     color: #827a72;
     cursor: pointer;
     font-family: "Martian Mono", monospace;
-    font-size: 9px;
+    font-size: 11px;
     line-height: 1;
   }
 
@@ -1520,16 +1623,6 @@ export const COLLAGE_STYLES = `
       background-color 120ms ease;
   }
 
-  .scrap-collage__controls--collapsed .scrap-collage__filter {
-    background: #f5f0e8;
-  }
-
-  .scrap-collage__filter--collapse {
-    width: 28px;
-    padding: 0;
-    color: #827a72;
-  }
-
   .scrap-collage__filter:hover {
     border-color: rgba(61, 56, 51, 0.38);
   }
@@ -1586,7 +1679,7 @@ export const COLLAGE_STYLES = `
 
   @media (max-width: 619px) {
     .scrap-collage__view-option {
-      padding: 0 9px;
+      padding: 0 11px;
     }
   }
 
@@ -1594,7 +1687,7 @@ export const COLLAGE_STYLES = `
      under them. On a phone the panel also gives back some of its padding. */
   @media (pointer: coarse) {
     .scrap-collage__controls-header,
-    .scrap-collage__controls--collapsed .scrap-collage__filter {
+    .scrap-collage__controls--collapsed [aria-expanded="false"] {
       touch-action: none;
     }
   }
@@ -2301,6 +2394,45 @@ interface WashingOutScrap {
   startedAt: number;
 }
 
+const ACTION_ICON_PROPS = {
+  width: 16,
+  height: 16,
+  viewBox: "0 0 16 16",
+  fill: "none",
+  stroke: "currentColor",
+  strokeWidth: 1.4,
+  strokeLinecap: "round" as const,
+  strokeLinejoin: "round" as const,
+  "aria-hidden": true,
+};
+
+const SHUFFLE_ICON = (
+  <svg {...ACTION_ICON_PROPS}>
+    <path d="M2 4.5h2.5c3.5 0 3.5 7 7 7H14" />
+    <path d="M2 11.5h2.5c1.4 0 2.2-1.1 2.9-2.4M9.6 6.9c.7-1.3 1.5-2.4 2.9-2.4H14" />
+    <path d="M12 2.5l2 2-2 2M12 9.5l2 2-2 2" />
+  </svg>
+);
+
+const SAVE_ICON = (
+  <svg {...ACTION_ICON_PROPS}>
+    <path d="M8 2.5v7.5M4.8 7l3.2 3.2L11.2 7" />
+    <path d="M2.5 11v2.5h11V11" />
+  </svg>
+);
+
+const SHOW_ICON = (
+  <svg {...ACTION_ICON_PROPS}>
+    <path d="M4 9.5l4-4 4 4" />
+  </svg>
+);
+
+const HIDE_ICON = (
+  <svg {...ACTION_ICON_PROPS}>
+    <path d="M4 6.5l4 4 4-4" />
+  </svg>
+);
+
 export function ScrapCollage({
   items,
   seed,
@@ -2335,6 +2467,8 @@ export function ScrapCollage({
   const [controlsExpanded, setControlsExpanded] = useState(true);
   const [shuffleIndex, setShuffleIndex] = useState(0);
   const [exportStep, setExportStep] = useState<DriftExportStep>("idle");
+  /** The finished picture waiting for a tap to save it, on a touch browser. */
+  const pendingSaveRef = useRef<(() => Promise<void>) | null>(null);
   const [failedScraps, setFailedScraps] = useState<Set<string>>(
     () => new Set(),
   );
@@ -3209,10 +3343,22 @@ export function ScrapCollage({
 
   /** Hands the drift as it stands to the page to save, said out loud if it fails. */
   const exportDrift = async () => {
+    const pendingSave = pendingSaveRef.current;
+    if (pendingSave) {
+      pendingSaveRef.current = null;
+      try {
+        await pendingSave();
+        setExportStep("idle");
+      } catch (error) {
+        console.error("[scraps] could not save the drift picture", error);
+        setExportStep("failed");
+      }
+      return;
+    }
     if (!onExportDrift || archiveMode || layout.length === 0) return;
     setExportStep("exporting");
     try {
-      await onExportDrift({
+      const save = await onExportDrift({
         width: containerSize.width,
         height: containerSize.height,
         scraps: layout.map(
@@ -3227,6 +3373,11 @@ export function ScrapCollage({
           }),
         ),
       });
+      if (save) {
+        pendingSaveRef.current = save;
+        setExportStep("ready");
+        return;
+      }
       setExportStep("idle");
     } catch (error) {
       console.error("[scraps] could not export the drift", error);
@@ -3255,6 +3406,50 @@ export function ScrapCollage({
       : { up: () => setControlsExpanded(true) },
   );
 
+  const driftExportStatus =
+    exportStep === "exporting"
+      ? "saving..."
+      : exportStep === "ready"
+        ? "tap to save"
+        : exportStep === "failed"
+          ? "could not save"
+          : null;
+
+  const driftTools = archiveMode ? null : (
+    <>
+      <button
+        type="button"
+        className="scrap-collage__tool"
+        aria-label="Shuffle"
+        data-tip="shuffle"
+        onClick={() => {
+          shufflePreviousKeysRef.current = new Set(
+            tideRef.current?.ashore.filter(
+              (key): key is string => key !== null,
+            ) ?? [],
+          );
+          setShuffleIndex((current) => current + 1);
+        }}
+      >
+        {SHUFFLE_ICON}
+      </button>
+      {onExportDrift && (
+        <button
+          type="button"
+          className={`scrap-collage__tool${
+            exportStep === "idle" ? "" : " scrap-collage__tool--status"
+          }`}
+          aria-label="Save picture"
+          data-tip={driftExportStatus ?? "save picture"}
+          disabled={exportStep === "exporting" || layout.length === 0}
+          onClick={() => void exportDrift()}
+        >
+          {SAVE_ICON}
+        </button>
+      )}
+    </>
+  );
+
   return (
     <div
       ref={containerRef}
@@ -3277,6 +3472,15 @@ export function ScrapCollage({
         >
           {controlsExpanded ? (
             <>
+              {driftTools && (
+                <div
+                  className="scrap-collage__toolbar scrap-collage__toolbar--float"
+                  role="toolbar"
+                  aria-label="Drift actions"
+                >
+                  {driftTools}
+                </div>
+              )}
               <div
                 className="scrap-collage__controls-header"
                 {...controlsSwipe}
@@ -3289,10 +3493,24 @@ export function ScrapCollage({
                   <button
                     type="button"
                     className="scrap-collage__view-option"
-                    aria-pressed={!archiveMode}
-                    onClick={() => setView("drift")}
+                    aria-pressed={!archiveMode && !packed}
+                    onClick={() => {
+                      setView("drift");
+                      chooseDriftLayout("pile");
+                    }}
                   >
                     drift
+                  </button>
+                  <button
+                    type="button"
+                    className="scrap-collage__view-option"
+                    aria-pressed={packed}
+                    onClick={() => {
+                      setView("drift");
+                      chooseDriftLayout("packed");
+                    }}
+                  >
+                    packed
                   </button>
                   <button
                     type="button"
@@ -3303,30 +3521,6 @@ export function ScrapCollage({
                     archive
                   </button>
                 </div>
-                {!archiveMode && (
-                  <div
-                    className="scrap-collage__view-switch"
-                    role="group"
-                    aria-label="Drift layout"
-                  >
-                    <button
-                      type="button"
-                      className="scrap-collage__view-option"
-                      aria-pressed={!packed}
-                      onClick={() => chooseDriftLayout("pile")}
-                    >
-                      pile
-                    </button>
-                    <button
-                      type="button"
-                      className="scrap-collage__view-option"
-                      aria-pressed={packed}
-                      onClick={() => chooseDriftLayout("packed")}
-                    >
-                      packed
-                    </button>
-                  </div>
-                )}
                 {archiveMode && (
                   <>
                     <label
@@ -3394,74 +3588,22 @@ export function ScrapCollage({
                   </>
                 )}
                 <span className="scrap-collage__controls-spacer" />
-                {archiveMode ? (
+                {archiveMode && (
                   <span className="scrap-collage__archive-summary">
                     {meaningScores && meaningScores.size > 0
                       ? "closest first · "
                       : ""}
                     {archiveScraps.length} of {uniqueItems.length}
                   </span>
-                ) : (
-                  <>
-                    {onExportDrift && (
-                      <button
-                        type="button"
-                        className={`scrap-collage__filter${
-                          exportStep === "idle"
-                            ? " scrap-collage__filter--icon"
-                            : ""
-                        }`}
-                        aria-label="Export as a picture"
-                        title="Export as a picture"
-                        disabled={
-                          exportStep === "exporting" || layout.length === 0
-                        }
-                        onClick={() => void exportDrift()}
-                      >
-                        {exportStep === "exporting" ? (
-                          "exporting..."
-                        ) : exportStep === "failed" ? (
-                          "could not export"
-                        ) : (
-                          <span
-                            className="scrap-collage__export-mark"
-                            aria-hidden="true"
-                          >
-                            ⤓
-                          </span>
-                        )}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="scrap-collage__filter"
-                      onClick={() => {
-                        shufflePreviousKeysRef.current = new Set(
-                          tideRef.current?.ashore.filter(
-                            (key): key is string => key !== null,
-                          ) ?? [],
-                        );
-                        setShuffleIndex((current) => current + 1);
-                      }}
-                    >
-                      <span
-                        className="scrap-collage__shuffle-mark"
-                        aria-hidden="true"
-                      >
-                        ⟳
-                      </span>{" "}
-                      shuffle
-                    </button>
-                  </>
                 )}
                 <button
                   type="button"
-                  className="scrap-collage__filter scrap-collage__filter--collapse"
-                  aria-label="Collapse scrap controls"
-                  title="Collapse controls"
+                  className="scrap-collage__icon-action"
+                  aria-label="Hide controls"
+                  title="Hide controls"
                   onClick={() => setControlsExpanded(false)}
                 >
-                  ↓
+                  {HIDE_ICON}
                 </button>
               </div>
               <div className="scrap-collage__controls-filters">
@@ -3558,15 +3700,25 @@ export function ScrapCollage({
                 )}
             </>
           ) : (
-            <button
-              type="button"
-              className="scrap-collage__filter"
-              aria-expanded="false"
-              {...controlsSwipe}
-              onClick={() => setControlsExpanded(true)}
+            <div
+              className="scrap-collage__toolbar"
+              role="toolbar"
+              aria-label="Drift actions"
             >
-              controls ↑
-            </button>
+              {driftTools}
+              {driftTools && <span className="scrap-collage__toolbar-rule" />}
+              <button
+                type="button"
+                className="scrap-collage__tool"
+                aria-label="Show controls"
+                aria-expanded="false"
+                data-tip="show controls"
+                {...controlsSwipe}
+                onClick={() => setControlsExpanded(true)}
+              >
+                {SHOW_ICON}
+              </button>
+            </div>
           )}
         </div>
       )}

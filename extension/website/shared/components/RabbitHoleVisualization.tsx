@@ -640,7 +640,7 @@ export const RabbitHoleVisualization: React.FC<Props> = ({
 
         {!loading && titles.length > 0 && mode !== "wall" && (
           <>
-            <span className="info-stat">{titles.length.toLocaleString()} pages</span>
+            <span className="info-stat">{titles.length.toLocaleString()} {titles.length === 1 ? "page" : "pages"}</span>
             <span className="info-stat" style={{ color: "#3e3a36" }}>·</span>
             <span className="info-stat">{formatDateRange(titles)}</span>
           </>

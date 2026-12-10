@@ -203,18 +203,58 @@ try {
   await tiles.first().waitFor({ state: "visible", timeout: 30000 });
   await page.waitForTimeout(2500);
   const exportButton = page.getByRole("button", {
-    name: "Export as a picture",
+    name: "Save picture",
   });
   await exportButton.waitFor({ state: "visible" });
+  // The panel plus the toolbar floating over it, with room for a tooltip.
+  const controlsShot = async (path) => {
+    const box = await page
+      .locator('[aria-label="Scrap controls"]')
+      .boundingBox();
+    const top = Math.max(0, box.y - 90);
+    await page.screenshot({
+      path,
+      clip: {
+        x: box.x - 16,
+        y: top,
+        width: box.width + 32,
+        height: box.y + box.height + 12 - top,
+      },
+    });
+  };
   await page.screenshot({ path: `${evidence}/1-drift-with-export.png` });
-  await page
-    .locator('[aria-label="Scrap controls"]')
-    .screenshot({ path: `${evidence}/2-controls.png` });
+  await controlsShot(`${evidence}/2-controls.png`);
+  await exportButton.hover();
+  await page.waitForTimeout(300);
+  await controlsShot(`${evidence}/2b-save-hover.png`);
+
+  // Hidden controls keep shuffle and save in one pill with the way back.
+  await page.getByRole("button", { name: "Hide controls" }).click();
+  await page.getByRole("button", { name: "Show controls" }).waitFor();
+  await exportButton.waitFor({ state: "visible" });
+  const shown = async () =>
+    (
+      await tiles.evaluateAll((all) => all.map((tile) => tile.dataset.scrapKey))
+    ).join(",");
+  const beforeShuffle = await shown();
+  await page.getByRole("button", { name: "Shuffle" }).click();
+  await page.waitForTimeout(1200);
+  assert.notEqual(
+    await shown(),
+    beforeShuffle,
+    "shuffle while hidden did nothing",
+  );
+  await page.evaluate(() => document.activeElement?.blur());
+  await page.mouse.move(10, 10);
+  await page.waitForTimeout(400);
+  await controlsShot(`${evidence}/2c-hidden.png`);
+  await page.getByRole("button", { name: "Show controls" }).click();
+  await page.getByRole("button", { name: "Hide controls" }).waitFor();
 
   // Archive view has no export: it is a list, not an arrangement.
   await page.getByRole("button", { name: "archive", exact: true }).click();
   assert.equal(
-    await page.getByRole("button", { name: "Export as a picture" }).count(),
+    await page.getByRole("button", { name: "Save picture" }).count(),
     0,
   );
   await page.getByRole("button", { name: "drift", exact: true }).click();
@@ -229,7 +269,7 @@ try {
   const saved = `${evidence}/3-${name}`;
   await download.saveAs(saved);
   await page
-    .getByRole("button", { name: "Export as a picture" })
+    .getByRole("button", { name: "Save picture" })
     .waitFor({ state: "visible" });
   const bytes = await readFile(saved);
   const size = jpegSize(bytes);
@@ -246,7 +286,7 @@ try {
   await tiles.first().waitFor({ state: "visible", timeout: 30000 });
   await page.waitForTimeout(1500);
   const again = page.waitForEvent("download", { timeout: 60000 });
-  await page.getByRole("button", { name: "Export as a picture" }).click();
+  await page.getByRole("button", { name: "Save picture" }).click();
   const second = await again;
   await second.saveAs(`${evidence}/4-after-reload.jpg`);
   jpegSize(await readFile(`${evidence}/4-after-reload.jpg`));
@@ -295,9 +335,7 @@ try {
     (stage.width * stage.height);
   console.log(JSON.stringify({ packed: boxes.length, covered }));
   await page.screenshot({ path: `${evidence}/6-packed.png` });
-  await page
-    .locator('[aria-label="Scrap controls"]')
-    .screenshot({ path: `${evidence}/7-packed-controls.png` });
+  await controlsShot(`${evidence}/7-packed-controls.png`);
 
   // The packed drift holds still: no scrap washes in or out on its own.
   const before = await tiles.evaluateAll((elements) =>
@@ -311,7 +349,7 @@ try {
   assert.deepEqual(after, before, "packed drift changed on its own");
 
   const packedDownload = page.waitForEvent("download", { timeout: 60000 });
-  await page.getByRole("button", { name: "Export as a picture" }).click();
+  await page.getByRole("button", { name: "Save picture" }).click();
   const packedFile = await packedDownload;
   await packedFile.saveAs(`${evidence}/8-packed-export.jpg`);
   const packedBytes = await readFile(`${evidence}/8-packed-export.jpg`);
@@ -333,6 +371,40 @@ try {
         element.classList.contains("scrap-collage__tile--packed"),
       ),
   );
+
+  // A touch browser only saves from a tap, so the finished picture waits for
+  // a second tap rather than a download started after the bake.
+  // Headless Chromium has no touch screen to report, so the page is told its
+  // pointer is coarse; everything after that is the real save path.
+  await page.addInitScript(() => {
+    const real = window.matchMedia.bind(window);
+    window.matchMedia = (query) =>
+      query === "(pointer: coarse)"
+        ? { ...real(query), matches: true, media: query }
+        : real(query);
+  });
+  await page.reload();
+  await tiles.first().waitFor({ state: "visible", timeout: 30000 });
+  assert.ok(
+    await page.evaluate(() => matchMedia("(pointer: coarse)").matches),
+    "touch emulation did not take",
+  );
+  let earlyDownload = false;
+  const markEarly = () => (earlyDownload = true);
+  page.on("download", markEarly);
+  await page.getByRole("button", { name: "Save picture" }).click();
+  await page
+    .locator('button[aria-label="Save picture"][data-tip="tap to save"]')
+    .waitFor({ timeout: 60000 });
+  await page.mouse.move(10, 10);
+  await controlsShot(`${evidence}/10-touch-tap-to-save.png`);
+  page.off("download", markEarly);
+  assert.equal(earlyDownload, false, "touch export downloaded without a tap");
+  const tapped = page.waitForEvent("download", { timeout: 30000 });
+  await page.getByRole("button", { name: "Save picture" }).click();
+  const tappedFile = await tapped;
+  await tappedFile.saveAs(`${evidence}/11-touch-export.jpg`);
+  jpegSize(await readFile(`${evidence}/11-touch-export.jpg`));
 
   // Show the saved picture for the record.
   const viewer = await context.newPage();

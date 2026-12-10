@@ -449,6 +449,9 @@ export class LocalEventStore {
   private eventIdsPendingStatsAfterBackfill = new Set<string>();
 
   constructor() {
+    // The build loads the background script outside a browser to read its
+    // settings; there is no database to open there.
+    if (typeof indexedDB === "undefined") return;
     // Once open, fill the trails lookup from history stored before it existed
     // (resuming where an earlier start stopped).
     this.init()
