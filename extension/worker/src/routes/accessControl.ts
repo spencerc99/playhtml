@@ -173,6 +173,31 @@ export async function verifyFeatureAccessSignature(
 }
 
 /**
+ * GET /feature-stages
+ * Every catalog feature's production stage, as set in the admin dashboard.
+ * Public: it names no participant, and the ids are already in the open-source
+ * catalog. Release prep reads it to label changelog bullets.
+ */
+export async function handleFeatureStages(env: Env): Promise<Response> {
+  const featureRows = await allRows<FeatureRow>(env.WWO_ADMIN_DB.prepare(
+    'SELECT feature_id, stage FROM features',
+  ));
+  const storedStages = new Map(
+    featureRows.map((row) => [row.feature_id, row.stage]),
+  );
+  const stages = Object.fromEntries(
+    FEATURE_IDS.map((featureId) => [
+      featureId,
+      resolveFeatureStage(featureId, storedStages),
+    ]),
+  );
+  return new Response(JSON.stringify({ stages }), {
+    status: 200,
+    headers: { ...JSON_HEADERS, 'Cache-Control': 'public, max-age=60' },
+  });
+}
+
+/**
  * GET /feature-access/:id
  * Whether the participant is internal and which features they can use. The
  * proof that the caller holds the id's key travels in the X-WWO-Signed-At and
