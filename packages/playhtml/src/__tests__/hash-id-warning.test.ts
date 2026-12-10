@@ -81,6 +81,18 @@ describe("hashed id fallback warning", () => {
     expect(hashFallbackWarnings(warnSpy)).toHaveLength(0);
   });
 
+  it("still warns for an element with an empty data-source", async () => {
+    await playhtml.init({ developmentMode: true });
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "table").mockImplementation(() => {});
+
+    const element = addIdlessToggle("empty source");
+    element.setAttribute("data-source", "");
+    await playhtml.setupPlayElementForTag(element, "can-toggle");
+
+    expect(hashFallbackWarnings(warnSpy)).toHaveLength(1);
+  });
+
   it("does not warn outside development mode", async () => {
     await playhtml.init({});
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});

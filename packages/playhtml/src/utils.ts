@@ -20,10 +20,11 @@ const warnedHashedElements = new WeakSet<Element>();
 
 /** Warns, once per element, that its data is keyed by a hash of its markup and
  * is orphaned by any change to that HTML. Callers gate it on development mode.
- * An element with `data-source` reads and writes the source element's data, so
- * its hashed id keys nothing and it gets no warning. */
+ * An element with a non-empty `data-source` reads and writes the source
+ * element's data (the same check getIdForElement uses), so its hashed id keys
+ * nothing and it gets no warning. */
 export function warnHashedElementId(tag: string, element: Element): void {
-  if (element.hasAttribute("data-source")) return;
+  if (element.getAttribute("data-source")) return;
   if (warnedHashedElements.has(element)) return;
   warnedHashedElements.add(element);
   console.warn(
