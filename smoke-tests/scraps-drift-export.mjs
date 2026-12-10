@@ -311,7 +311,7 @@ try {
   assert.deepEqual(after, before, "packed drift changed on its own");
 
   const packedDownload = page.waitForEvent("download", { timeout: 60000 });
-  await page.getByRole("button", { name: "export", exact: true }).click();
+  await page.getByRole("button", { name: "Export as a picture" }).click();
   const packedFile = await packedDownload;
   await packedFile.saveAs(`${evidence}/8-packed-export.jpg`);
   const packedBytes = await readFile(`${evidence}/8-packed-export.jpg`);
