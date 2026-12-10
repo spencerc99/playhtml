@@ -4,7 +4,6 @@
 import browser from "webextension-polyfill";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getPostcardCandidates } from "./announcement-storage";
-import { FLAGS } from "../flags";
 
 describe("getPostcardCandidates", () => {
   beforeEach(() => {
@@ -16,7 +15,12 @@ describe("getPostcardCandidates", () => {
   });
 
   it("omits the scraps postcard while the feature is unreachable", async () => {
-    expect(FLAGS.SCRAPS).toBe(false);
+    vi.mocked(browser.storage.local.get).mockImplementation(
+      async (keys: unknown) =>
+        keys === "wwoFeatureAccess"
+          ? { wwoFeatureAccess: { features: { SCRAPS: { stage: "beta", available: false } }, checkedAt: 1 } }
+          : {},
+    );
     const candidates = await getPostcardCandidates();
     expect(candidates.map((a) => a.id)).not.toContain("scraps-2026-08");
   });

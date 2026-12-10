@@ -43,6 +43,7 @@ import {
   ExportReady,
   ImportPreview,
   exportSummary,
+  type ExportCount,
   type ExportCounts,
   type ExportProgressRow,
   type IdentityPreview,
@@ -412,6 +413,9 @@ export function Collections({
   const [newFilterSubstring, setNewFilterSubstring] = useState("");
   const [modes, setModes] = useState<Record<string, CollectionMode>>({});
   const [storageStats, setStorageStats] = useState<StorageStats | null>(null);
+  const [storageStatsPending, setStorageStatsPending] = useState(
+    visibleSection === "all" || visibleSection === "your-data",
+  );
   const [devMode, setDevMode] = useState(false);
   const [transferStatus, setTransferStatus] = useState<{
     type: "success" | "error";
@@ -421,9 +425,8 @@ export function Collections({
   const [exportChoices, setExportChoices] = useState<SectionChoices | null>(
     null,
   );
-  const [exportCollageCount, setExportCollageCount] = useState<number | null>(
-    null,
-  );
+  const [exportCollageCount, setExportCollageCount] =
+    useState<ExportCount>("counting");
   const [youPreview, setYouPreview] = useState<IdentityPreview | null>(null);
   const [exportRows, setExportRows] = useState<ExportProgressRow[] | null>(
     null,
@@ -537,6 +540,8 @@ export function Collections({
       }
     } catch {
       // Non-fatal; stats pane just won't show
+    } finally {
+      setStorageStatsPending(false);
     }
   };
 
@@ -695,25 +700,32 @@ export function Collections({
     setTransferStatus(null);
     setExportReady(null);
     setExportChoices({ history: true, scraps: true, collages: true, you: false });
-    setExportCollageCount(null);
+    setExportCollageCount("counting");
     readableCollageIds()
       .then((ids) => setExportCollageCount(ids.length))
       .catch(() => setExportCollageCount(null));
     loadYouPreview();
   };
 
-  const exportCounts = (): ExportCounts => {
+  const eventCounts = () => {
     const counts = storageStats?.countsByType ?? {};
     const scraps = counts.element ?? 0;
     const total = Object.values(counts).reduce((sum, n) => sum + n, 0);
-    return { history: total - scraps, scraps, collages: exportCollageCount };
+    return { history: total - scraps, scraps };
+  };
+
+  const pickerCounts = (): ExportCounts => {
+    const collages = exportCollageCount;
+    if (storageStats) return { ...eventCounts(), collages };
+    const events = storageStatsPending ? "counting" : null;
+    return { history: events, scraps: events, collages };
   };
 
   const handleExport = async (choices: SectionChoices) => {
     setExportChoices(null);
     setIsExporting(true);
     setTransferStatus(null);
-    const counts = exportCounts();
+    const counts = eventCounts();
     const withEvents = choices.history || choices.scraps;
     try {
       const collageIds = choices.collages ? await readableCollageIds() : [];
@@ -1333,6 +1345,21 @@ export function Collections({
 
         {(visibleSection === "all" || visibleSection === "your-data") && (
           <>
+            {!storageStats && storageStatsPending && hasActiveCollection && (
+              <div className="collections__storage-summary" aria-busy="true">
+                <h3 className="collections__storage-title">Local database</h3>
+                <div className="collections__stats">
+                  {["local storage", "events", "event data"].map((label) => (
+                    <div key={label} className="collections__stat">
+                      <span className="collections__stat-value collections__stat-value--counting">
+                        …
+                      </span>
+                      <span className="collections__stat-label">{label}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
             {storageStats && hasActiveCollection && (
               <div className="collections__storage-summary">
                 <h3 className="collections__storage-title">Local database</h3>
@@ -1462,7 +1489,7 @@ export function Collections({
               />
               {exportChoices && !isExporting && (
                 <ExportPicker
-                  counts={exportCounts()}
+                  counts={pickerCounts()}
                   choices={exportChoices}
                   onChange={setExportChoices}
                   onExport={() => handleExport(exportChoices)}

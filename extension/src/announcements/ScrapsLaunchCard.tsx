@@ -3,8 +3,12 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import browser from "webextension-polyfill";
-import { ScrapCollage, type ScrapItem } from "@movement/components/ScrapCollage";
-import { groupPhotoEncounters } from "@movement/utils/scrapPhotoGroups";
+import {
+  canonicalScrapKey,
+  ScrapCollage,
+  type ScrapItem,
+} from "@movement/components/ScrapCollage";
+import { groupScrapEncounters } from "@movement/utils/scrapPhotoGroups";
 import { getState, setState } from "./announcement-storage";
 import { scrapsAvailable } from "../scraps-availability";
 import {
@@ -176,7 +180,9 @@ export function ScrapsLaunchCard({
           );
         }
         const loaded = Array.isArray(response?.scraps)
-          ? groupPhotoEncounters(response.scraps).sort((a, b) => b.ts - a.ts)
+          ? groupScrapEncounters(response.scraps, (record) =>
+              canonicalScrapKey(toScrapItem(record)),
+            ).sort((a, b) => b.ts - a.ts)
           : [];
         setPile({ startTs, endTs, scraps: loaded });
         setTotal(countResponse.total);

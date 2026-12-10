@@ -1,6 +1,6 @@
 // ABOUTME: Renders the Gray Area collaborative workshop page.
 // ABOUTME: Stores attendee details and connects the page to playhtml cursors.
-import ReactDOM from "react-dom";
+import { createRoot } from "react-dom/client";
 import { PlayProvider } from "@playhtml/react";
 import { playhtml } from "playhtml";
 import { Cursors, Guestbook, PlayhtmlToolBox } from "../events";
@@ -34,18 +34,18 @@ function Main() {
             laptop to do the following:
           </p>
           <ol>
-              <li>
-                open{" "}
-                <a href="https://playhtml.fun/events/gray-area">
-                  https://playhtml.fun/events/gray-area
-                </a>
-              </li>
-              <li>
-                join this{" "}
-                <a href="https://discord.gg/pSK5cBtm">discord channel</a> (we'll
-                be using it as our class chat to share links, etc.)
-              </li>
-            </ol>
+            <li>
+              open{" "}
+              <a href="https://playhtml.fun/events/gray-area">
+                https://playhtml.fun/events/gray-area
+              </a>
+            </li>
+            <li>
+              join this{" "}
+              <a href="https://discord.gg/pSK5cBtm">discord channel</a> (we'll
+              be using it as our class chat to share links, etc.)
+            </li>
+          </ol>
           <p>
             we'll wait a bit for everyone to get here to get started :) in the
             meanwhile, if you're on this site, you can play around with some of
@@ -337,4 +337,4 @@ function Main() {
   );
 }
 
-ReactDOM.render(<Main />, document.getElementById("react"));
+createRoot(document.getElementById("react")!).render(<Main />);

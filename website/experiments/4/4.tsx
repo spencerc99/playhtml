@@ -111,7 +111,7 @@ const ColorController = withSharedState(
     // Get the latest color in the history, otherwise use white as the default background.
     const colorSet = useMemo(
       () => new Set(colors.map((c) => c.color)),
-      [colors]
+      [colors],
     );
     const currentColor = colors[colors.length - 1]?.color || "#ffffff";
     const [color, setColor] = useState(currentColor);
@@ -265,8 +265,10 @@ const ColorController = withSharedState(
               <summary>history</summary>
               <table>
                 <thead>
-                  <th>color</th>
-                  <th>date</th>
+                  <tr>
+                    <th>color</th>
+                    <th>date</th>
+                  </tr>
                 </thead>
                 <tbody>
                   {colorsReversed.map(({ color, timestamp }) => (
@@ -298,7 +300,7 @@ const ColorController = withSharedState(
         </div>
       </div>
     );
-  }
+  },
 );
 
 const AnimatedCounter = ({ start, end, duration = 1500 }) => {
@@ -333,9 +335,9 @@ const AnimatedCounter = ({ start, end, duration = 1500 }) => {
 mountExperimentBadge({ experiment: "EX-04" });
 
 ReactDOM.createRoot(
-  document.getElementById("reactContent") as HTMLElement
+  document.getElementById("reactContent") as HTMLElement,
 ).render(
   <PlayProvider initOptions={{ cursors: { enabled: true } }}>
     <ColorController></ColorController>
-  </PlayProvider>
+  </PlayProvider>,
 );

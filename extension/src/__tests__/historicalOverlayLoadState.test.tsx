@@ -29,6 +29,7 @@ vi.mock("@movement/sound/SoundEngine", () => ({
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 import { HistoricalOverlay, LOAD_FAILED_TEXT } from "../components/HistoricalOverlay";
+import { clearTrailsCache } from "../storage/trailsCache";
 
 const PAGE_URL = "https://example.com/some/page";
 
@@ -67,6 +68,7 @@ describe("HistoricalOverlay load state", () => {
 
   beforeEach(() => {
     loadHistoricalData.mockReset();
+    clearTrailsCache();
     host = document.createElement("div");
     document.body.appendChild(host);
     shadow = host.attachShadow({ mode: "open" });
@@ -122,6 +124,34 @@ describe("HistoricalOverlay load state", () => {
     expect(host.getAttribute("data-wwo-trails-state")).toBe("ready");
     expect(host.getAttribute("data-wwo-trails-count")).toBe("2");
     expect(canvasPlaceholder(shadow)).toBeNull();
+  });
+
+  it("shows trails it already loaded at once when reopened, then refreshes them", async () => {
+    loadHistoricalData.mockResolvedValue([cursorEvent("e1")]);
+    await render(PAGE_URL);
+    await flush();
+    expect(host.getAttribute("data-wwo-trails-count")).toBe("1");
+    act(() => root.unmount());
+
+    // The reopened overlay's read has not answered yet.
+    let answer: (events: unknown[]) => void = () => {};
+    loadHistoricalData.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    const container = document.createElement("div");
+    shadow.replaceChildren(container);
+    root = createRoot(container);
+    await render(`${PAGE_URL}#section`);
+    await flush();
+
+    expect(host.getAttribute("data-wwo-trails-state")).toBe("ready");
+    expect(host.getAttribute("data-wwo-trails-count")).toBe("1");
+
+    await act(async () => answer([cursorEvent("e1"), cursorEvent("e2")]));
+    await flush();
+    expect(host.getAttribute("data-wwo-trails-count")).toBe("2");
   });
 
   it("drops earlier trails when a later load fails", async () => {

@@ -99,6 +99,10 @@
     color: $text-muted;
   }
 
+  &__counting {
+    animation: transfer-card-counting 1.2s ease-in-out infinite;
+  }
+
   &__grow {
     flex: 1;
   }
@@ -266,5 +270,21 @@
     border-radius: 6px;
     padding: 8px 10px;
     overflow-wrap: anywhere;
+  }
+}
+
+@keyframes transfer-card-counting {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.4;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .transfer-card__counting {
+    animation: none;
   }
 }

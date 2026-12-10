@@ -8,6 +8,11 @@ export type FeatureStage = (typeof FEATURE_STAGES)[number];
 type FeatureDefinition = {
   name: string;
   description: string;
+  /**
+   * Used until the admin dashboard sets a stage, and by the extension before
+   * it has fetched feature access. The extension release PR lists any that lag
+   * production.
+   */
   defaultStage: FeatureStage;
   requiresReload: boolean;
   /**
@@ -45,7 +50,7 @@ const FEATURE_DEFINITIONS = {
   SCRAPS: {
     name: "Internet scraps",
     description: "Collect a local collage of distinctive things you encounter.",
-    defaultStage: "beta",
+    defaultStage: "released",
     requiresReload: true,
   },
   SCRAP_COLLAGES: {

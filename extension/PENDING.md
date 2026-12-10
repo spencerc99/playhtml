@@ -8,6 +8,10 @@ file back to just the header. Merge that PR to ship.
 
 Format suggestion: "- short user-facing description (#PR)"
 
+For a feature still in beta, name it from extension/shared/featureCatalog.ts:
+"- Beta [COMMUTE]: short user-facing description". Release prep writes "Beta:"
+while the feature is in beta and drops the label once it is released.
+
 For public release-note media, add finished files under
 extension/website/public/changelog/media/ and reference them here:
 
@@ -15,7 +19,8 @@ extension/website/public/changelog/media/ and reference them here:
 ![video: Demo title](/changelog/media/file.mp4)
 -->
 
-- Turn we were online off on any site from the popup, or keep what it collects there just for you. Sites you turned off are listed in Settings, where you can also add one. (#666)
-- Beta: search your scraps by what's in the pictures, like "eye" or "shoe". Turn it on from the scraps page search; it downloads a picture-reading model once and runs entirely on your computer.
-- Delete everything collected on a site you turned off, on your computer and the shared copy, from the site's menu in Settings.
-- Number keys no longer set off emotes while you are typing.
+- Trails on pages and sites you have visited a lot now open right away instead of sitting on "loading..." for minutes. The first time after updating, the extension spends a few minutes in the background getting your history ready.
+- Cursor trails on a page now play smoothly in Safari instead of stuttering.
+- Group your scraps archive by site, day or kind, sort by the ones you see most, and see how many times you came across each button, heading and icon.
+- In Safari, exporting a collage picture now saves both the front and the back, and dragging a piece no longer highlights the others.
+- Scraps now only save buttons that look like buttons, and keep their icons on the side they were on.
