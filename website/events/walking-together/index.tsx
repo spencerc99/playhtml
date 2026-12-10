@@ -1,4 +1,4 @@
-import ReactDOM from "react-dom";
+import { createRoot } from "react-dom/client";
 import React from "react";
 import { SESSIONS } from "./sessions";
 import "./walking-together.scss";
@@ -27,4 +27,4 @@ function Home() {
   );
 }
 
-ReactDOM.render(<Home />, document.getElementById("react"));
+createRoot(document.getElementById("react")!).render(<Home />);

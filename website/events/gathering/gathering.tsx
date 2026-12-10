@@ -1,4 +1,4 @@
-import ReactDOM from "react-dom";
+import { createRoot } from "react-dom/client";
 import React, { useState } from "react";
 import { PlayProvider, usePeople, withSharedState } from "@playhtml/react";
 import { playhtml } from "playhtml";
@@ -352,4 +352,4 @@ function Main() {
   );
 }
 
-ReactDOM.render(<Main />, document.getElementById("react"));
+createRoot(document.getElementById("react")!).render(<Main />);

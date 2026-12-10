@@ -1,6 +1,6 @@
 // ABOUTME: Runs the walking-together workshop session page.
 // ABOUTME: Coordinates the walk/collage stages, URL posting, cursor prompts, roster, and portraits.
-import ReactDOM from "react-dom";
+import { createRoot } from "react-dom/client";
 import React, { useState } from "react";
 import { PlayProvider, withSharedState, usePageData } from "@playhtml/react";
 import { playhtml } from "playhtml";
@@ -541,13 +541,14 @@ function SessionSubtitle({ segments }: { segments: SubtitleSegment[] }) {
 // Only mount when a valid session resolved; otherwise the redirect above is
 // already navigating away.
 if (SESSION) {
-  ReactDOM.render(<Main session={SESSION} />, document.getElementById("react"));
+  createRoot(document.getElementById("react")!).render(
+    <Main session={SESSION} />,
+  );
 
   const subtitleRoot = document.getElementById("session-subtitle");
   if (subtitleRoot) {
-    ReactDOM.render(
+    createRoot(subtitleRoot).render(
       <SessionSubtitle segments={SESSION.subtitle} />,
-      subtitleRoot,
     );
   }
 }
