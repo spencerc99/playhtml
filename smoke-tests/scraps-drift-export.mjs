@@ -251,6 +251,42 @@ try {
   await second.saveAs(`${evidence}/4-after-reload.jpg`);
   jpegSize(await readFile(`${evidence}/4-after-reload.jpg`));
 
+  // A touch browser only saves from a tap, so the finished picture waits for
+  // a second tap rather than a download started after the bake.
+  // Headless Chromium has no touch screen to report, so the page is told its
+  // pointer is coarse; everything after that is the real save path.
+  await page.addInitScript(() => {
+    const real = window.matchMedia.bind(window);
+    window.matchMedia = (query) =>
+      query === "(pointer: coarse)"
+        ? { ...real(query), matches: true, media: query }
+        : real(query);
+  });
+  await page.reload();
+  await tiles.first().waitFor({ state: "visible", timeout: 30000 });
+  assert.ok(
+    await page.evaluate(() => matchMedia("(pointer: coarse)").matches),
+    "touch emulation did not take",
+  );
+  let earlyDownload = false;
+  const markEarly = () => (earlyDownload = true);
+  page.on("download", markEarly);
+  await page.getByRole("button", { name: "Export as a picture" }).click();
+  await page
+    .getByRole("button", { name: "Export as a picture" })
+    .filter({ hasText: "tap to save" })
+    .waitFor({ timeout: 60000 });
+  await page
+    .locator('[aria-label="Scrap controls"]')
+    .screenshot({ path: `${evidence}/10-touch-tap-to-save.png` });
+  page.off("download", markEarly);
+  assert.equal(earlyDownload, false, "touch export downloaded without a tap");
+  const tapped = page.waitForEvent("download", { timeout: 30000 });
+  await page.getByRole("button", { name: "Export as a picture" }).click();
+  const tappedFile = await tapped;
+  await tappedFile.saveAs(`${evidence}/11-touch-export.jpg`);
+  jpegSize(await readFile(`${evidence}/11-touch-export.jpg`));
+
   // Show the saved picture for the record.
   const viewer = await context.newPage();
   await viewer.setViewportSize({ width: 1440, height: 1000 });

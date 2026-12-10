@@ -152,9 +152,12 @@ interface ScrapCollageProps {
   searchTools?: React.ReactNode;
   /**
    * Saves the drifting arrangement as it stands. When given, the drift view's
-   * controls offer to export it.
+   * controls offer to export it. Where the browser only saves from a tap, it
+   * resolves to a save the controls run from the next tap.
    */
-  onExportDrift?: (arrangement: DriftArrangement) => Promise<void>;
+  onExportDrift?: (
+    arrangement: DriftArrangement,
+  ) => Promise<void | (() => Promise<void>)>;
 }
 
 /** One scrap where the drift has it, in the stage's own pixels. */
@@ -175,7 +178,7 @@ export interface DriftArrangement {
   scraps: DriftPlacement[];
 }
 
-type DriftExportStep = "idle" | "exporting" | "failed";
+type DriftExportStep = "idle" | "exporting" | "ready" | "failed";
 
 export type ScrapView = "drift" | "archive";
 export type ScrapDisplay = "pile" | "grid";
@@ -2255,6 +2258,8 @@ export function ScrapCollage({
   const [controlsExpanded, setControlsExpanded] = useState(true);
   const [shuffleIndex, setShuffleIndex] = useState(0);
   const [exportStep, setExportStep] = useState<DriftExportStep>("idle");
+  /** The finished picture waiting for a tap to save it, on a touch browser. */
+  const pendingSaveRef = useRef<(() => Promise<void>) | null>(null);
   const [failedScraps, setFailedScraps] = useState<Set<string>>(
     () => new Set(),
   );
@@ -3113,10 +3118,22 @@ export function ScrapCollage({
 
   /** Hands the drift as it stands to the page to save, said out loud if it fails. */
   const exportDrift = async () => {
+    const pendingSave = pendingSaveRef.current;
+    if (pendingSave) {
+      pendingSaveRef.current = null;
+      try {
+        await pendingSave();
+        setExportStep("idle");
+      } catch (error) {
+        console.error("[scraps] could not save the drift picture", error);
+        setExportStep("failed");
+      }
+      return;
+    }
     if (!onExportDrift || archiveMode || layout.length === 0) return;
     setExportStep("exporting");
     try {
-      await onExportDrift({
+      const save = await onExportDrift({
         width: containerSize.width,
         height: containerSize.height,
         scraps: layout.map(
@@ -3131,6 +3148,11 @@ export function ScrapCollage({
           }),
         ),
       });
+      if (save) {
+        pendingSaveRef.current = save;
+        setExportStep("ready");
+        return;
+      }
       setExportStep("idle");
     } catch (error) {
       console.error("[scraps] could not export the drift", error);
@@ -3298,6 +3320,8 @@ export function ScrapCollage({
                       >
                         {exportStep === "exporting" ? (
                           "exporting..."
+                        ) : exportStep === "ready" ? (
+                          "tap to save"
                         ) : exportStep === "failed" ? (
                           "could not export"
                         ) : (

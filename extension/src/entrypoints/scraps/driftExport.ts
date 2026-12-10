@@ -14,7 +14,7 @@ import { madeOn } from "./CollageMat";
 import { collageExportName } from "./collageFile";
 import { FULL_CROP } from "./collageGeometry";
 import type { CollagePiece } from "./collageRecord";
-import { downloadFile } from "./ExportReady";
+import { downloadFile, saveFromTap } from "./ExportReady";
 import { frameExport } from "./frameExport";
 
 /** The scraps page's own paper, so the picture matches what was on screen. */
@@ -51,13 +51,28 @@ export function driftCaption(count: number, at: number) {
 }
 
 /**
+ * Whether a save has to wait for a fresh tap. A touch browser only saves or
+ * shares a file straight from a tap, and the bake outlasts the one that
+ * started it, so there the finished file waits for a second tap.
+ */
+export function savesFromTap(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(pointer: coarse)").matches
+  );
+}
+
+/**
  * Draws the arrangement and hands it to the browser as a download. A scrap
  * whose picture cannot be fetched again is left out rather than failing the
  * whole export, since the arrangement is the page's, not one the person made.
+ * Where a save needs a fresh tap, the finished file comes back as a save to
+ * run from that tap instead.
  */
 export async function exportDrift(
   arrangement: DriftArrangement,
-): Promise<void> {
+): Promise<void | (() => Promise<void>)> {
   const frame = { width: arrangement.width, height: arrangement.height };
   const pieces = driftPieces(arrangement);
   const prepared = (
@@ -87,5 +102,7 @@ export async function exportDrift(
   const picture = await canvasPng(canvas, "The scraps produced no image");
   const now = Date.now();
   const file = await frameExport(picture, driftCaption(prepared.length, now));
-  downloadFile(file, `${collageExportName(DRIFT_TITLE, new Date(now))}.jpg`);
+  const name = `${collageExportName(DRIFT_TITLE, new Date(now))}.jpg`;
+  if (savesFromTap()) return () => saveFromTap(file, name);
+  downloadFile(file, name);
 }

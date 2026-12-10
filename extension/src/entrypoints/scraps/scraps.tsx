@@ -628,7 +628,7 @@ export function ScrapsPage() {
             }
             onExportDrift={async (arrangement) => {
               const { exportDrift } = await import("./driftExport");
-              await exportDrift(arrangement);
+              return exportDrift(arrangement);
             }}
             searchTools={
               meaning.supported ? (
