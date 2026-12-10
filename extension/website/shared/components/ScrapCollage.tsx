@@ -1376,6 +1376,16 @@ export const COLLAGE_STYLES = `
     font-size: 12px;
   }
 
+  .scrap-collage__filter--icon {
+    width: 28px;
+    padding: 0;
+  }
+
+  .scrap-collage__export-mark {
+    font-size: 14px;
+    line-height: 1;
+  }
+
   .scrap-collage__controls-spacer {
     flex: 1 1 auto;
   }
@@ -3396,18 +3406,30 @@ export function ScrapCollage({
                     {onExportDrift && (
                       <button
                         type="button"
-                        className="scrap-collage__filter"
-                        title="Save these scraps as a picture"
+                        className={`scrap-collage__filter${
+                          exportStep === "idle"
+                            ? " scrap-collage__filter--icon"
+                            : ""
+                        }`}
+                        aria-label="Export as a picture"
+                        title="Export as a picture"
                         disabled={
                           exportStep === "exporting" || layout.length === 0
                         }
                         onClick={() => void exportDrift()}
                       >
-                        {exportStep === "exporting"
-                          ? "exporting..."
-                          : exportStep === "failed"
-                            ? "could not export"
-                            : "export"}
+                        {exportStep === "exporting" ? (
+                          "exporting..."
+                        ) : exportStep === "failed" ? (
+                          "could not export"
+                        ) : (
+                          <span
+                            className="scrap-collage__export-mark"
+                            aria-hidden="true"
+                          >
+                            ⤓
+                          </span>
+                        )}
                       </button>
                     )}
                     <button
