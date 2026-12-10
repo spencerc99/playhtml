@@ -11,6 +11,13 @@ import React, {
 import { headingDisplayFontSize, type ScrapItem } from "./ScrapCollage";
 import { useScrapImageSrc } from "../utils/scrapImageSource";
 import { buttonIconStyle } from "../utils/buttonIcon";
+import { scrapEncounters } from "../utils/scrapArchiveOrder";
+
+function formatSeenCount(count: number): string {
+  if (count === 1) return "once";
+  if (count === 2) return "twice";
+  return `${count} times`;
+}
 
 /** Fraction of the viewport's smaller dimension the lifted scrap fills. */
 const LIFTED_VIEWPORT_FRACTION = 0.55;
@@ -845,6 +852,7 @@ export function ScrapLightbox({
   const title = item.pageTitle.trim();
   const rows: ProvenanceRow[] = [
     { label: "collected", value: formatCollectedMoment(item.ts) },
+    { label: "seen", value: formatSeenCount(scrapEncounters(item)) },
     ...kindDetailRows(item),
   ];
 
@@ -930,13 +938,17 @@ export function ScrapLightbox({
               </div>
             )}
           </div>
-          {item.kind === "image" && item.sources && item.sources.length > 0 && (
+          {item.sources && item.sources.length > 0 && (
             <section
               className="scrap-lightbox__places"
-              aria-label="Places this photo was found"
+              aria-label={`Places this ${item.kind === "image" ? "photo" : "scrap"} was found`}
             >
               <h3>Encounter history</h3>
-              <p>Newest first · one saved visit per place per day</p>
+              <p>
+                {item.kind === "image"
+                  ? "Newest first · one saved visit per place per day"
+                  : "Newest first · one saved visit per day"}
+              </p>
               <div
                 className="scrap-lightbox__timeline"
                 tabIndex={0}

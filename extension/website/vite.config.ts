@@ -13,6 +13,8 @@ import { glob } from "glob";
 const DEV_ONLY_PAGES = [
   // Reads a gitignored local scraps export.
   "scraps-strip-dev",
+  // Frame-time bench for the page overlay's trails; a tool, not a page.
+  "trails-bench",
 ];
 
 // https://vitejs.dev/config/

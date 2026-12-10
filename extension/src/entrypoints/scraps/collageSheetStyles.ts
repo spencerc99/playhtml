@@ -132,6 +132,7 @@ export const PIECE_MATERIAL_STYLES = `
     position: absolute;
     overflow: hidden;
     transform-origin: center;
+    -webkit-user-select: none;
     user-select: none;
   }
 

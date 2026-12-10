@@ -231,6 +231,7 @@ function toScrapRecord(event: CollectionEvent): ScrapRecord | undefined {
     domain: event.domain,
     pageUrl: event.meta.url,
     ts: event.ts,
+    encounterDay: scrapEncounterDay(event.ts, event.meta.tz),
     pageTitle: data.pageTitle,
     ...(data.faviconUrl ? { faviconUrl: data.faviconUrl } : {}),
     ...(data.position ? { position: data.position } : {}),
@@ -242,7 +243,6 @@ function toScrapRecord(event: CollectionEvent): ScrapRecord | undefined {
         ...base,
         kind: data.kind,
         src: data.src,
-        encounterDay: scrapEncounterDay(event.ts, event.meta.tz),
         ...(data.contentHash ? { contentHash: data.contentHash } : {}),
         ...(data.alt ? { alt: data.alt } : {}),
         naturalWidth: data.naturalWidth,
@@ -1073,7 +1073,7 @@ export default defineBackground(() => {
 
     if (message.type === 'GET_SCRAP_COUNT') {
       store
-        .countEventsOfType('element')
+        .countDistinctScraps()
         .then((total) => reply({ total }))
         .catch((e) => {
           console.error('[Background] GET_SCRAP_COUNT error:', e)

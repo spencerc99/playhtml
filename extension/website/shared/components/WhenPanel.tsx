@@ -100,7 +100,7 @@ export const WhenPanel: React.FC<WhenPanelProps> = ({
   const meta = [
     days
       ? `${dayRangeLength(days)} ${dayRangeLength(days) === 1 ? "day" : "days"} · ${tracedDays} traced`
-      : `${tracedDays} days traced`,
+      : `${tracedDays} ${tracedDays === 1 ? "day" : "days"} traced`,
     timeOfDay ? `${describeTimeOfDay(timeOfDay)} only` : null,
   ]
     .filter(Boolean)

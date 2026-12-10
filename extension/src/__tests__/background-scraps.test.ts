@@ -174,6 +174,7 @@ describe("background scrap queries", () => {
           domain: "example.com",
           pageUrl: "https://example.com/cursor",
           ts: 400,
+          encounterDay: "1969-12-31",
           pageTitle: "Cursor page",
           url: "data:image/png;base64,AAAA",
           hotspotX: 2,
@@ -188,6 +189,7 @@ describe("background scrap queries", () => {
           domain: "example.com",
           pageUrl: "https://example.com/heading",
           ts: 350,
+          encounterDay: "1969-12-31",
           pageTitle: "Heading page",
           position: headingPosition,
           text: "What the tide left behind",
@@ -201,6 +203,7 @@ describe("background scrap queries", () => {
           domain: "example.com",
           pageUrl: "https://example.com/svg",
           ts: 300,
+          encounterDay: "1969-12-31",
           pageTitle: "SVG page",
           markup: '<svg viewBox="0 0 24 24"/>',
           width: 24,
@@ -215,6 +218,7 @@ describe("background scrap queries", () => {
           domain: "example.com",
           pageUrl: "https://example.com/button",
           ts: 200,
+          encounterDay: "1969-12-31",
           pageTitle: "Button page",
           text: "Keep this",
           styles: buttonStyles,
@@ -393,11 +397,11 @@ describe("background scrap queries", () => {
 
 
   it("counts every scrap from the index for the new-tab card", async () => {
-    const countEventsOfType = vi.fn().mockResolvedValue(4321);
+    const countDistinctScraps = vi.fn().mockResolvedValue(4321);
     const onMessageAddListener = vi.fn();
 
     vi.doMock("../storage/LocalEventStore", () => ({
-      LocalEventStore: vi.fn(() => ({ countEventsOfType })),
+      LocalEventStore: vi.fn(() => ({ countDistinctScraps })),
     }));
     vi.doMock("../storage/sync", () => ({ uploadEvents: vi.fn() }));
     vi.doMock("../storage/restore", () => ({ restoreEventsFromServer: vi.fn() }));
@@ -437,7 +441,7 @@ describe("background scrap queries", () => {
       expect(listener({ type: "GET_SCRAP_COUNT" }, {}, resolve)).toBe(true);
     });
 
-    expect(countEventsOfType).toHaveBeenCalledWith("element");
+    expect(countDistinctScraps).toHaveBeenCalled();
     expect(response).toEqual({ total: 4321 });
   });
 });

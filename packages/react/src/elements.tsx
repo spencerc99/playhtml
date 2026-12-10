@@ -11,7 +11,8 @@ import {
 } from "playhtml";
 import * as React from "react";
 import { useEffect, useId, useState } from "react";
-import { CanPlayElement, WithPlayOptionalProps } from ".";
+import { CanPlayElement } from "./CanPlayElement";
+import type { WithPlayOptionalProps } from "./CanPlayElement";
 import { SingleChildOrPlayable, renderSingleChildOrPlayable, requireDefaultValue } from "./utils";
 
 function capabilityDefaults<T, U, V>(initializer: ElementInitializer<T, U, V>) {

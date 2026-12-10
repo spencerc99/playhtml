@@ -508,7 +508,7 @@ describe("LocalEventStore aggregates", () => {
 
     const upgradedDatabase = await new Promise<IDBDatabase>(
       (resolve, reject) => {
-        const request = fakeIndexedDB.open(DB_NAME, 16);
+        const request = fakeIndexedDB.open(DB_NAME, 17);
         request.onsuccess = () => resolve(request.result);
         request.onerror = () => reject(request.error);
       },
@@ -1752,6 +1752,103 @@ describe("LocalEventStore pending uploads", () => {
     ]);
   });
 
+  it("reads a page's newest events of one type without counting other types", async () => {
+    const store = createStore();
+    const at = (id: string, type: CollectionEvent["type"], ts: number, url = "https://example.com/page") => ({
+      ...contentScriptEvent(id, type),
+      ts,
+      meta: { ...contentScriptEvent(id, type).meta, url },
+    });
+    await store.addEvents([
+      ...Array.from({ length: 50 }, (_, i) => at(`scroll-${i}`, "viewport", 100 + i)),
+      at("cursor-1", "cursor", 10),
+      at("cursor-2", "cursor", 20),
+      at("cursor-3", "cursor", 30),
+      at("cursor-4", "cursor", 40),
+      at("other-page", "cursor", 50, "https://example.com/other"),
+      at("other-site", "cursor", 60, "https://elsewhere.example/page"),
+    ]);
+
+    const page = await store.queryByUrl("https://example.com/page#section", {
+      type: "cursor",
+      limit: 3,
+    });
+    const site = await store.queryByDomain("example.com", {
+      type: "cursor",
+      limit: 3,
+    });
+    const everyOnPage = await store.queryByUrl("https://example.com/page", {
+      type: "cursor",
+    });
+    const window = await store.queryByUrl("https://example.com/page", {
+      type: "cursor",
+      startTs: 20,
+      endTs: 30,
+    });
+
+    expect(page.map(({ id }) => id)).toEqual(["cursor-2", "cursor-3", "cursor-4"]);
+    expect(site.map(({ id }) => id)).toEqual(["cursor-3", "cursor-4", "other-page"]);
+    expect(everyOnPage.map(({ id }) => id)).toEqual([
+      "cursor-1",
+      "cursor-2",
+      "cursor-3",
+      "cursor-4",
+    ]);
+    expect(window.map(({ id }) => id)).toEqual(["cursor-2", "cursor-3"]);
+  });
+
+  it("fills the newest-of-type lookup from version 15 history after upgrading", async () => {
+    const database = await openScrapDatabase(
+      [
+        { ...event("older", "cursor"), ts: 1_000 },
+        { ...event("newer", "cursor"), ts: 2_000 },
+        { ...event("scroll", "viewport"), ts: 3_000 },
+      ],
+      15,
+    );
+    database.close();
+
+    const store = createStore();
+    // Before the background fill reaches the end, reads walk the page.
+    const beforeFill = await store.queryByUrl("https://example.com/page", {
+      type: "cursor",
+    });
+    expect(beforeFill.map(({ id }) => id).sort()).toEqual(["newer", "older"]);
+
+    await store.ensureEventKeysBackfilled();
+    const page = await store.queryByUrl("https://example.com/page", {
+      type: "cursor",
+      limit: 1,
+    });
+    const site = await store.queryByDomain("example.com", {
+      type: "cursor",
+      limit: 5,
+    });
+
+    expect(page.map(({ id }) => id)).toEqual(["newer"]);
+    expect(site.map(({ id }) => id)).toEqual(["older", "newer"]);
+  });
+
+  it("leaves deleted events out of newest-of-type reads", async () => {
+    const store = createStore();
+    await store.addEvents([
+      { ...contentScriptEvent("kept", "element"), ts: 1, data: { kind: "image", src: "https://a.example/1.png", naturalWidth: 100, naturalHeight: 100, pageTitle: "A" } },
+      { ...contentScriptEvent("removed", "element"), ts: 2, data: { kind: "image", src: "https://a.example/2.png", naturalWidth: 100, naturalHeight: 100, pageTitle: "A" } },
+    ]);
+    await store.deleteScrapEvents(["removed"]);
+
+    const page = await store.queryByUrl("https://example.com/page", {
+      type: "element",
+      limit: 5,
+    });
+    expect(page.map(({ id }) => id)).toEqual(["kept"]);
+
+    await store.clearAll();
+    expect(
+      await store.queryByDomain("example.com", { type: "element", limit: 5 }),
+    ).toEqual([]);
+  });
+
   it("scopes page portrait cursor events by URL while domain portraits keep the domain", async () => {
     const store = createStore();
     const siblingPage = {
@@ -2050,6 +2147,28 @@ describe("LocalEventStore scrap deduplication", () => {
       "example-first",
       "other-domain",
     ]);
+  });
+
+  it("keeps a button once per day, on any page, so repeat days count", async () => {
+    const store = createStore();
+    const day = Date.UTC(2026, 10, 19, 20);
+
+    await store.addEvents([
+      { ...buttonScrapEvent("monday"), ts: day },
+      {
+        ...buttonScrapEvent("monday-other-page", "https://example.com/other"),
+        ts: day + 60_000,
+      },
+      { ...buttonScrapEvent("tuesday"), ts: day + 86_400_000 },
+    ]);
+
+    const scraps = await store.queryByType("element");
+    expect(scraps.map((storedEvent) => storedEvent.id).sort()).toEqual([
+      "monday",
+      "tuesday",
+    ]);
+    expect(await store.countEventsOfType("element")).toBe(2);
+    expect(await store.countDistinctScraps()).toBe(1);
   });
 
   it("serializes concurrent canonical checks and writes", async () => {

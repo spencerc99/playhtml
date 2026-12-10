@@ -9,6 +9,12 @@ import {
   type FilterMode,
   type TrailSource,
 } from "../storage/historyLoader";
+import {
+  getCachedTrails,
+  sameTrails,
+  setCachedTrails,
+  trailsCacheKey,
+} from "../storage/trailsCache";
 import { isFeatureEnabled } from "../features/featureAccess";
 import { VERBOSE } from "../config";
 import type { CollectionEvent, CollectionEventType } from "../collectors/types";
@@ -19,6 +25,7 @@ import {
   pagePortraitFilename,
 } from "../utils/portraitExport";
 import { PortraitCard, type PortraitCardProps } from "./PortraitCard";
+import { PaperGrainLayer } from "./PaperGrainLayer";
 import { usePhoneLayout } from "../entrypoints/scraps/phoneLayout";
 
 // Import visualization components from movement
@@ -236,9 +243,26 @@ export function HistoricalOverlay({
       );
 
     let cancelled = false;
+    const cacheKey = trailsCacheKey({
+      source,
+      mode: actualMode,
+      currentUrl,
+      types: requestedTypes,
+      forceServerBackfill,
+    });
+    // Trails this tab already loaded show at once; the read below refreshes
+    // them and only replaces them when something changed.
+    const cached = getCachedTrails(cacheKey);
     const loadData = async () => {
-      setLoading(true);
-      setError(null);
+      if (cached) {
+        setEvents(cached);
+        setLoadedSource(source);
+        setError(null);
+        setLoading(false);
+      } else {
+        setLoading(true);
+        setError(null);
+      }
 
       try {
         const historicalEvents = await loadHistoricalData(
@@ -257,7 +281,10 @@ export function HistoricalOverlay({
           console.log(
             `[HistoricalOverlay] Loaded ${historicalEvents.length} total events`,
           );
-        setEvents(historicalEvents);
+        setCachedTrails(cacheKey, historicalEvents);
+        if (!cached || !sameTrails(cached, historicalEvents)) {
+          setEvents(historicalEvents);
+        }
         setLoadedSource(source);
         setLoading(false);
       } catch (err) {
@@ -282,6 +309,7 @@ export function HistoricalOverlay({
     visible,
     currentUrl,
     filterMode,
+    actualMode,
     requestedTypes,
     forceServerBackfill,
     source,
@@ -1106,53 +1134,8 @@ export function HistoricalOverlay({
         </div>
       )}
 
-      {/* RISO paper texture overlay */}
-      <svg
-        width="100%"
-        height="100%"
-        className="riso-pattern"
-        style={{
-          position: "absolute",
-          inset: 0,
-          opacity: 0.7,
-          pointerEvents: "none",
-          mixBlendMode: "multiply",
-        }}
-      >
-        <defs>
-          <filter id="overlay-noise">
-            <feTurbulence
-              type="fractalNoise"
-              baseFrequency="0.9"
-              numOctaves="3"
-              stitchTiles="stitch"
-            />
-            <feColorMatrix
-              type="matrix"
-              values="1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 2 -1"
-            />
-          </filter>
-          <filter id="overlay-grain">
-            <feTurbulence
-              type="turbulence"
-              baseFrequency="0.5"
-              numOctaves="2"
-              stitchTiles="stitch"
-            />
-            <feColorMatrix type="saturate" values="0" />
-            <feComponentTransfer>
-              <feFuncA type="discrete" tableValues="0 0.2 0.3 0.4" />
-            </feComponentTransfer>
-          </filter>
-        </defs>
-        <rect width="100%" height="100%" filter="url(#overlay-noise)" />
-        <rect
-          width="100%"
-          height="100%"
-          filter="url(#overlay-grain)"
-          style={{ opacity: 0.3 }}
-        />
-      </svg>
+      {/* RISO paper texture, painted once from a tile (see PaperGrainLayer) */}
+      <PaperGrainLayer />
 
       {/* Loading / empty state for canvas area */}
       {!uiHidden && (loading || events.length === 0) && (
