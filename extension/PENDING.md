@@ -24,3 +24,4 @@ extension/website/public/changelog/media/ and reference them here:
 - Group your scraps archive by site, day or kind, sort by the ones you see most, and see how many times you came across each button, heading and icon.
 - In Safari, exporting a collage picture now saves both the front and the back, and dragging a piece no longer highlights the others.
 - Scraps now only save buttons that look like buttons, and keep their icons on the side they were on.
+- Save the drifting scraps on the scraps page as a picture. Shuffle and save are now icons in the controls, and stay at hand when the controls are hidden.
