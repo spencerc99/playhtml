@@ -123,8 +123,10 @@ const ColorController = withSharedState(
               <summary>history</summary>
               <table>
                 <thead>
-                  <th>color</th>
-                  <th>date</th>
+                  <tr>
+                    <th>color</th>
+                    <th>date</th>
+                  </tr>
                 </thead>
                 <tbody>
                   {colorsReversed.map(({ color, timestamp }) => (
@@ -156,16 +158,16 @@ const ColorController = withSharedState(
         </div>
       </div>
     );
-  }
+  },
 );
 
 // Website with a shared color.
 mountExperimentBadge({ experiment: "EX-01" });
 
 ReactDOM.createRoot(
-  document.getElementById("reactContent") as HTMLElement
+  document.getElementById("reactContent") as HTMLElement,
 ).render(
   <PlayProvider initOptions={{ cursors: { enabled: true } }}>
     <ColorController></ColorController>
-  </PlayProvider>
+  </PlayProvider>,
 );

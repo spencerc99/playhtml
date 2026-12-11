@@ -15,7 +15,7 @@ const NumCursors = 50;
 
 export function Cursors() {
   return (
-    <div>
+    <div className="cursorLayer" aria-hidden="true">
       {Array.from({ length: NumCursors }).map((_, i) => {
         const distanceX =
           Math.random() * 400 + 200 * (Math.random() > 0.5 ? 1 : -1);
