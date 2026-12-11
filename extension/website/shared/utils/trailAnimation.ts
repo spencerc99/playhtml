@@ -2,6 +2,37 @@
 // ABOUTME: Keeps hot animation-loop calculations testable and allocation-light.
 
 import { getStroke } from "perfect-freehand";
+import { pathLength } from "./trailSequence";
+
+// A trail draws over its real duration, clamped so a flick still reads and a
+// long idle span doesn't take minutes. Sparse samples (250ms, 15px apart) can
+// sit hundreds of pixels apart, so the draw also never outruns a readable
+// speed or spends less than a frame or two on one rendered segment: without
+// these floors a fast trail lands in one step, all at once.
+export const MIN_DRAW_MS = 600;
+export const MAX_DRAW_MS = 30000;
+export const MAX_DRAW_SPEED_PX_PER_SECOND = 600;
+export const MIN_DRAW_MS_PER_SEGMENT = 32;
+
+/**
+ * How long a trail takes to draw, from its rendered points (already split into
+ * short segments) and its real duration.
+ */
+export function getPacedDrawDuration(
+  points: Array<{ x: number; y: number }>,
+  realDurationMs: number,
+): number {
+  const spatialDuration =
+    (pathLength(points) / MAX_DRAW_SPEED_PX_PER_SECOND) * 1000;
+  const segmentDuration =
+    Math.max(0, points.length - 1) * MIN_DRAW_MS_PER_SEGMENT;
+  return Math.max(
+    MIN_DRAW_MS,
+    Math.min(MAX_DRAW_MS, realDurationMs),
+    spatialDuration,
+    segmentDuration,
+  );
+}
 
 export interface FinishedTrailOrderEntry {
   originalIndex: number;

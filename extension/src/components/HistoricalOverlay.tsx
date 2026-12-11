@@ -1165,6 +1165,7 @@ export function HistoricalOverlay({
               timeRange={timeRange}
               showClickRipples={!settings.showCursorClicks}
               windowSize={settings.maxConcurrentTrails * 3}
+              keepFinishedTrails
               documentSpace={settings.documentSpace}
               soundEngine={soundEnabled ? soundEngine : null}
               settings={{
