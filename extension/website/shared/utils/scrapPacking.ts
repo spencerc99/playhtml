@@ -466,7 +466,18 @@ function packPieces(
     let visitFloor = 0;
 
     for (const piece of sized) {
-      const size = toCells(0, 0, piece.width, piece.height, halfGap);
+      // A tilted scrap's corners reach past its own box, so reserve the box
+      // that holds it once turned and center the scrap inside it.
+      const rotation =
+        (seeded(options.seed, piece.item.key, 2) * 2 - 1) * options.tilt;
+      const turn = (Math.abs(rotation) * Math.PI) / 180;
+      const footWidth = Math.ceil(
+        piece.width * Math.cos(turn) + piece.height * Math.sin(turn),
+      );
+      const footHeight = Math.ceil(
+        piece.width * Math.sin(turn) + piece.height * Math.cos(turn),
+      );
+      const size = toCells(0, 0, footWidth, footHeight, halfGap);
       if (size.columns > grid.columns) {
         throw new Error(`Scrap ${piece.item.id} is wider than the field`);
       }
@@ -550,34 +561,35 @@ function packPieces(
       }
       if (!best) throw new Error(`Scrap ${piece.item.id} found no room`);
 
-      const x: number = best.column * CELL + halfGap;
-      const y: number = best.row * CELL + halfGap;
+      const footX: number = best.column * CELL + halfGap;
+      const footY: number = best.row * CELL + halfGap;
       grid.mark(boxAt(best.column, best.row), Territory.TAKEN, false);
       grid.mark(
-        toCells(x, y, piece.width, piece.height, options.visitGap),
+        toCells(footX, footY, footWidth, footHeight, options.visitGap),
         tag,
         true,
       );
       scraps.push({
         item: piece.item,
         visit,
-        x,
-        y,
+        x: footX + (footWidth - piece.width) / 2,
+        y: footY + (footHeight - piece.height) / 2,
         width: piece.width,
         height: piece.height,
-        rotation:
-          (seeded(options.seed, piece.item.key, 2) * 2 - 1) * options.tilt,
+        rotation,
       });
+      const footRight = footX + footWidth;
+      const footBottom = footY + footHeight;
       bounds = bounds
         ? {
-            left: Math.min(bounds.left, x),
-            top: Math.min(bounds.top, y),
-            right: Math.max(bounds.right, x + piece.width),
-            bottom: Math.max(bounds.bottom, y + piece.height),
+            left: Math.min(bounds.left, footX),
+            top: Math.min(bounds.top, footY),
+            right: Math.max(bounds.right, footRight),
+            bottom: Math.max(bounds.bottom, footBottom),
           }
-        : { left: x, top: y, right: x + piece.width, bottom: y + piece.height };
-      height = Math.max(height, y + piece.height);
-      visitFloor = Math.max(visitFloor, y);
+        : { left: footX, top: footY, right: footRight, bottom: footBottom };
+      height = Math.max(height, footBottom);
+      visitFloor = Math.max(visitFloor, footY);
     }
 
     if (!bounds) throw new Error("A visit had no scraps");

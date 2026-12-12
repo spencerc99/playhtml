@@ -59,12 +59,29 @@ function mixed(count: number): ScrapItem[] {
   );
 }
 
+/** The box a scrap fills once drawn at its tilt, turned about its center. */
+function drawnBounds(scrap: PackedScrap) {
+  const turn = (Math.abs(scrap.rotation) * Math.PI) / 180;
+  const width = scrap.width * Math.cos(turn) + scrap.height * Math.sin(turn);
+  const height = scrap.width * Math.sin(turn) + scrap.height * Math.cos(turn);
+  const centerX = scrap.x + scrap.width / 2;
+  const centerY = scrap.y + scrap.height / 2;
+  return {
+    left: centerX - width / 2,
+    top: centerY - height / 2,
+    right: centerX + width / 2,
+    bottom: centerY + height / 2,
+  };
+}
+
 function overlaps(a: PackedScrap, b: PackedScrap): boolean {
+  const one = drawnBounds(a);
+  const two = drawnBounds(b);
   return (
-    a.x < b.x + b.width - 0.5 &&
-    b.x < a.x + a.width - 0.5 &&
-    a.y < b.y + b.height - 0.5 &&
-    b.y < a.y + a.height - 0.5
+    one.left < two.right - 0.5 &&
+    two.left < one.right - 0.5 &&
+    one.top < two.bottom - 0.5 &&
+    two.top < one.bottom - 0.5
   );
 }
 
@@ -106,10 +123,12 @@ describe("packField", () => {
   it("keeps every scrap inside the field's width, with none overlapping", () => {
     const { scraps } = packField(mixed(160), field);
     expect(scraps).toHaveLength(160);
+    expect(scraps.some((scrap) => Math.abs(scrap.rotation) > 2)).toBe(true);
     for (const scrap of scraps) {
-      expect(scrap.x).toBeGreaterThanOrEqual(-0.01);
-      expect(scrap.y).toBeGreaterThanOrEqual(-0.01);
-      expect(scrap.x + scrap.width).toBeLessThanOrEqual(field.width + 0.01);
+      const drawn = drawnBounds(scrap);
+      expect(drawn.left).toBeGreaterThanOrEqual(-0.01);
+      expect(drawn.top).toBeGreaterThanOrEqual(-0.01);
+      expect(drawn.right).toBeLessThanOrEqual(field.width + 0.01);
     }
     for (let i = 0; i < scraps.length; i += 1) {
       for (let j = i + 1; j < scraps.length; j += 1) {

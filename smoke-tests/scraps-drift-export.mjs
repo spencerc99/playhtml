@@ -308,21 +308,29 @@ try {
     .locator(".scraps-stage")
     .evaluate((element) => element.getBoundingClientRect().toJSON());
   const scroller = page.locator(".scrap-collage__scroll");
+  // Measure each scrap as drawn, tilt included, in field coordinates. The
+  // pointer sits off the field so no scrap is lifted by hover.
+  await page.mouse.move(2, 2);
   const packedBoxes = () =>
-    tiles.evaluateAll((elements) =>
-      elements.map((element) => ({
-        key: element.dataset.scrapKey,
-        left: element.offsetLeft,
-        top: element.offsetTop,
-        width: element.offsetWidth,
-        height: element.offsetHeight,
-        packed: element.classList.contains("scrap-collage__tile--packed"),
-      })),
-    );
+    tiles.evaluateAll((elements) => {
+      const field = document.querySelector(".scrap-collage__scroll");
+      const origin = field.getBoundingClientRect();
+      return elements.map((element) => {
+        const rect = element.getBoundingClientRect();
+        return {
+          key: element.dataset.scrapKey,
+          left: rect.left - origin.left + field.scrollLeft,
+          top: rect.top - origin.top + field.scrollTop,
+          width: rect.width,
+          height: rect.height,
+          packed: element.classList.contains("scrap-collage__tile--packed"),
+        };
+      });
+    });
   const checkPacking = (boxes) => {
     assert.ok(boxes.length > 0 && boxes.every((box) => box.packed));
     for (const box of boxes) {
-      assert.ok(box.left >= 0 && box.top >= 0, "packed scrap off the field");
+      assert.ok(box.left >= -1 && box.top >= -1, "packed scrap off the field");
       assert.ok(
         box.left + box.width <= stage.width + 1,
         "packed scrap past the right edge",
