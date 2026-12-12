@@ -175,6 +175,15 @@ export function recordedSize(
   }
 }
 
+function isUsableSize(size: { width: number; height: number }): boolean {
+  return (
+    Number.isFinite(size.width) &&
+    Number.isFinite(size.height) &&
+    size.width > 0 &&
+    size.height > 0
+  );
+}
+
 /**
  * How big a scrap is drawn: its recorded size with the long edge flattened by
  * `squash`, scaled, nudged a little per scrap, and kept between the bounds.
@@ -185,12 +194,7 @@ export function drawnSize(
   options: PackOptions,
 ): { width: number; height: number } {
   const recorded = recordedSize(item, options.measureText);
-  if (
-    !Number.isFinite(recorded.width) ||
-    !Number.isFinite(recorded.height) ||
-    recorded.width <= 0 ||
-    recorded.height <= 0
-  ) {
+  if (!isUsableSize(recorded)) {
     throw new Error(`Scrap ${item.id} has no usable size`);
   }
   if ((item.kind === "button" || item.kind === "heading") && options.wordSize) {
@@ -716,10 +720,15 @@ export function packField(
   items: readonly ScrapItem[],
   options: FieldOptions,
 ): Packing {
-  if (items.length === 0 || options.width <= 0) {
+  // A scrap saved without a size can't be placed; leave it out rather than
+  // fail the whole field.
+  const placeable = items.filter((item) =>
+    isUsableSize(recordedSize(item, options.measureText)),
+  );
+  if (placeable.length === 0 || options.width <= 0) {
     return { scraps: [], visits: [], height: 0 };
   }
-  return packScraps(items, {
+  return packScraps(placeable, {
     ...DEFAULT_PACK_OPTIONS,
     width: options.width,
     seed: options.seed,

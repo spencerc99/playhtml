@@ -2595,7 +2595,8 @@ export function ScrapCollage({
   );
   const archiveScraps = archiveOrder.items;
   const packedItems = useMemo(
-    () => [...filteredUniqueItems].sort((a, b) => b.ts - a.ts),
+    () =>
+      filteredUniqueItems.filter(isRenderableScrap).sort((a, b) => b.ts - a.ts),
     [filteredUniqueItems],
   );
   /** How far into history the packed field has packed so far. */

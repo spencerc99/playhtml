@@ -164,6 +164,13 @@ describe("packField", () => {
     expect(words).toMatchObject({ width: 260, height: 44 });
   });
 
+  it("leaves out scraps saved without a size instead of failing", () => {
+    const items = [image(999, 0, [0, 0]), ...mixed(20)];
+    const { scraps } = packField(items, field);
+    expect(scraps).toHaveLength(20);
+    expect(scraps.map((scrap) => scrap.item.id)).not.toContain("scrap_999");
+  });
+
   it("lays out the same scraps the same way every time", () => {
     expect(packField(mixed(80), field)).toEqual(packField(mixed(80), field));
   });
