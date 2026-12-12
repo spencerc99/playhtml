@@ -1,5 +1,12 @@
 # Change Log
 
+## 2.17.1
+
+### Patch Changes
+
+- f67d15d: In development mode, an element with a non-empty `data-source` and no `id` no longer logs an incorrect warning about a missing ID because it grabs its data from another page.
+- b9f450a: An element with no `id` or `selector-id` used to get different IDs depending on load time and tag type; it now gets one stable hashed id.
+
 ## 2.17.0
 
 ### Minor Changes
