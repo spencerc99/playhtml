@@ -213,12 +213,16 @@ const GROUP_STORAGE_KEY = "scraps-archive-group";
 const SORT_STORAGE_KEY = "scraps-archive-sort";
 /** Outlines that were turned on before grouping existed meant by site. */
 const LEGACY_SOURCES_STORAGE_KEY = "scraps-archive-sources";
-function readGroupBy(): ScrapGroupBy {
+/** The archive's saved grouping; a retired choice reopens ungrouped. */
+export function readGroupBy(): ScrapGroupBy {
   try {
     const stored = localStorage.getItem(GROUP_STORAGE_KEY);
     if (SCRAP_GROUP_OPTIONS.includes(stored as ScrapGroupBy)) {
       return stored as ScrapGroupBy;
     }
+    // Grouping by kind was retired. Anyone who picked it chose grouping
+    // over the older outline switch, so that switch no longer applies.
+    if (stored !== null) return "none";
     return localStorage.getItem(LEGACY_SOURCES_STORAGE_KEY) === "on"
       ? "site"
       : "none";
@@ -247,7 +251,6 @@ const GROUP_LABELS: Record<ScrapGroupBy, string> = {
   none: "no groups",
   site: "by site",
   day: "by day",
-  kind: "by kind",
 };
 const SORT_LABELS: Record<ScrapSort, string> = {
   newest: "newest",
@@ -1153,6 +1156,58 @@ export function buildArchiveSources(
 }
 
 /**
+ * How far below its row's top a group label ends: the outline sits 3px into
+ * the row and its label rises 6px above it, 11px tall.
+ */
+const ARCHIVE_LABEL_BOTTOM = 3 - 6 + 11;
+
+/** The group the archive is scrolled into, for the label pinned above it. */
+export interface ArchivePinnedGroup {
+  /** The group at the top of the view, by its index in the archive order. */
+  group: number;
+  /** The group after it, or null at the last group. */
+  next: number | null;
+  /** Rows between the top of the view and the next group's first row. */
+  rowsToNext: number;
+}
+
+/**
+ * Names the group whose own label has scrolled out of view at the top of the
+ * archive, and how far below the next group starts, so a reader scrolling
+ * through a long group still knows where they are. Null while the group at
+ * the top still shows its own label.
+ */
+export function archivePinnedGroup(
+  visits: readonly number[],
+  width: number,
+  scrollTop: number,
+  display: ScrapDisplay,
+): ArchivePinnedGroup | null {
+  if (visits.length === 0 || width <= 0) return null;
+  const cell = archiveCell(display);
+  const columnCount = Math.max(1, Math.floor(width / cell.width));
+  const row = Math.floor(Math.max(0, scrollTop) / cell.height);
+  const top = Math.min(visits.length - 1, row * columnCount);
+  const group = visits[top];
+  let start = top;
+  while (start > 0 && visits[start - 1] === group) start -= 1;
+  // The group's label straddles the top edge of its first row; it is gone
+  // once the view has scrolled past the label's bottom.
+  const labelBottom =
+    Math.floor(start / columnCount) * cell.height + ARCHIVE_LABEL_BOTTOM;
+  if (scrollTop <= labelBottom) return null;
+  let end = top;
+  while (end + 1 < visits.length && visits[end + 1] === group) end += 1;
+  const next = end + 1 < visits.length ? visits[end + 1] : null;
+  return {
+    group,
+    next,
+    rowsToNext:
+      next === null ? 0 : Math.max(0, Math.floor((end + 1) / columnCount) - row),
+  };
+}
+
+/**
  * Where each slot sits on the shore: the slots are dealt into rows as evenly
  * as the shape allows, and each row spreads its slots across the full width.
  * Unlike a plain grid, no cells are left over at the end of the last row, so
@@ -1562,13 +1617,20 @@ export const COLLAGE_STYLES = `
     pointer-events: none;
   }
 
+  /* The native select covers the whole pill, unseen, so its menu opens at a
+     readable size: browsers draw the menu in the select's own font. */
   .scrap-collage__order-pick select {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
     appearance: none;
     border: 0;
     padding: 0;
-    background: transparent;
-    color: inherit;
-    font: inherit;
+    opacity: 0;
+    font-family: system-ui, sans-serif;
+    font-size: 14px;
     cursor: pointer;
   }
 
@@ -1753,6 +1815,41 @@ export const COLLAGE_STYLES = `
     line-height: 11px;
     letter-spacing: 0.02em;
     white-space: nowrap;
+  }
+
+  /* The group scrolled into, pinned while its own label is out of view,
+     with how far below the next group starts. */
+  .scrap-collage__pinned-group {
+    position: absolute;
+    top: 8px;
+    left: 10px;
+    z-index: 3;
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    max-width: calc(100% - 20px);
+    padding: 4px 9px;
+    border: 1px dashed var(--source-tint);
+    border-radius: 999px;
+    background: rgba(250, 249, 246, 0.94);
+    box-shadow: 0 1px 4px rgba(61, 56, 51, 0.12);
+    color: #827a72;
+    font-family: "Martian Mono", monospace;
+    font-size: 10px;
+    line-height: 1.2;
+    white-space: nowrap;
+    pointer-events: none;
+  }
+
+  .scrap-collage__pinned-current {
+    overflow: hidden;
+    color: var(--source-tint);
+    text-overflow: ellipsis;
+  }
+
+  .scrap-collage__pinned-next {
+    flex: 0 0 auto;
+    font-size: 9px;
   }
 
   .scrap-collage__source-mark {
@@ -2859,6 +2956,18 @@ export function ScrapCollage({
     containerSize.width,
     display,
   ]);
+  const pinnedGroup = useMemo(
+    () =>
+      grouped
+        ? archivePinnedGroup(
+            archiveOrder.groupOf,
+            containerSize.width,
+            archiveScrollTop,
+            display,
+          )
+        : null,
+    [grouped, archiveOrder.groupOf, containerSize.width, archiveScrollTop, display],
+  );
   const chooseGroupBy = (next: ScrapGroupBy) => {
     setGroupBy(next);
     remember(GROUP_STORAGE_KEY, next);
@@ -3639,6 +3748,7 @@ export function ScrapCollage({
                           strokeLinejoin="round"
                         />
                       </svg>
+                      <span aria-hidden="true">{GROUP_LABELS[groupBy]}</span>
                       <select
                         aria-label="Group scraps"
                         value={groupBy}
@@ -3657,6 +3767,23 @@ export function ScrapCollage({
                       className="scrap-collage__order-pick"
                       title="Order the archive"
                     >
+                      {/* Arrows up and down: the sort order mark. */}
+                      <svg
+                        viewBox="0 0 16 16"
+                        width="12"
+                        height="12"
+                        aria-hidden="true"
+                      >
+                        <path
+                          d="M5 13V3M2.5 5.5 5 3l2.5 2.5M11 3v10M8.5 10.5 11 13l2.5-2.5"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.3"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                      <span aria-hidden="true">{SORT_LABELS[sort]}</span>
                       <select
                         aria-label="Sort scraps"
                         value={sort}
@@ -3926,6 +4053,42 @@ export function ScrapCollage({
         </div>
       ) : (
         tiles
+      )}
+      {pinnedGroup && archiveOrder.groups[pinnedGroup.group] && (
+        <div
+          className="scrap-collage__pinned-group"
+          aria-hidden="true"
+          style={
+            {
+              "--source-tint":
+                SOURCE_TINTS[pinnedGroup.group % SOURCE_TINTS.length],
+            } as React.CSSProperties & { "--source-tint": string }
+          }
+        >
+          <span className="scrap-collage__pinned-current">
+            {archiveOrder.groups[pinnedGroup.group].label}
+            {` · ${archiveOrder.groups[pinnedGroup.group].count}`}
+          </span>
+          {pinnedGroup.next !== null &&
+            archiveOrder.groups[pinnedGroup.next] && (
+              <span className="scrap-collage__pinned-next">
+                {"next "}
+                <span
+                  style={{
+                    color:
+                      SOURCE_TINTS[pinnedGroup.next % SOURCE_TINTS.length],
+                  }}
+                >
+                  {archiveOrder.groups[pinnedGroup.next].label}
+                </span>
+                {pinnedGroup.rowsToNext === 0
+                  ? " \u2193"
+                  : ` \u2193 ${pinnedGroup.rowsToNext} ${
+                      pinnedGroup.rowsToNext === 1 ? "row" : "rows"
+                    }`}
+              </span>
+            )}
+        </div>
       )}
       {examining &&
         examinedItem &&

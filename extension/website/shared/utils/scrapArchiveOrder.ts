@@ -1,16 +1,15 @@
 // ABOUTME: Orders the scraps archive: sorts by newest or most seen, then gathers them into groups.
-// ABOUTME: Groups are by site, day or kind, and each scrap carries the index of the group it sits in.
+// ABOUTME: Site groups follow time (runs of one site); day groups gather each calendar day.
 
 import type { ScrapItem } from "../components/ScrapCollage";
 
-export type ScrapGroupBy = "none" | "site" | "day" | "kind";
+export type ScrapGroupBy = "none" | "site" | "day";
 export type ScrapSort = "newest" | "most-seen";
 
 export const SCRAP_GROUP_OPTIONS: readonly ScrapGroupBy[] = [
   "none",
   "site",
   "day",
-  "kind",
 ];
 export const SCRAP_SORT_OPTIONS: readonly ScrapSort[] = ["newest", "most-seen"];
 
@@ -30,13 +29,13 @@ export interface ScrapArchiveOrder {
   groups: ScrapArchiveGroup[];
 }
 
-const KIND_LABELS: Record<ScrapItem["kind"], string> = {
-  image: "photos",
-  button: "buttons",
-  "svg-icon": "icons",
-  heading: "headings",
-  cursor: "cursors",
-};
+/**
+ * How close in time two stretches of one site must be for a short detour to
+ * another site between them to fold in rather than split the site in two.
+ */
+export const SITE_DETOUR_WINDOW_MS = 5 * 60_000;
+/** The most scraps a detour can hold and still be folded around. */
+export const SITE_DETOUR_MAX = 2;
 
 /** How many times a scrap was met: once per page per day for a photo, once per day otherwise. */
 export function scrapEncounters(item: ScrapItem): number {
@@ -89,24 +88,63 @@ function formatDay(dayKey: string, now: number): string {
   return yearDayFormatter.format(date);
 }
 
-function groupKey(item: ScrapItem, groupBy: ScrapGroupBy): string {
-  switch (groupBy) {
-    case "site":
-      return item.domain;
-    case "day":
-      return scrapDayKey(item);
-    case "kind":
-      return item.kind;
-    case "none":
-      return "";
+interface GroupDraft {
+  key: string;
+  members: ScrapItem[];
+}
+
+/**
+ * Site groups for an archive in time order. Each run of scraps from one site
+ * is a group, so nothing is pulled out of order. A short detour (at most
+ * SITE_DETOUR_MAX scraps from another site) inside a visit doesn't split the
+ * visit: when the site comes back within SITE_DETOUR_WINDOW_MS, its scraps
+ * join the run before the detour, and the detour follows it.
+ */
+function siteRuns(sorted: readonly ScrapItem[]): GroupDraft[] {
+  const runs: GroupDraft[] = [];
+  for (const item of sorted) {
+    const last = runs[runs.length - 1];
+    if (last && last.key === item.domain) {
+      last.members.push(item);
+      continue;
+    }
+    const before = runs[runs.length - 2];
+    if (
+      before &&
+      before.key === item.domain &&
+      last.members.length <= SITE_DETOUR_MAX &&
+      Math.abs(before.members[before.members.length - 1].ts - item.ts) <=
+        SITE_DETOUR_WINDOW_MS
+    ) {
+      before.members.push(item);
+      continue;
+    }
+    runs.push({ key: item.domain, members: [item] });
   }
+  return runs;
+}
+
+/** Gathers every scrap with the same key, in the order each key first appears. */
+function gather(
+  sorted: readonly ScrapItem[],
+  keyOf: (item: ScrapItem) => string,
+): GroupDraft[] {
+  const members = new Map<string, ScrapItem[]>();
+  for (const item of sorted) {
+    const key = keyOf(item);
+    const group = members.get(key);
+    if (group) group.push(item);
+    else members.set(key, [item]);
+  }
+  return [...members].map(([key, group]) => ({ key, members: group }));
 }
 
 /**
  * Orders the archive. Scraps sort by `rank` first when given (a search scored
- * by meaning), then newest first or most seen first. Grouping keeps that order
- * inside each group: days run newest first, and sites and kinds run in the
- * order their best scrap reached, so the top of the archive stays the top.
+ * by meaning), then newest first or most seen first. Sorted newest first, site
+ * groups are runs in time (see siteRuns); sorted by how often they were seen
+ * or by meaning, there is no time to keep, so each site gathers in one group
+ * where its best scrap reached. Days always run newest first.
  */
 export function orderScrapArchive(
   items: readonly ScrapItem[],
@@ -132,39 +170,33 @@ export function orderScrapArchive(
   );
   if (groupBy === "none") return { items: sorted, groupOf: [], groups: [] };
 
-  const members = new Map<string, ScrapItem[]>();
-  for (const item of sorted) {
-    const key = groupKey(item, groupBy);
-    const group = members.get(key);
-    if (group) group.push(item);
-    else members.set(key, [item]);
+  const inTimeOrder = sort === "newest" && !(rank && rank.size > 0);
+  let drafts: GroupDraft[];
+  if (groupBy === "site") {
+    drafts = inTimeOrder
+      ? siteRuns(sorted)
+      : gather(sorted, (item) => item.domain);
+  } else {
+    drafts = gather(sorted, scrapDayKey).sort((first, second) =>
+      second.key.localeCompare(first.key),
+    );
   }
-  const keys = [...members.keys()];
-  if (groupBy === "day")
-    keys.sort((first, second) => second.localeCompare(first));
 
   const now = options.now ?? Date.now();
   const ordered: ScrapItem[] = [];
   const groupOf: number[] = [];
-  const groups: ScrapArchiveGroup[] = [];
-  keys.forEach((key, index) => {
-    const group = members.get(key)!;
-    const first = group[0];
-    groups.push({
-      key,
-      label:
-        groupBy === "site"
-          ? key
-          : groupBy === "day"
-            ? formatDay(key, now)
-            : KIND_LABELS[first.kind],
-      count: group.length,
-      first,
-    });
-    for (const item of group) {
+  const groups: ScrapArchiveGroup[] = drafts.map((draft, index) => {
+    for (const item of draft.members) {
       ordered.push(item);
       groupOf.push(index);
     }
+    return {
+      // A site can come back later as a group of its own.
+      key: groupBy === "site" ? `${draft.key}#${index}` : draft.key,
+      label: groupBy === "site" ? draft.key : formatDay(draft.key, now),
+      count: draft.members.length,
+      first: draft.members[0],
+    };
   });
   return { items: ordered, groupOf, groups };
 }
