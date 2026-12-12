@@ -68,7 +68,7 @@
     },
     "extension": {
       "name": "@playhtml/extension",
-      "version": "0.1.31",
+      "version": "0.1.32",
       "dependencies": {
         "@huggingface/transformers": "3.8.1",
         "@playhtml/common": "workspace:*",
@@ -160,7 +160,7 @@
     },
     "packages/common": {
       "name": "@playhtml/common",
-      "version": "0.11.0",
+      "version": "0.12.0",
       "devDependencies": {
         "typescript": "^5.0.2",
         "vite": "^7.1.2",
@@ -179,7 +179,7 @@
     },
     "packages/playhtml": {
       "name": "playhtml",
-      "version": "2.16.0",
+      "version": "2.17.0",
       "dependencies": {
         "@playhtml/common": "workspace:^",
         "@syncedstore/core": "^0.6.0",
@@ -201,7 +201,7 @@
     },
     "packages/react": {
       "name": "@playhtml/react",
-      "version": "3.1.0",
+      "version": "3.2.0",
       "devDependencies": {
         "@testing-library/dom": "^10.4.0",
         "@testing-library/jest-dom": "^6.6.3",
