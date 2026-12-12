@@ -337,6 +337,54 @@ describe("ScrapCollage controls", () => {
     ).toBeNull();
   });
 
+  it("opens packed with scraps saved without a size left out", () => {
+    localStorage.setItem("scraps-drift-layout", "packed");
+    const sizeless: ScrapItem[] = [
+      {
+        id: "no-size",
+        key: "no-size",
+        kind: "image",
+        src: "https://cdn.example/no-size.jpg",
+        naturalWidth: 0,
+        naturalHeight: 0,
+        pageTitle: "Page",
+        domain: "d.example",
+        pageUrl: "https://d.example/",
+        ts: 1_000,
+      },
+      {
+        id: "no-size-icon",
+        key: "no-size-icon",
+        kind: "svg-icon",
+        markup: "<svg></svg>",
+        width: 0,
+        height: 24,
+        pageTitle: "Page",
+        domain: "d.example",
+        pageUrl: "https://d.example/",
+        ts: 1_001,
+      } as ScrapItem,
+    ];
+    act(() => {
+      root.render(
+        <ScrapCollage
+          items={[...sizeless, ...buildItems(40)]}
+          seed={1}
+          showKindFilter
+        />,
+      );
+    });
+    const keys = Array.from(tiles()).map((tile) => tile.dataset.scrapKey);
+    expect(keys.length).toBeGreaterThan(0);
+    expect(
+      Array.from(tiles()).every((tile) =>
+        tile.classList.contains("scrap-collage__tile--packed"),
+      ),
+    ).toBe(true);
+    expect(keys).not.toContain("no-size");
+    expect(keys).not.toContain("no-size-icon");
+  });
+
   it("always piles scraps, with no pile or grid switch", () => {
     localStorage.setItem("scraps-display", "grid");
     render();

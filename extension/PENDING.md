@@ -26,3 +26,4 @@ extension/website/public/changelog/media/ and reference them here:
 - Cursor trails on a page now keep earlier trails on screen, faded underneath the newest ones, and quick movements draw in smoothly instead of flashing on and off.
 - Scraps now only save buttons that look like buttons, and keep their icons on the side they were on.
 - Save the drifting scraps on the scraps page as a picture. Shuffle and save are now icons in the controls, and stay at hand when the controls are hidden.
+- A new packed view lays every scrap side by side at its own size, newest first, and scrolls back through your history.
