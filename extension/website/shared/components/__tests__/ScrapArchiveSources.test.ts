@@ -1,10 +1,11 @@
 // ABOUTME: Verifies how the archive outlines its groups of scraps row by row.
 // ABOUTME: Covers wrapped rows, first-stretch labels, distinct inks, and the pinned group label.
 
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   archivePinnedGroup,
   buildArchiveSources,
+  readGroupBy,
   type ScrapItem,
 } from "../ScrapCollage";
 
@@ -116,6 +117,19 @@ describe("archivePinnedGroup", () => {
     });
   });
 
+  it("pins as soon as the group's own label scrolls out of view", () => {
+    // The first label ends 8px into the archive.
+    expect(archivePinnedGroup(visits, width, 8, "pile")).toBeNull();
+    expect(archivePinnedGroup(visits, width, 9, "pile")).toEqual({
+      group: 0,
+      next: 1,
+      rowsToNext: 4,
+    });
+    expect(archivePinnedGroup(visits, width, 4 * 74 + 9, "pile")?.group).toBe(
+      1,
+    );
+  });
+
   it("has no next group at the end", () => {
     const pinned = archivePinnedGroup(
       [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
@@ -124,5 +138,25 @@ describe("archivePinnedGroup", () => {
       "pile",
     );
     expect(pinned).toEqual({ group: 0, next: null, rowsToNext: 0 });
+  });
+});
+
+describe("readGroupBy", () => {
+  afterEach(() => localStorage.clear());
+
+  it("reopens a retired kind grouping ungrouped, even with the old switch on", () => {
+    localStorage.setItem("scraps-archive-sources", "on");
+    localStorage.setItem("scraps-archive-group", "kind");
+    expect(readGroupBy()).toBe("none");
+  });
+
+  it("still reads the old outline switch as by site when nothing newer was saved", () => {
+    localStorage.setItem("scraps-archive-sources", "on");
+    expect(readGroupBy()).toBe("site");
+  });
+
+  it("keeps a saved grouping", () => {
+    localStorage.setItem("scraps-archive-group", "day");
+    expect(readGroupBy()).toBe("day");
   });
 });

@@ -190,12 +190,16 @@ const GROUP_STORAGE_KEY = "scraps-archive-group";
 const SORT_STORAGE_KEY = "scraps-archive-sort";
 /** Outlines that were turned on before grouping existed meant by site. */
 const LEGACY_SOURCES_STORAGE_KEY = "scraps-archive-sources";
-function readGroupBy(): ScrapGroupBy {
+/** The archive's saved grouping; a retired choice reopens ungrouped. */
+export function readGroupBy(): ScrapGroupBy {
   try {
     const stored = localStorage.getItem(GROUP_STORAGE_KEY);
     if (SCRAP_GROUP_OPTIONS.includes(stored as ScrapGroupBy)) {
       return stored as ScrapGroupBy;
     }
+    // Grouping by kind was retired. Anyone who picked it chose grouping
+    // over the older outline switch, so that switch no longer applies.
+    if (stored !== null) return "none";
     return localStorage.getItem(LEGACY_SOURCES_STORAGE_KEY) === "on"
       ? "site"
       : "none";
@@ -1128,6 +1132,12 @@ export function buildArchiveSources(
   return marks;
 }
 
+/**
+ * How far below its row's top a group label ends: the outline sits 3px into
+ * the row and its label rises 6px above it, 11px tall.
+ */
+const ARCHIVE_LABEL_BOTTOM = 3 - 6 + 11;
+
 /** The group the archive is scrolled into, for the label pinned above it. */
 export interface ArchivePinnedGroup {
   /** The group at the top of the view, by its index in the archive order. */
@@ -1153,14 +1163,16 @@ export function archivePinnedGroup(
   if (visits.length === 0 || width <= 0) return null;
   const cell = archiveCell(display);
   const columnCount = Math.max(1, Math.floor(width / cell.width));
-  // A label straddles its row's top edge, so it is gone once that row has
-  // scrolled up past it.
-  const row = Math.floor((scrollTop + cell.height / 3) / cell.height);
+  const row = Math.floor(Math.max(0, scrollTop) / cell.height);
   const top = Math.min(visits.length - 1, row * columnCount);
   const group = visits[top];
   let start = top;
   while (start > 0 && visits[start - 1] === group) start -= 1;
-  if (Math.floor(start / columnCount) >= row) return null;
+  // The group's label straddles the top edge of its first row; it is gone
+  // once the view has scrolled past the label's bottom.
+  const labelBottom =
+    Math.floor(start / columnCount) * cell.height + ARCHIVE_LABEL_BOTTOM;
+  if (scrollTop <= labelBottom) return null;
   let end = top;
   while (end + 1 < visits.length && visits[end + 1] === group) end += 1;
   const next = end + 1 < visits.length ? visits[end + 1] : null;
