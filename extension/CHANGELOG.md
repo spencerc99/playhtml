@@ -1,5 +1,17 @@
 # @playhtml/extension
 
+## 0.1.32 (2026-12-12)
+
+- Trails on pages and sites you have visited a lot now open right away instead of sitting on "loading..." for minutes. The first time after updating, the extension spends a few minutes in the background getting your history ready.
+- Cursor trails on a page now play smoothly in Safari instead of stuttering.
+- Group your scraps archive by site, day or kind, sort by the ones you see most, and see how many times you came across each button, heading and icon.
+- In Safari, exporting a collage picture now saves both the front and the back, and dragging a piece no longer highlights the others.
+- Cursor trails on a page now keep earlier trails on screen, faded underneath the newest ones, and quick movements draw in smoothly instead of flashing on and off.
+- Scraps now only save buttons that look like buttons, and keep their icons on the side they were on.
+- Save the drifting scraps on the scraps page as a picture. Shuffle and save are now icons in the controls, and stay at hand when the controls are hidden.
+- A new packed view lays every scrap side by side at its own size, newest first, and scrolls back through your history.
+
+
 ## 0.1.31 (2026-11-18)
 
 - Privacy toggles: Turn we were online off on any site from the popup, or keep what it collects there just for you. Sites you turned off are listed in Settings, where you can also add one. You can also delete data collected from a site you turned off, on your computer and the shared copy.
