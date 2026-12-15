@@ -1,4 +1,4 @@
-// ABOUTME: Verifies the archive's sort (newest, most seen) and grouping (site, day, kind).
+// ABOUTME: Verifies the archive's sort (newest, most seen) and grouping (site runs, day).
 // ABOUTME: Also checks that repeat encounters of non-photo scraps fold into one counted scrap.
 
 import { describe, expect, it } from "vitest";
@@ -68,7 +68,7 @@ describe("orderScrapArchive", () => {
     expect(mostSeen.items.map((item) => item.id)).toEqual(["b", "d", "a", "c"]);
   });
 
-  it("groups by site in the order each site's best scrap reached", () => {
+  it("gathers each site where its best scrap reached when sorted by most seen", () => {
     const order = orderScrapArchive(items, {
       groupBy: "site",
       sort: "most-seen",
@@ -113,12 +113,56 @@ describe("orderScrapArchive", () => {
     ]);
   });
 
-  it("groups by kind with plain names", () => {
-    const order = orderScrapArchive(items, { groupBy: "kind", sort: "newest" });
-    expect(order.groups.map((group) => [group.label, group.count])).toEqual([
-      ["buttons", 3],
-      ["headings", 1],
+  it("groups newest-first scraps into runs of one site, keeping time order", () => {
+    const minute = 60_000;
+    const order = orderScrapArchive(
+      [
+        button("a1", "a.example", NOON),
+        button("a2", "a.example", NOON - minute),
+        button("b1", "b.example", NOON - 2 * minute),
+        button("a3", "a.example", NOON - 3 * minute),
+        button("c1", "c.example", NOON - 30 * minute),
+        button("c2", "c.example", NOON - 31 * minute),
+        button("c3", "c.example", NOON - 32 * minute),
+        button("a4", "a.example", NOON - 33 * minute),
+        button("a5", "a.example", NOON - 3 * 60 * minute),
+      ],
+      { groupBy: "site", sort: "newest" },
+    );
+    // b1 is a one-scrap detour inside a minutes-long visit to a.example, so
+    // the visit stays whole and the detour follows it. c is three scraps, too
+    // long to fold around, so a.example after it starts a new group.
+    expect(order.items.map((item) => item.id)).toEqual([
+      "a1",
+      "a2",
+      "a3",
+      "b1",
+      "c1",
+      "c2",
+      "c3",
+      "a4",
+      "a5",
     ]);
+    expect(order.groups.map((group) => [group.label, group.count])).toEqual([
+      ["a.example", 3],
+      ["b.example", 1],
+      ["c.example", 3],
+      ["a.example", 2],
+    ]);
+    expect(new Set(order.groups.map((group) => group.key)).size).toBe(4);
+  });
+
+  it("doesn't fold a detour when the site comes back much later", () => {
+    const order = orderScrapArchive(
+      [
+        button("a1", "a.example", NOON),
+        button("b1", "b.example", NOON - 60_000),
+        button("a2", "a.example", NOON - 20 * 60_000),
+      ],
+      { groupBy: "site", sort: "newest" },
+    );
+    expect(order.items.map((item) => item.id)).toEqual(["a1", "b1", "a2"]);
+    expect(order.groupOf).toEqual([0, 1, 2]);
   });
 
   it("puts a scored search ahead of the chosen sort", () => {
