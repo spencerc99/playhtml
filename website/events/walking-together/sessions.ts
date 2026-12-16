@@ -114,7 +114,7 @@ export const SESSIONS: WorkshopSession[] = [
     // A short 5-10 minute playtest with the Eyebeam AGENCY cohort: a quick
     // cursor warm-up, a walk collecting scraps, then a shared collage.
     id: "2026-12-eyebeam-foraging",
-    label: "walking together (eyebeam foraging test)",
+    label: "walking together (eyebeam playtest)",
     date: "2026-12-16",
     archived: false,
     subtitle: [
@@ -128,6 +128,8 @@ export const SESSIONS: WorkshopSession[] = [
       "Make a circle",
       "Play tag",
       "Imagine your cursor as a falling rain drop",
+      "Pair off into complementary colors",
+      "Choose one person to keep in the middle of a circle",
     ],
     hasCollageStage: true,
     hasJoinWalk: true,
