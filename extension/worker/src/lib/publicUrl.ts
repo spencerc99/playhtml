@@ -1,12 +1,35 @@
 // ABOUTME: Cleans stored page URLs before a public endpoint returns them.
 // ABOUTME: Drops credentials, the fragment, and query parameters the page does not declare canonical.
 
-/** Hosts whose `v` query parameter names the page (a video), not a secret. */
-const YOUTUBE_HOSTS = new Set([
-  'youtube.com',
-  'www.youtube.com',
-  'm.youtube.com',
-  'music.youtube.com',
+/**
+ * Query parameters that name the page on sites whose canonical link does not
+ * say so (Apple Podcasts episodes have no canonical at all), or for pages
+ * recorded before canonicals were. Keyed by hostname.
+ */
+const PAGE_PARAMS_BY_HOST: Record<string, readonly string[]> = {
+  'youtube.com': ['v'],
+  'www.youtube.com': ['v'],
+  'm.youtube.com': ['v'],
+  'music.youtube.com': ['v'],
+  'podcasts.apple.com': ['i'],
+};
+
+/**
+ * Search terms are never kept, even when a page's canonical repeats them
+ * (Craigslist and some stores canonicalize their search results).
+ */
+const SEARCH_PARAMS = new Set([
+  'q',
+  'query',
+  'search',
+  'search_query',
+  'search_term',
+  'searchterm',
+  'keyword',
+  'keywords',
+  'k',
+  'text',
+  '_nkw',
 ]);
 
 function canonicalParams(declaredCanonicalUrl: string | undefined): URLSearchParams | null {
@@ -24,8 +47,9 @@ function canonicalParams(declaredCanonicalUrl: string | undefined): URLSearchPar
  * otherwise carry session tokens, OAuth codes, signed-link keys, and search
  * terms, so a parameter is kept only when the page's own `<link
  * rel="canonical">` (`declaredCanonicalUrl`, recorded at ingest) has the same
- * name and value. YouTube's `v` is always kept, for pages recorded before
- * canonicals were. Returns undefined for anything that is not a parseable URL.
+ * name and value, and it is not a search term. A few hosts' page parameters
+ * (PAGE_PARAMS_BY_HOST) are always kept. Returns undefined for anything that
+ * is not a parseable URL.
  */
 export function sanitizePublicUrl(
   value: unknown,
@@ -41,11 +65,12 @@ export function sanitizePublicUrl(
   }
 
   const declared = canonicalParams(declaredCanonicalUrl);
-  const isYouTube = YOUTUBE_HOSTS.has(url.hostname);
+  const pageParams = PAGE_PARAMS_BY_HOST[url.hostname] ?? [];
   const kept = [...url.searchParams].filter(
     ([name, paramValue]) =>
-      (isYouTube && name === 'v') ||
-      (declared?.getAll(name).includes(paramValue) ?? false),
+      pageParams.includes(name) ||
+      (!SEARCH_PARAMS.has(name.toLowerCase()) &&
+        (declared?.getAll(name).includes(paramValue) ?? false)),
   );
   url.username = '';
   url.password = '';

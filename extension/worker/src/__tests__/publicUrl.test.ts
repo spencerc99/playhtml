@@ -35,6 +35,24 @@ describe('sanitizePublicUrl', () => {
     ).toBe('https://example.com/a');
   });
 
+  it('never keeps search terms, even when the canonical repeats them', () => {
+    expect(
+      sanitizePublicUrl(
+        'https://sfbay.craigslist.org/search/sss?query=bike&cat=sss',
+        'https://sfbay.craigslist.org/search/sss?cat=sss&query=bike',
+      ),
+    ).toBe('https://sfbay.craigslist.org/search/sss?cat=sss');
+    expect(
+      sanitizePublicUrl('https://shop.example/s?Q=private', 'https://shop.example/s?Q=private'),
+    ).toBe('https://shop.example/s');
+  });
+
+  it('keeps Apple Podcasts episode ids, which have no canonical link', () => {
+    expect(
+      sanitizePublicUrl('https://podcasts.apple.com/us/podcast/x/id1200361736?i=1000703181930&uo=4'),
+    ).toBe('https://podcasts.apple.com/us/podcast/x/id1200361736?i=1000703181930');
+  });
+
   it('returns undefined for non-strings and unparseable URLs', () => {
     expect(sanitizePublicUrl(undefined)).toBeUndefined();
     expect(sanitizePublicUrl(42)).toBeUndefined();
