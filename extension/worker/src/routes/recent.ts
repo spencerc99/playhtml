@@ -323,14 +323,105 @@ export async function loadRecentEvents(
 
 /** Event data fields that hold a page URL. */
 const PUBLIC_URL_DATA_KEYS = ['url', 'from_url', 'canonical_url', 'favicon_url'];
+/** Event data fields that hold a visited page's URL (favicon_url is an image). */
+const PAGE_URL_DATA_KEYS = ['url', 'from_url', 'canonical_url'];
+
+/** page_ref of a stored page URL, as the extension computes it for snapshots. */
+function pageRefOf(url: string): string {
+  return buildPageRef(canonicalizeUrl(url));
+}
+
+/**
+ * Every visited page URL in `events`: meta.url plus the navigation data URLs.
+ */
+function pageUrlsOf(events: CollectionEvent[]): string[] {
+  const urls = new Set<string>();
+  for (const event of events) {
+    if (typeof event.meta.url === 'string' && event.meta.url) urls.add(event.meta.url);
+    const data = (event.data ?? {}) as Record<string, unknown>;
+    for (const key of PAGE_URL_DATA_KEYS) {
+      if (typeof data[key] === 'string' && data[key]) urls.add(data[key] as string);
+    }
+  }
+  return [...urls];
+}
+
+/** page_ref -> the page's declared canonical URL (see page_declared_canonicals). */
+export type DeclaredCanonicals = Map<string, string>;
+
+/**
+ * Declared canonical URLs for the pages in `events`, keyed by page_ref.
+ * Best effort: a failed lookup (for instance before the table's migration is
+ * applied) returns what it has, and URLs then keep only YouTube's `v`.
+ */
+export async function loadDeclaredCanonicals(
+  supabase: ReturnType<typeof createSupabaseClient>,
+  events: CollectionEvent[],
+): Promise<DeclaredCanonicals> {
+  const canonicals: DeclaredCanonicals = new Map();
+  // Only URLs with a query string can keep anything.
+  const refs = [
+    ...new Set(pageUrlsOf(events).filter((url) => url.includes('?')).map(pageRefOf)),
+  ];
+  const chunks: string[][] = [];
+  for (let i = 0; i < refs.length; i += PAGE_META_CHUNK_SIZE) {
+    chunks.push(refs.slice(i, i + PAGE_META_CHUNK_SIZE));
+  }
+
+  const loadChunk = async (chunk: string[]) => {
+    const { data, error } = await supabase
+      .from('page_declared_canonicals')
+      .select('page_ref, declared_canonical_url')
+      .in('page_ref', chunk);
+    if (error) throw new Error(error.message);
+    for (const row of data ?? []) {
+      if (typeof row.page_ref === 'string' && typeof row.declared_canonical_url === 'string') {
+        canonicals.set(row.page_ref, row.declared_canonical_url);
+      }
+    }
+  };
+
+  try {
+    for (let i = 0; i < chunks.length; i += PAGE_META_CONCURRENCY) {
+      await Promise.all(chunks.slice(i, i + PAGE_META_CONCURRENCY).map(loadChunk));
+    }
+  } catch (error) {
+    console.warn('[recent] declared canonical lookup failed:', error);
+  }
+  return canonicals;
+}
+
+/** Cleans one visited page's URL for a public response. */
+export type PublicPageUrlCleaner = (value: unknown) => string | undefined;
+
+/**
+ * A cleaner that keeps the query parameters each page's declared canonical
+ * carries. Results are memoized per URL, since a response repeats few URLs
+ * across many events.
+ */
+export function publicPageUrlCleaner(canonicals: DeclaredCanonicals): PublicPageUrlCleaner {
+  const cleaned = new Map<string, string | undefined>();
+  return (value) => {
+    if (typeof value !== 'string') return undefined;
+    if (!cleaned.has(value)) {
+      const declared = value.includes('?') ? canonicals.get(pageRefOf(value)) : undefined;
+      cleaned.set(value, sanitizePublicUrl(value, declared));
+    }
+    return cleaned.get(value);
+  };
+}
 
 /**
  * An event as GET /events/recent may show it to anyone: every URL cleaned
- * with sanitizePublicUrl (no query string, fragment, or credentials), and the
- * page-controlled popstate `state` dropped. Stored rows keep the full URLs,
- * which only the participant's own signed restore returns.
+ * with sanitizePublicUrl (no fragment or credentials, and only the query
+ * parameters the page's declared canonical carries), and the page-controlled
+ * popstate `state` dropped. Stored rows keep the full URLs, which only the
+ * participant's own signed restore returns.
  */
-export function toPublicEvent(event: CollectionEvent): CollectionEvent {
+export function toPublicEvent(
+  event: CollectionEvent,
+  cleanPageUrl: PublicPageUrlCleaner = publicPageUrlCleaner(new Map()),
+): CollectionEvent {
   const source = (event.data ?? {}) as Record<string, unknown>;
   let data = source;
   if (PUBLIC_URL_DATA_KEYS.some((key) => key in source) || 'state' in source) {
@@ -339,7 +430,10 @@ export function toPublicEvent(event: CollectionEvent): CollectionEvent {
     data = rest;
     for (const key of PUBLIC_URL_DATA_KEYS) {
       if (!(key in rest)) continue;
-      const cleaned = sanitizePublicUrl(rest[key]);
+      const cleaned =
+        key === 'favicon_url'
+          ? sanitizePublicUrl(rest[key])
+          : cleanPageUrl(rest[key]);
       if (cleaned) rest[key] = cleaned;
       else delete rest[key];
     }
@@ -348,7 +442,7 @@ export function toPublicEvent(event: CollectionEvent): CollectionEvent {
   return {
     ...event,
     data: data as CollectionEvent['data'],
-    meta: { ...event.meta, url: sanitizePublicUrl(event.meta.url) ?? '' },
+    meta: { ...event.meta, url: cleanPageUrl(event.meta.url) ?? '' },
   };
 }
 
@@ -356,7 +450,8 @@ export function toPublicEvent(event: CollectionEvent): CollectionEvent {
  * GET /events/recent
  * Get recent events for live artwork rendering
  * Public endpoint (no auth required). URLs in the response are cleaned with
- * toPublicEvent: query strings, fragments, and credentials never leave.
+ * toPublicEvent: fragments and credentials never leave, and a query parameter
+ * leaves only when the page's declared canonical URL carries it.
  *
  * Query parameters:
  * - type: Event type filter (default: 'cursor'; 'all' disables the filter)
@@ -442,7 +537,10 @@ export async function handleRecent(
       );
     }
 
-    return new Response(JSON.stringify(events.map(toPublicEvent)), {
+    const canonicals = await loadDeclaredCanonicals(createSupabaseClient(env), events);
+    const cleanPageUrl = publicPageUrlCleaner(canonicals);
+    const publicEvents = events.map((event) => toPublicEvent(event, cleanPageUrl));
+    return new Response(JSON.stringify(publicEvents), {
       status: 200,
       headers,
     });

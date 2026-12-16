@@ -17,6 +17,24 @@ describe('sanitizePublicUrl', () => {
     expect(sanitizePublicUrl(input)).toBe(expected);
   });
 
+  it('keeps only the parameters the declared canonical carries with the same value', () => {
+    expect(
+      sanitizePublicUrl(
+        'https://news.ycombinator.com/item?id=42&token=secret&p=2',
+        'https://news.ycombinator.com/item?id=42',
+      ),
+    ).toBe('https://news.ycombinator.com/item?id=42');
+    expect(
+      sanitizePublicUrl(
+        'https://shop.example/product?variant=7',
+        'https://shop.example/product?variant=8',
+      ),
+    ).toBe('https://shop.example/product');
+    expect(
+      sanitizePublicUrl('https://example.com/a?x=1', 'not a url'),
+    ).toBe('https://example.com/a');
+  });
+
   it('returns undefined for non-strings and unparseable URLs', () => {
     expect(sanitizePublicUrl(undefined)).toBeUndefined();
     expect(sanitizePublicUrl(42)).toBeUndefined();

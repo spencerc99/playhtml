@@ -22,6 +22,8 @@ export interface PageMetadataSnapshot {
   canonical_url: string;
   title: string;
   favicon_url: string;
+  /** The page's `<link rel="canonical">` when it has a query string; omitted otherwise. */
+  declared_canonical_url?: string;
 }
 
 export function getPageTitle(fallback?: string): string {
@@ -46,12 +48,49 @@ export function getFaviconUrl(): string {
   return faviconLink?.href ?? "";
 }
 
+/** Longest declared canonical URL sent with a snapshot. */
+const MAX_DECLARED_CANONICAL_LENGTH = 2048;
+
+function siteHostname(hostname: string): string {
+  return hostname.replace(/^www\./, "");
+}
+
+/**
+ * The page's own `<link rel="canonical">`, when it declares query parameters.
+ * The Worker shows a stored URL's query parameters publicly only where this
+ * declares the same name and value (YouTube's canonical is `watch?v=...`; a
+ * password-reset page never puts its token there). Returns "" when the page
+ * declares none, the link is on another host, it is not http(s), or it has
+ * no query string, since then it keeps nothing.
+ */
+export function getDeclaredCanonicalUrl(url = window.location.href): string {
+  const link = document.querySelector('link[rel~="canonical"][href]');
+  const href = link?.getAttribute("href");
+  if (!href) return "";
+  try {
+    const page = new URL(url);
+    const canonical = new URL(href, page);
+    if (canonical.protocol !== "http:" && canonical.protocol !== "https:") return "";
+    if (siteHostname(canonical.hostname) !== siteHostname(page.hostname)) return "";
+    if (!canonical.search) return "";
+    canonical.username = "";
+    canonical.password = "";
+    canonical.hash = "";
+    const declared = canonical.toString();
+    return declared.length <= MAX_DECLARED_CANONICAL_LENGTH ? declared : "";
+  } catch {
+    return "";
+  }
+}
+
 export function getCurrentPageMetadata(url = window.location.href): PageMetadataSnapshot {
   const canonicalUrl = canonicalizeUrl(url);
+  const declaredCanonicalUrl = getDeclaredCanonicalUrl(url);
   return {
     page_ref: buildPageRef(canonicalUrl),
     canonical_url: canonicalUrl,
     title: getPageTitle(),
     favicon_url: getFaviconUrl(),
+    ...(declaredCanonicalUrl ? { declared_canonical_url: declaredCanonicalUrl } : {}),
   };
 }

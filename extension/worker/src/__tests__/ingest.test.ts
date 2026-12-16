@@ -31,7 +31,11 @@ vi.mock('../lib/supabase', () => ({
   })),
 }));
 
-import { collapsePageMetadataSnapshots, handleIngest } from '../routes/ingest';
+import {
+  collapsePageMetadataSnapshots,
+  extractDeclaredCanonical,
+  handleIngest,
+} from '../routes/ingest';
 
 const ENV: Env = {
   SUPABASE_URL: 'https://example.supabase.co',
@@ -320,6 +324,94 @@ describe('handleIngest', () => {
     await expect(res.json()).resolves.toEqual({
       error: 'Invalid event at index 1: not an object',
     });
+  });
+});
+
+describe('declared canonicals', () => {
+  beforeEach(() => {
+    collectionEvents.upsert.mockReset();
+    metadataHistoryRpc.mockReset();
+    participants.select.mockReset();
+    participants.in.mockReset();
+    waitUntil.mockClear();
+    backgroundWork.length = 0;
+    collectionEvents.upsert.mockReturnValue({ data: null, error: null });
+    metadataHistoryRpc.mockResolvedValue({ data: true, error: null });
+    participants.select.mockReturnValue(participants);
+    participants.in.mockResolvedValue({ data: [] });
+  });
+
+  function withCanonical(
+    declared: unknown,
+    pageUrl = 'https://www.youtube.com/watch?v=abc&t=4',
+  ): Parameters<typeof extractDeclaredCanonical>[0] {
+    const event = makeNavigationEvent('nav-canonical');
+    return {
+      ...event,
+      type: 'navigation',
+      data: { ...event.data, declared_canonical_url: declared },
+      meta: { ...event.meta, url: pageUrl },
+    };
+  }
+
+  it('records the canonical and keeps it out of the stored event', async () => {
+    const res = await handleIngest(
+      makeRequest([withCanonical('https://www.youtube.com/watch?v=abc')]),
+      ENV,
+      CTX,
+    );
+    expect(res.status).toBe(200);
+    await flushBackgroundWork();
+
+    const stored = collectionEvents.upsert.mock.calls[0][0][0];
+    expect(stored.data).not.toHaveProperty('declared_canonical_url');
+    expect(metadataHistoryRpc).toHaveBeenCalledWith('record_page_declared_canonicals', {
+      p_rows: [
+        {
+          page_ref: 'page-1',
+          declared_canonical_url: 'https://www.youtube.com/watch?v=abc',
+          observed_at_ts: new Date(1_700_000_000_000).toISOString(),
+        },
+      ],
+    });
+  });
+
+  it('answers 200 when the canonical write fails', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    metadataHistoryRpc.mockImplementation(async (name: string) =>
+      name === 'record_page_declared_canonicals'
+        ? { data: null, error: { message: 'relation does not exist' } }
+        : { data: true, error: null },
+    );
+    const res = await handleIngest(
+      makeRequest([withCanonical('https://youtube.com/watch?v=abc')]),
+      ENV,
+      CTX,
+    );
+    expect(res.status).toBe(200);
+    await flushBackgroundWork();
+    expect(warn).toHaveBeenCalledWith(
+      '[Ingest] Declared canonical write skipped:',
+      expect.any(Error),
+    );
+    warn.mockRestore();
+  });
+
+  it.each([
+    ['another host', 'https://evil.example/watch?v=abc'],
+    ['no query string', 'https://www.youtube.com/watch'],
+    ['a non-web scheme', 'javascript:alert(1)?v=abc'],
+    ['an unparseable value', 'not a url?v=1'],
+    ['a non-string', 42],
+    ['an overlong URL', `https://www.youtube.com/watch?v=${'a'.repeat(2048)}`],
+  ])('ignores a canonical on %s', (_label, declared) => {
+    expect(extractDeclaredCanonical(withCanonical(declared))).toBeNull();
+  });
+
+  it('drops credentials and the fragment from a recorded canonical', () => {
+    expect(
+      extractDeclaredCanonical(withCanonical('https://u:p@youtube.com/watch?v=abc#x')),
+    ).toMatchObject({ declared_canonical_url: 'https://youtube.com/watch?v=abc' });
   });
 });
 
