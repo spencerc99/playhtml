@@ -27,4 +27,4 @@ extension/website/public/changelog/media/ and reference them here:
 - Scraps now only save buttons that look like buttons, and keep their icons on the side they were on.
 - Save the drifting scraps on the scraps page as a picture. Shuffle and save are now icons in the controls, and stay at hand when the controls are hidden.
 - A new packed view lays every scrap side by side at its own size, newest first, and scrolls back through your history.
-- In the collage studio, clicking a piece no longer nudges it, snapping (hold cmd or ctrl) lines pieces up with their neighbors instead of things across the collage, and holding alt while rotating several pieces turns each one in place.
+- Collage studio behavior nits. You can now rotate each item individually when rotating within a group by holding down `Alt`.
