@@ -343,6 +343,7 @@ export const STUDIO_SHORTCUTS: { group: string; entries: ShortcutEntry[] }[] = [
       { keys: "drag a corner or an edge", what: "scale; past the far side flips" },
       { keys: "drag just outside a corner", what: "rotate" },
       { keys: "shift while rotating", what: "snap to 15 degrees" },
+      { keys: "alt while rotating several", what: "turn each in place" },
       { keys: "shift on a corner or edge", what: "free the aspect ratio" },
       { keys: "alt on a corner or edge", what: "resize from the center" },
       { keys: "shift while dragging", what: "keep to one axis" },
