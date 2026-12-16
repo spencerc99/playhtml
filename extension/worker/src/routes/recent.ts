@@ -8,6 +8,7 @@ import { loadParticipantColors } from '../lib/participantColors';
 import { getEarlierEventFilter } from '../lib/eventCursorFilter';
 import { parseOptionalIsoDate, parseOptionalPositiveInt } from '../lib/requestInput';
 import { parseUrlHashes } from '../../../src/utils/pageEventUrls';
+import { sanitizePublicUrl } from '../lib/publicUrl';
 import {
   buildPageRef,
   canonicalizeUrl,
@@ -320,10 +321,42 @@ export async function loadRecentEvents(
   return { events, error: null };
 }
 
+/** Event data fields that hold a page URL. */
+const PUBLIC_URL_DATA_KEYS = ['url', 'from_url', 'canonical_url', 'favicon_url'];
+
+/**
+ * An event as GET /events/recent may show it to anyone: every URL cleaned
+ * with sanitizePublicUrl (no query string, fragment, or credentials), and the
+ * page-controlled popstate `state` dropped. Stored rows keep the full URLs,
+ * which only the participant's own signed restore returns.
+ */
+export function toPublicEvent(event: CollectionEvent): CollectionEvent {
+  const source = (event.data ?? {}) as Record<string, unknown>;
+  let data = source;
+  if (PUBLIC_URL_DATA_KEYS.some((key) => key in source) || 'state' in source) {
+    const { state, ...rest } = source;
+    void state;
+    data = rest;
+    for (const key of PUBLIC_URL_DATA_KEYS) {
+      if (!(key in rest)) continue;
+      const cleaned = sanitizePublicUrl(rest[key]);
+      if (cleaned) rest[key] = cleaned;
+      else delete rest[key];
+    }
+  }
+
+  return {
+    ...event,
+    data: data as CollectionEvent['data'],
+    meta: { ...event.meta, url: sanitizePublicUrl(event.meta.url) ?? '' },
+  };
+}
+
 /**
  * GET /events/recent
  * Get recent events for live artwork rendering
- * Public endpoint (no auth required)
+ * Public endpoint (no auth required). URLs in the response are cleaned with
+ * toPublicEvent: query strings, fragments, and credentials never leave.
  *
  * Query parameters:
  * - type: Event type filter (default: 'cursor'; 'all' disables the filter)
@@ -409,7 +442,10 @@ export async function handleRecent(
       );
     }
 
-    return new Response(JSON.stringify(events), { status: 200, headers });
+    return new Response(JSON.stringify(events.map(toPublicEvent)), {
+      status: 200,
+      headers,
+    });
   } catch (error) {
     console.error('Recent events error:', error);
     return new Response(

@@ -4,6 +4,7 @@
 import type { CollectionEvent } from '@playhtml/extension-types';
 import { createSupabaseClient, type Env } from '../lib/supabase';
 import { HUB_NAME } from './constants';
+import { sanitizePublicUrl as sanitizeLiveUrl } from '../lib/publicUrl';
 
 /**
  * Process-local cache of pid -> cursor color. Worker isolates are reused across
@@ -19,21 +20,6 @@ type UnknownRecord = Record<string, unknown>;
 
 function isRecord(value: unknown): value is UnknownRecord {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function sanitizeLiveUrl(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
-
-  try {
-    const url = new URL(value);
-    url.username = '';
-    url.password = '';
-    url.search = '';
-    url.hash = '';
-    return url.toString();
-  } catch {
-    return undefined;
-  }
 }
 
 function projectKeyboardStyle(value: unknown): UnknownRecord | undefined {
