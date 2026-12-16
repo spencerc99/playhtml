@@ -110,6 +110,28 @@ export const SESSIONS: WorkshopSession[] = [
     hasCollageStage: true,
     hasJoinWalk: true,
   },
+  {
+    // A short 5-10 minute playtest with the Eyebeam AGENCY cohort: a quick
+    // cursor warm-up, a walk collecting scraps, then a shared collage.
+    id: "2026-12-eyebeam-foraging",
+    label: "walking together (eyebeam foraging test)",
+    date: "2026-12-16",
+    archived: false,
+    subtitle: [
+      "with ",
+      { text: "spencer chang", href: "https://spencer.place" },
+      " and the ",
+      { text: "eyebeam", href: "https://eyebeam.org" },
+      " agency cohort",
+    ],
+    prompts: [
+      "Make a circle",
+      "Play tag",
+      "Imagine your cursor as a falling rain drop",
+    ],
+    hasCollageStage: true,
+    hasJoinWalk: true,
+  },
 ];
 
 /** Derived playhtml room string for a session id. */
