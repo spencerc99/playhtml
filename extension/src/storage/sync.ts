@@ -37,10 +37,14 @@ function sanitizeForUpload(events: CollectionEvent[]): CollectionEvent[] {
 /**
  * Upload events to Cloudflare Worker API
  * 
- * The ingest endpoint is public (no auth required) because:
- * - Extension code is client-side, so any API key would be visible
- * - The worker validates event structure and applies rate limits
- * - The data is anonymous cursor movements (low abuse risk)
+ * The ingest endpoint is public (no auth required) because extension code is
+ * client-side, so any API key would be visible. The worker validates event
+ * structure and caps each request at 500 events and a maximum body size, and
+ * limits how many requests one IP address sends per minute. A 429 throws
+ * below, so the batch stays pending and is sent again later.
+ *
+ * The events are anonymous but not only cursor movements: they carry page
+ * URLs, navigation, and other collected types the person shares.
  */
 export async function uploadEvents(events: CollectionEvent[]): Promise<void> {
   if (events.length === 0) {

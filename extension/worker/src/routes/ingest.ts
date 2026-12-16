@@ -2,6 +2,7 @@
 // ABOUTME: Validates, rate-limits, and stores event batches in Supabase with page metadata.
 
 import { createSupabaseClient, type Env } from '../lib/supabase';
+import { readBodyTextCapped } from '../lib/requestInput';
 import {
   getValidEventTypes,
   type CollectionEventType,
@@ -10,8 +11,53 @@ import {
 } from '@playhtml/extension-types';
 import { broadcastLiveEvents } from '../live/broadcast';
 
-// Rate limiting: max events per request
+/** Most events one request may carry; the extension uploads at most 500 at a time. */
 const MAX_EVENTS_PER_REQUEST = 500;
+
+/**
+ * Largest request body accepted, in bytes. A full batch of 500 navigation
+ * events on an ordinary URL is about 300 KB, and about 2.2 MB when every
+ * event carries a 2,000-character URL. The extension treats a 413 as a batch
+ * the worker will never take and keeps it local, so this sits well above any
+ * real batch; it exists to stop one request carrying an unbounded blob.
+ */
+export const MAX_INGEST_BODY_BYTES = 5 * 1024 * 1024;
+
+/** Seconds a refused client is told to wait; the limiter counts per minute. */
+const RATE_LIMIT_RETRY_SECONDS = 60;
+
+const JSON_HEADERS = {
+  'Content-Type': 'application/json',
+  'Access-Control-Allow-Origin': '*',
+};
+
+function jsonResponse(
+  status: number,
+  body: unknown,
+  extraHeaders: Record<string, string> = {},
+): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...JSON_HEADERS, ...extraHeaders },
+  });
+}
+
+/**
+ * Whether this client has sent too many batches this minute. Fails open: if
+ * the limiter itself is unavailable, ingest carries on rather than refusing
+ * every extension at once.
+ */
+async function isRateLimited(request: Request, env: Env): Promise<boolean> {
+  try {
+    const outcome = await env.EVENT_INGEST_RATE_LIMITER.limit({
+      key: request.headers.get('CF-Connecting-IP') ?? 'unidentified-client',
+    });
+    return !outcome.success;
+  } catch (error) {
+    console.warn('[Ingest] Rate limiter unavailable; accepting the request:', error);
+    return false;
+  }
+}
 
 interface IngestEvent {
   id: string;
@@ -189,7 +235,10 @@ export function ingestEventProblem(event: unknown, index: number, validTypes: st
  * - We protect via: validation, rate limits, and data anonymity
  * 
  * Protections in place:
- * - Rate limit: max 500 events per request
+ * - Rate limit: EVENT_INGEST_RATE_LIMITER requests per client IP per minute
+ *   (wrangler.toml), answered with 429 and Retry-After
+ * - Size caps: MAX_INGEST_BODY_BYTES per request body (413) and
+ *   MAX_EVENTS_PER_REQUEST events per request (400)
  * - Validation: strict event type and structure checks
  * - No PII: participant IDs are anonymous, randomly generated
  * 
@@ -207,8 +256,30 @@ export async function handleIngest(
   ctx: ExecutionContext
 ): Promise<Response> {
   try {
-    const body = await request.json();
-    const { events } = body as { events?: unknown };
+    if (await isRateLimited(request, env)) {
+      return jsonResponse(
+        429,
+        { error: 'Too many requests. Try again in a minute.' },
+        { 'Retry-After': String(RATE_LIMIT_RETRY_SECONDS) },
+      );
+    }
+
+    const read = await readBodyTextCapped(request, MAX_INGEST_BODY_BYTES);
+    if (!read.ok) {
+      return read.problem === 'too-large'
+        ? jsonResponse(413, {
+            error: `Request body too large. Max ${MAX_INGEST_BODY_BYTES} bytes`,
+          })
+        : jsonResponse(400, { error: 'Invalid request: unreadable body' });
+    }
+
+    let body: unknown;
+    try {
+      body = JSON.parse(read.text);
+    } catch {
+      return jsonResponse(400, { error: 'Invalid request: body is not JSON' });
+    }
+    const { events } = (isObject(body) ? body : {}) as { events?: unknown };
     
     if (!Array.isArray(events) || events.length === 0) {
       return new Response(
@@ -223,7 +294,6 @@ export async function handleIngest(
       );
     }
     
-    // Rate limit: max events per request
     if (events.length > MAX_EVENTS_PER_REQUEST) {
       return new Response(
         JSON.stringify({ error: `Too many events. Max ${MAX_EVENTS_PER_REQUEST} per request` }),
