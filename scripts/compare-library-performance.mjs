@@ -93,6 +93,27 @@ export const METRICS = [
   ),
   timing("init_1000_ms", "Init 1,000 elements: time (median of 5)"),
   timing("react_mount_50_ms", "React, mount 50 cards: time (median of 5)"),
+  count("snapshot_lookups", "Map lookups to read 1,000 records"),
+  count("quiet_snapshots", "Snapshots for 20 writes without subscribers"),
+  timing("sync_point_ms", "1,000 small page data writes"),
+  timing("sync_local_ms", "200 records, 60 local edits through render"),
+  timing("sync_remote_ms", "200 records, 60 incoming updates through render"),
+  ...[10, 100, 1000].map((size) =>
+    timing(
+      `sync_map_${size}_ms`,
+      `Page data, 20 edits in ${size.toLocaleString("en-US")} records`,
+    ),
+  ),
+  timing("sync_quiet_ms", "1,000 records, 20 edits without subscribers"),
+  timing("sync_hydrate_ms", "Load and read a 500-item document"),
+  timing("sync_list_ms", "500 items, append, edit, reorder and reset"),
+  count("visibility_500_scans", "500 peers, grid scans per move"),
+  ...[20, 100, 500].map((size) =>
+    timing(
+      `visibility_${size}_ms`,
+      `${size} peers, 10 pointer moves with distance filtering`,
+    ),
+  ),
   ...capability("can-mirror", [
     count(
       "mirror_init_presence_msgs",
@@ -276,69 +297,90 @@ const TABLE_HEADER = [
   "| --- | ---: | ---: | ---: | --- | --- |",
 ];
 
-// A counted metric moved if its value changed at all or it was added or
-// dropped. Timings never count: they vary with the runner.
-function hasMoved(metric) {
-  if (metric.infoOnly) return false;
-  if (["new", "missing"].includes(metric.status)) return true;
-  return metric.delta !== null && metric.delta !== 0;
-}
-
-// One line per capability for the collapsed summary: what moved, if anything.
-function capabilitySummary(metrics) {
-  const counted = metrics.filter((metric) => !metric.infoOnly);
-  const flagged = counted.filter(
-    (metric) => metric.status === "regression" || metric.status === "missing",
-  ).length;
-  const improved = counted.filter(
-    (metric) => metric.status === "improved",
-  ).length;
-  const changed = counted.filter(
-    (metric) => metric.delta !== null && metric.delta !== 0,
-  ).length;
-  const parts = [];
-  if (flagged) parts.push(`${flagged} flagged`);
-  if (improved) parts.push(`${improved} improved`);
-  if (changed - improved - flagged > 0)
-    parts.push(`${changed - improved - flagged} changed within threshold`);
-  if (counted.some((metric) => metric.status === "new")) parts.push("new");
-  return parts.length ? parts.join(", ") : "no change";
+function group(metric) {
+  if (metric.capability) return metric.capability;
+  const key = metric.key;
+  if (/^(visibility|presence|drag)_/.test(key)) return "Cursors and dragging";
+  if (/^(react|init)_/.test(key) || key === "bundle_gz_kb")
+    return "Startup and React";
+  if (/^(idle|hidden)_/.test(key)) return "Idle tabs";
+  if (/^(sync_|quiet_|snapshot_)/.test(key)) return "Shared data";
+  return "Traffic and renders";
 }
 
 export function formatMarkdownReport(comparison) {
-  const core = comparison.metrics.filter((metric) => !metric.capability);
   const lines = [
     REPORT_MARKER,
     "# Library Performance Report",
     "",
     resultLine(comparison),
     "",
-    "Compares `main` to this PR on the bundle a page downloads and common paths in `packages/playhtml/bench/` and `packages/react/bench/`: sync traffic, renders, drags, presence, idle server traffic and init, plus per-capability scenarios. Lower is better. Server time awake counts how long one tab keeps its rooms' servers running, which is what the server bill charges for. Counts are stable between runs, so a change past the threshold is real. Timings are info only.",
-    "",
-    ...TABLE_HEADER,
-    ...core.map(metricRow),
   ];
-  const capabilities = [
-    ...new Set(
-      comparison.metrics.map((metric) => metric.capability).filter(Boolean),
-    ),
-  ];
-  if (capabilities.length > 0) {
+  const values = new Map(comparison.metrics.map((m) => [m.key, m.head]));
+  for (const [label, small, large, factor] of [
+    [
+      "per record from 100 to 1,000 records",
+      "sync_map_100_ms",
+      "sync_map_1000_ms",
+      10,
+    ],
+    [
+      "per peer from 100 to 500 cursors",
+      "visibility_100_ms",
+      "visibility_500_ms",
+      5,
+    ],
+  ]) {
+    const ratio = values.get(large) / (factor * values.get(small));
+    if (values.get(small) >= 1 && ratio > 2) {
+      lines.push(
+        `**Scaling** · Time ${label} grew ${ratio.toFixed(1)}× (informational).`,
+        "",
+      );
+    }
+  }
+  const groups = new Map();
+  for (const metric of comparison.metrics) {
+    const name = group(metric);
+    if (!groups.has(name)) groups.set(name, []);
+    groups.get(name).push(metric);
+  }
+  const improved = comparison.metrics.filter((m) => m.status === "improved");
+  const flags = [...comparison.regressions, ...comparison.missing];
+  for (const m of [...flags, ...improved.slice(0, 3)]) {
     lines.push(
-      "",
-      "## Per capability",
-      "",
-      "Scenarios per capability from `packages/playhtml/bench/capabilities/`. A capability opens when something in it moved.",
+      `- **${m.status}** ${m.label} · ${formatValue(m, m.base)} → ${formatValue(m, m.head)}`,
     );
   }
-  for (const name of capabilities) {
-    const metrics = comparison.metrics.filter(
-      (metric) => metric.capability === name,
+  if (improved.length > 3)
+    lines.push(
+      `- Additional improvements in the tables below · ${improved.length - 3}`,
     );
-    const moved = metrics.some(hasMoved);
+  if (flags.length || improved.length) lines.push("");
+  // Large timing shifts are worth investigating but never fail CI.
+  const timings = comparison.metrics
+    .filter(
+      (m) =>
+        m.status === "info" &&
+        Math.abs(m.relative) >= 0.3 &&
+        Math.abs(m.delta) >= 5,
+    )
+    .sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta))
+    .slice(0, 3);
+  if (timings.length) {
+    lines.push("**Largest timing changes** (informational)", "");
+    for (const m of timings) lines.push(`- ${m.label} · ${formatChange(m)}`);
+    lines.push("");
+  }
+  lines.push(
+    "Lower is better. Timings are informational. Counts and sizes use the thresholds below.",
+  );
+  for (const [name, metrics] of groups) {
+    const issues = metrics.filter((m) => flags.includes(m)).length;
+    const suffix = issues ? ` · ${issues} flagged` : "";
     lines.push(
       "",
-      `<details${moved ? " open" : ""}><summary><b>${name}</b>: ${capabilitySummary(metrics)}</summary>`,
+      `<details><summary>${name} (${metrics.length})${suffix}</summary>`,
       "",
       ...TABLE_HEADER,
       ...metrics.map(metricRow),

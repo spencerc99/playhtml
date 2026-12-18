@@ -128,50 +128,54 @@ test("a render count that used to be zero is flagged at one", () => {
   );
 });
 
-test("capability metrics get their own collapsed section unless something moved", () => {
-  const mirror = METRICS.filter((metric) => metric.capability === "can-mirror");
-  assert.ok(mirror.length > 0);
-  const same = formatMarkdownReport(compareResults(base, { ...base }));
-  assert.match(same, /## Per capability/);
-  assert.match(
-    same,
-    /<details><summary><b>can-mirror<\/b>: no change<\/summary>/,
-  );
-
-  const moved = formatMarkdownReport(
+test("keeps all detail rows collapsed, with failures and improvements first", () => {
+  const report = formatMarkdownReport(
     compareResults(base, {
       ...base,
-      mirror_init_presence_msgs: 50, // was 100
-      mirror_board_remote_dom_writes: 300,
+      mirror_init_presence_msgs: 50,
+      visibility_500_scans: 500,
+      quiet_snapshots: 0,
+      sync_remote_ms: 5,
     }),
   );
-  assert.match(
-    moved,
-    /<details open><summary><b>can-mirror<\/b>: 1 flagged, 1 improved<\/summary>/,
-  );
-  // Capability rows stay out of the core table.
-  const coreTable = moved.split("## Per capability")[0];
-  assert.doesNotMatch(coreTable, /50-field form/);
+  const summary = report.split("<details>")[0];
+  assert.match(summary, /regression.*500 peers/);
+  assert.match(summary, /improved.*without subscribers/);
+  assert.match(summary, /improved.*Playground/);
+  assert.match(summary, /informational.*\n\n- .*incoming updates/);
+  assert.doesNotMatch(summary, /50-field form|no change/);
+  assert.match(report, /<summary>can-mirror/);
+  assert.doesNotMatch(report, /<details open>/);
+  for (const { label } of METRICS) {
+    assert.equal(report.split(`| ${label} |`).length, 2, label);
+  }
 });
 
-test("a capability opens for changes within threshold and for new metrics", () => {
-  const within = formatMarkdownReport(
-    compareResults(base, { ...base, mirror_list_remove_bytes: 140 }), // +40 B
+test("shows at most three timing changes and never hides failures", () => {
+  const report = formatMarkdownReport(
+    compareResults(base, {
+      ...base,
+      sync_remote_ms: 200,
+      sync_local_ms: 300,
+      sync_list_ms: 400,
+      sync_point_ms: 500,
+      snapshot_lookups: 300,
+      fanout_renders: 300,
+      visibility_500_scans: 300,
+      quiet_snapshots: 300,
+    }),
   );
-  assert.match(
-    within,
-    /<details open><summary><b>can-mirror<\/b>: 1 changed within threshold<\/summary>/,
-  );
+  const summary = report.split("<details>")[0];
+  assert.doesNotMatch(summary, /incoming updates/);
+  assert.equal(summary.match(/\*\*regression\*\*/g).length, 4);
+});
 
-  const { mirror_list_remove_bytes: _dropped, ...older } = base;
-  const added = formatMarkdownReport(compareResults(older, { ...base }));
-  assert.match(
-    added,
-    /<details open><summary><b>can-mirror<\/b>: new<\/summary>/,
-  );
-
-  const timingOnly = formatMarkdownReport(
-    compareResults(base, { ...base, mirror_list_bulk_ms: 500 }),
-  );
-  assert.match(timingOnly, /<details><summary><b>can-mirror<\/b>: no change/);
+test("warns when per-record update cost more than doubles at scale without failing CI", () => {
+  const result = compareResults(base, {
+    ...base,
+    sync_map_100_ms: 2,
+    sync_map_1000_ms: 60,
+  });
+  assert.match(formatMarkdownReport(result), /Scaling.*3.0×/);
+  assert.equal(failureCount(result), 0);
 });

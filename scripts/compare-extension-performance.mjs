@@ -164,6 +164,65 @@ function findSummary(traceSummary, label) {
   return summary;
 }
 
+// These timings include database latency, which varies by runner. Only
+// deterministic counts gate the PR until we have enough timing history.
+const STORAGE = [
+  ["serializations", "Serializations for 25 events", "count"],
+  ["pending_requests", "Requests to read 500 pending events", "count"],
+  ["batch_5", "Five batches of 5"],
+  ["batch_25", "Five batches of 25"],
+  ["aggregate", "Daily activity for 2,000 events"],
+  ...[1000, 10000, 100000].map((n) => ["pending_" + n, "Read 500 from " + n.toLocaleString("en-US")]),
+  ["history", "Read one day from 100,000 events"],
+  ["sustained_first", "First 100 batches, per 20 batches"],
+  ["sustained_last", "Last 100 batches, per 20 batches"],
+  ["heap_start", "Live heap before 200 batches", "heap"],
+  ["heap_end", "Live heap after 200 batches", "heap"],
+  ["idle_ms", "Task time during 1 s idle after storage"],
+];
+
+function storageMetrics(base, head) {
+  const rows = [];
+  if (base.storage || head.storage) {
+    for (const [key, name, unit = "ms"] of STORAGE) {
+      const a = finiteOrNull(base.storage?.[key]);
+      const b = finiteOrNull(head.storage?.[key]);
+      let status = "info";
+      if (a === null || b === null) status = "missing";
+      else if (a < 0 || b < 0) status = "invalid";
+      else if (unit === "count") {
+        status = b === a ? "ok" : b > a ? "regression" : "improved";
+      }
+      rows.push({ name, unit, base: a, head: b, status });
+    }
+  }
+  if ("workerCpuMs" in base || "workerCpuMs" in head) {
+    rows.push({ name: "Service worker CPU during trace", unit: "ms",
+      base: finiteOrNull(base.workerCpuMs), head: finiteOrNull(head.workerCpuMs), status: "info" });
+  }
+  return rows;
+}
+
+function storageValue(row, value) {
+  if (value === null) return "unavailable";
+  if (row.unit === "count") return String(value);
+  if (row.unit === "heap") return formatHeap(value);
+  return value.toFixed(2) + " ms";
+}
+
+function storageChange(row) {
+  return storageValue(row, row.base) + " → " + storageValue(row, row.head);
+}
+
+export function compareStorage(base, head) {
+  if (!base.storage || !head.storage) throw new Error("Missing storage results");
+  const storage = storageMetrics(base, head);
+  return {
+    metrics: [], storage, enforced: true,
+    regressions: storage.filter((row) => ["regression", "missing", "invalid"].includes(row.status)),
+  };
+}
+
 export function compareSummaries(traceSummary, options = {}) {
   const resolvedOptions = { ...DEFAULT_OPTIONS, ...options };
   const baseSummary = findSummary(traceSummary, resolvedOptions.baseLabel);
@@ -179,7 +238,10 @@ export function compareSummaries(traceSummary, options = {}) {
       resolvedOptions,
     ),
   );
-  const regressions = metrics.filter((metric) => metric.status !== "ok" && metric.status !== "improved");
+  const storage = storageMetrics(baseSummary, headSummary);
+  const regressions = [...metrics, ...storage].filter((metric) =>
+    ["regression", "invalid", "missing"].includes(metric.status),
+  );
 
   return {
     createdAt: new Date().toISOString(),
@@ -195,6 +257,7 @@ export function compareSummaries(traceSummary, options = {}) {
       heapNoiseFloor: resolvedOptions.heapNoiseFloor,
     },
     metrics,
+    storage,
     regressions,
     enforced: resolvedOptions.failOnRegression,
     traceFiles: {
@@ -273,15 +336,53 @@ function resultLine(comparison) {
 export function formatMarkdownReport(comparison) {
   const lines = [
     REPORT_MARKER,
-    "# Extension Performance Report",
+    comparison.metrics.length ? "# Extension Performance Report" : "# Extension Storage Report",
     "",
     resultLine(comparison),
     "",
-    `Compared \`${comparison.baseLabel}\` (${comparison.baseRuns} run${
-      comparison.baseRuns === 1 ? "" : "s"
-    }) to \`${comparison.headLabel}\` (${comparison.headRuns} run${
-      comparison.headRuns === 1 ? "" : "s"
-    }).`,
+    ...comparison.metrics.filter((m) => m.status === "improved").map((m) => `- ${m.name} improved by ${formatChange(m)}.`),
+  ];
+  for (const metric of comparison.regressions) {
+    if (metric.unit) {
+      lines.push(`- **${metric.status}** ${metric.name} · ${storageChange(metric)}`);
+    } else if (metric.status === "missing") {
+      const sides = [
+        metric.base === null ? `\`${comparison.baseLabel}\`` : null,
+        metric.head === null ? `\`${comparison.headLabel}\`` : null,
+      ].filter(Boolean);
+      lines.push(`- ${metric.name} was not reported by the ${sides.join(" and ")} trace.`);
+    } else if (metric.status === "invalid") {
+      lines.push(`- ${metric.name} has an impossible value (base ${formatMetricValue(metric, metric.base)}, head ${formatMetricValue(metric, metric.head)}), so the measurement is broken.`);
+    } else {
+      lines.push(`- ${metric.name} increased by ${formatChange(metric)}.`);
+    }
+  }
+  const storage = comparison.storage;
+  for (const row of storage.filter((row) => row.status === "improved")) {
+    lines.push(`- **improved** ${row.name} · ${storageChange(row)}`);
+  }
+  const moved = storage.filter((r) => r.status === "info" && r.unit === "ms" &&
+    r.base !== null && r.head !== null && Math.abs(r.head - r.base) >= Math.max(5, r.base * 0.3))
+    .sort((a,b) => Math.abs(b.head-b.base)-Math.abs(a.head-a.base));
+  for (const row of moved.slice(0, 3)) {
+    lines.push(`- ${row.name} · ${storageChange(row)} (informational)`);
+  }
+  if (comparison.metrics.length && storage.length === 1) {
+    const cpu = storage[0];
+    if (!moved.includes(cpu)) lines.push("", `Worker CPU · ${storageChange(cpu)} (informational)`);
+  } else if (storage.length) {
+    lines.push("", "<details><summary>Tracking and storage</summary>", "",
+      "Counts flag any increase. Times and heap are informational. Storage runs in a fresh Chromium profile with synthetic data. Batch, queue, history and aggregation times are medians of five samples.", "",
+      "| Metric | Base | Head | Status |", "| --- | ---: | ---: | --- |");
+    for (const row of storage) {
+      lines.push(`| ${row.name} | ${storageValue(row, row.base)} | ${storageValue(row, row.head)} | ${row.status} |`);
+    }
+    lines.push("", "</details>");
+  }
+  if (!comparison.metrics.length) return lines.join("\n") + "\n";
+  lines.push(
+    "",
+    `<details><summary>Browser trace (${comparison.baseRuns} base runs, ${comparison.headRuns} head runs)</summary>`,
     "",
     `Threshold: >${(comparison.thresholds.regressionThreshold * 100).toFixed(
       1,
@@ -297,7 +398,7 @@ export function formatMarkdownReport(comparison) {
     "",
     "| Metric | Base | Head | Change | Run spread (base / head) | Status |",
     "| --- | ---: | ---: | ---: | ---: | --- |",
-  ];
+  );
 
   for (const metric of comparison.metrics) {
     lines.push(
@@ -306,32 +407,6 @@ export function formatMarkdownReport(comparison) {
         metric.head,
       )} | ${formatChange(metric)} | ${formatSpread(metric)} | ${statusText(metric.status)} |`,
     );
-  }
-
-  lines.push("", "## Flags", "");
-  if (comparison.regressions.length === 0) {
-    lines.push("No dramatic regressions were flagged.");
-  } else {
-    for (const metric of comparison.regressions) {
-      if (metric.status === "missing") {
-        const sides = [
-          metric.base === null ? `\`${comparison.baseLabel}\`` : null,
-          metric.head === null ? `\`${comparison.headLabel}\`` : null,
-        ].filter(Boolean);
-        lines.push(`- ${metric.name} was not reported by the ${sides.join(" and ")} trace.`);
-        continue;
-      }
-      if (metric.status === "invalid") {
-        lines.push(
-          `- ${metric.name} has an impossible value (base ${formatMetricValue(
-            metric,
-            metric.base,
-          )}, head ${formatMetricValue(metric, metric.head)}), so the measurement is broken.`,
-        );
-        continue;
-      }
-      lines.push(`- ${metric.name} increased by ${formatChange(metric)}.`);
-    }
   }
 
   lines.push("", "## Head Top Renderer Events", "");
@@ -344,6 +419,7 @@ export function formatMarkdownReport(comparison) {
     }
   }
 
+  lines.push("", "</details>");
   return `${lines.join("\n")}\n`;
 }
 
