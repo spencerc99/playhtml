@@ -18,6 +18,9 @@ async function measureStorage(storageDir, summaries) {
   try {
     for (const item of summaries) {
       const page = await browser.newPage();
+      page.on("console", (message) =>
+        console.error(item.label, message.text()),
+      );
       try {
         await page.route("https://storage.invalid/", (route) =>
           route.fulfill({ contentType: "text/html", body: "<!doctype html>" }),

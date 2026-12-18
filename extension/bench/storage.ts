@@ -39,6 +39,33 @@ async function median(run: () => Promise<void>) {
   return times.sort((a, b) => a - b)[2];
 }
 
+// Queue and history reads only use the events store. For the large backlogs,
+// skip live ingestion's per-row duplicate checks and secondary lookup store.
+// All timed writes above and below still go through LocalEventStore.addEvents.
+async function seedBacklog(
+  store: LocalEventStore,
+  offset: number,
+  count: number,
+) {
+  const db = (store as unknown as { db: IDBDatabase }).db;
+  const rows = batch(offset, count);
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction("events", "readwrite", { durability: "relaxed" });
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(tx.error);
+    const events = tx.objectStore("events");
+    for (const row of rows) {
+      events.add({
+        ...row,
+        domain: "example.com",
+        normalizedUrl: row.meta.url,
+        uploaded: false,
+        uploadState: "pending",
+      });
+    }
+  });
+}
+
 async function benchmark(sizes = [1000, 10000, 100000]) {
   const results: Record<string, number> = {};
   const store = new LocalEventStore();
@@ -76,13 +103,14 @@ async function benchmark(sizes = [1000, 10000, 100000]) {
   // Count the initial index request and cursor continuations, including the
   // final advance. Counting only openCursor hides row-at-a-time reads.
   for (const size of sizes) {
+    console.debug("Preparing queue of", size);
     while (offset < size) {
       const count = Math.min(1000, size - offset);
-      await store.addEvents(batch(offset, count), {
-        updateStats: size === 1000,
-      });
+      if (size === 1000) await store.addEvents(batch(offset, count));
+      else await seedBacklog(store, offset, count);
       offset += count;
     }
+    console.debug("Reading queue of", size);
     const read = async () => {
       const pending = await store.getPendingEvents(500);
       if (pending.length !== 500 || pending[499].id !== "bench-000499") {
@@ -117,6 +145,7 @@ async function benchmark(sizes = [1000, 10000, 100000]) {
       results.pending_requests = requests;
       // Measure early and late batches on the same live store. The browser
       // runner samples retained heap between phases, outside the timers.
+      console.debug("Sampling sustained ingestion");
       const sample = (globalThis as any).sampleStorageHeap;
       if (sample) results.heap_start = await sample();
       for (const phase of ["first", "last"]) {
@@ -128,6 +157,7 @@ async function benchmark(sizes = [1000, 10000, 100000]) {
     }
   }
   if (offset >= 1440) {
+    console.debug("Reading one day of history");
     results.history = await median(async () => {
       const events = await store.getAllEvents({
         startTs: start + (offset - 1440) * interval,
