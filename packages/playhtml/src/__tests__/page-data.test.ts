@@ -44,6 +44,26 @@ describe("playhtml.createPageData", () => {
     expect(channel.getData()).toEqual({ count: 0 });
   });
 
+  it("skips snapshot reads without listeners and delivers later updates", async () => {
+    const store = syncedStore<{ play: Record<string, Record<string, unknown>> }>({ play: {} });
+    const deps = createPageDataTestDeps(store);
+    const channel = createPageDataChannel("quiet", { count: 0 }, deps);
+    const reads = vi.spyOn(deps, "getStorePlay");
+    channel.setData({ count: 1 });
+    reads.mockClear();
+    await Promise.resolve();
+    expect(reads).not.toHaveBeenCalled();
+    expect(channel.getData()).toEqual({ count: 1 });
+
+    const listener = vi.fn();
+    channel.onUpdate(listener);
+    channel.setData({ count: 2 });
+    await Promise.resolve();
+    expect(listener).toHaveBeenCalledWith({ count: 2 });
+    channel.destroy();
+    deps.getDoc().destroy();
+  });
+
   it("setData with value form replaces data", async () => {
     const channel = playhtml.createPageData("test-set-value", { count: 0 });
     channel.setData({ count: 5 });

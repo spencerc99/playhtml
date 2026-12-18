@@ -1528,38 +1528,20 @@ export class CursorClientAwareness {
       animator.setTarget({ x: clampedTargetX, y: clampedTargetY });
     }
 
-    // Handle visibility based on distance from our cursor
-    if (this.currentCursor) {
-      // Compare both cursors in viewport pixels, the same space
-      // updateAllCursorVisibility uses. targetCoords can be document or
-      // container-local coordinates, so it is not used here.
-      const ourClientCoords = this.storageToClient(this.currentCursor.x, this.currentCursor.y);
-      const theirClientCoords =
-        zonePoint ?? this.storageToClient(cursor.x, cursor.y);
-      const distance = calculateDistance(
-        { x: theirClientCoords.x, y: theirClientCoords.y, pointer: cursor.pointer },
-        {
-          x: ourClientCoords.x,
-          y: ourClientCoords.y,
-          pointer: this.currentCursor.pointer,
-        },
-      );
-      const isVisible = this.visibilityThreshold
-        ? distance < this.visibilityThreshold
-        : true;
-
-      cursorElement.style.display = isVisible ? "block" : "none";
-      cursorElement.style.opacity = isVisible ? "1" : "0";
-      if (!cursorElement.dataset.animating) {
-        cursorElement.style.transform = isVisible ? "scale(1)" : "scale(0.8)";
-      }
-    } else {
-      cursorElement.style.display = "block";
-      cursorElement.style.opacity = "1";
-      if (!cursorElement.dataset.animating) {
-        cursorElement.style.transform = "scale(1)";
-      }
+    const current = this.currentCursor;
+    if (!current || !this.visibilityThreshold) {
+      this.setCursorVisibility(cursorElement, true);
+      return;
     }
+
+    // Compare in viewport pixels even when the target is container-local.
+    const ours = this.storageToClient(current.x, current.y);
+    const theirs = zonePoint ?? this.storageToClient(cursor.x, cursor.y);
+    const distance = calculateDistance(
+      { ...ours, pointer: current.pointer },
+      { ...theirs, pointer: cursor.pointer },
+    );
+    this.setCursorVisibility(cursorElement, distance < this.visibilityThreshold);
   }
 
   private createCursorElement(
@@ -1943,48 +1925,43 @@ export class CursorClientAwareness {
     return luminance > 0.5 ? "#000000" : "#ffffff";
   }
 
+  private setCursorVisibility(element: HTMLElement, visible: boolean): void {
+    const { style } = element;
+    const display = visible ? "block" : "none";
+    const opacity = visible ? "1" : "0";
+    if (style.display !== display) style.display = display;
+    if (style.opacity !== opacity) style.opacity = opacity;
+    if (!element.dataset.animating) {
+      const transform = visible ? "scale(1)" : "scale(0.8)";
+      if (style.transform !== transform) style.transform = transform;
+    }
+  }
+
   private updateAllCursorVisibility(): void {
-    if (!this.currentCursor || !this.visibilityThreshold) return;
+    const current = this.currentCursor;
+    if (!current || !this.visibilityThreshold || !this.cursors.size) return;
 
-    // Convert our cursor to client coordinates so distance is in pixels (visibilityThreshold is in px)
-    const ourClientCoords = this.storageToClient(this.currentCursor.x, this.currentCursor.y);
-
-    this.cursors.forEach((cursorElement, stableId) => {
-      // Get cursor data from spatial grid
-      const gridItems = this.spatialGrid.getAll();
-      const cursorData = gridItems.find((item) => item.id === stableId)?.data;
-
-      if (cursorData && cursorData.cursor) {
-        // Measure from where the cursor is drawn, in viewport coordinates
-        const zonePoint = cursorData.zone
-          ? this.resolveZoneClientPoint(cursorData.zone)
-          : null;
-        const theirClientCoords =
-          zonePoint ??
-          this.storageToClient(cursorData.cursor.x, cursorData.cursor.y);
-        const distance = calculateDistance(
-          { ...ourClientCoords, pointer: this.currentCursor!.pointer },
-          { ...theirClientCoords, pointer: cursorData.cursor.pointer },
-        );
-        const isVisible = distance < this.visibilityThreshold!;
-
-        cursorElement.style.display = isVisible ? "block" : "none";
-        cursorElement.style.opacity = isVisible ? "1" : "0";
-        if (!cursorElement.dataset.animating) {
-          cursorElement.style.transform = isVisible ? "scale(1)" : "scale(0.8)";
-        }
-      }
-    });
+    const ours = {
+      ...this.storageToClient(current.x, current.y),
+      pointer: current.pointer,
+    };
+    // Walk the grid once. Its stored coordinates can be stale after scrolling.
+    for (const { id, data } of this.spatialGrid.getAll()) {
+      const element = this.cursors.get(id);
+      if (!element || !data.cursor) continue;
+      const zonePoint = data.zone ? this.resolveZoneClientPoint(data.zone) : null;
+      const theirs =
+        zonePoint ?? this.storageToClient(data.cursor.x, data.cursor.y);
+      const distance = calculateDistance(ours, {
+        ...theirs,
+        pointer: data.cursor.pointer,
+      });
+      this.setCursorVisibility(element, distance < this.visibilityThreshold);
+    }
   }
 
   private showAllCursors(): void {
-    this.cursors.forEach((cursorElement) => {
-      cursorElement.style.display = "block";
-      cursorElement.style.opacity = "1";
-      if (!cursorElement.dataset.animating) {
-        cursorElement.style.transform = "scale(1)";
-      }
-    });
+    this.cursors.forEach((element) => this.setCursorVisibility(element, true));
   }
 
   configure(options: Partial<CursorOptions>): void {
