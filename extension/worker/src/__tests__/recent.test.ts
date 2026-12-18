@@ -13,6 +13,7 @@ vi.mock('../lib/supabase', () => ({ createSupabaseClient }));
 
 import { getEarlierEventFilter } from '../lib/eventCursorFilter';
 import { parseUrlHashes } from '../../../src/utils/pageEventUrls';
+import { buildPageRef, canonicalizeUrl } from '@playhtml/extension-types';
 import {
   getRecentEventTypeFilter,
   handleRecent,
@@ -189,6 +190,26 @@ function fakeEventTables(results: {
   };
   createSupabaseClient.mockReturnValue(client);
   return { metaCalls, maxMetaInFlight: () => maxMetaInFlight };
+}
+
+/** A client whose collection_events, participants, and page_declared_canonicals answer as given. */
+function createSupabaseClientFor(results: {
+  events: Record<string, unknown>[];
+  canonicals: (refs: string[]) => QueryResult;
+}) {
+  return {
+    from(table: string) {
+      const builder: Record<string, unknown> = {};
+      const chain = () => builder;
+      for (const method of ['select', 'eq', 'gte', 'lte', 'or', 'order']) builder[method] = chain;
+      builder.limit = async () => ({ data: results.events, error: null });
+      builder.in = async (_column: string, values: string[]) => {
+        if (table === 'page_declared_canonicals') return results.canonicals(values);
+        return { data: [], error: null };
+      };
+      return builder;
+    },
+  };
 }
 
 function navigationRow(index: number): Record<string, unknown> {
@@ -448,5 +469,129 @@ describe('recent events for one page', () => {
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({ error: message });
     expect(rpcCalls).toHaveLength(0);
+  });
+});
+
+describe('public URLs in GET /events/recent', () => {
+  const env = {} as Env;
+
+  it('returns no query strings, fragments, credentials, or popstate state', async () => {
+    fakeEventTables({
+      events: {
+        data: [
+          {
+            ...makeRow(0),
+            type: 'navigation',
+            url: 'https://user:secret-pass@example.com/account?session=secret-token#secret-hash',
+            data: {
+              event: 'popstate',
+              page_ref: 'ref-0',
+              url: 'https://example.com/callback?code=secret-oauth-code',
+              from_url: 'https://example.com/login?password=secret#secret',
+              state: { token: 'secret-state' },
+            },
+          },
+          {
+            ...makeRow(1),
+            url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42&si=secret-share-id',
+          },
+        ],
+        error: null,
+      },
+      pageMeta: () => ({
+        data: [
+          {
+            page_ref: 'ref-0',
+            title: 'Account',
+            favicon_url: 'https://cdn.example.com/favicon.ico?sig=secret-signature',
+          },
+        ],
+        error: null,
+      }),
+      participants: { data: [], error: null },
+    });
+
+    const response = await handleRecent(
+      new Request('https://worker.example/events/recent?type=all'),
+      env,
+    );
+    expect(response.status).toBe(200);
+    const text = await response.text();
+    expect(text).not.toContain('secret');
+
+    const [navigation, youtube] = JSON.parse(text) as Array<{
+      meta: { url: string };
+      data: Record<string, unknown>;
+    }>;
+    expect(navigation.meta.url).toBe('https://example.com/account');
+    expect(navigation.data).toEqual({
+      event: 'popstate',
+      page_ref: 'ref-0',
+      url: 'https://example.com/callback',
+      from_url: 'https://example.com/login',
+      title: 'Account',
+      favicon_url: 'https://cdn.example.com/favicon.ico',
+    });
+    expect(youtube.meta.url).toBe('https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+    expect(youtube.data).toEqual({ event: 'move' });
+  });
+
+  it('keeps query parameters the page declares canonical', async () => {
+    const page = 'https://news.ycombinator.com/item?id=42&token=secret-token';
+    const pageRef = buildPageRef(canonicalizeUrl(page));
+    const canonicalLookups: string[][] = [];
+    const base = createSupabaseClientFor({
+      events: [{ ...makeRow(0), url: page }],
+      canonicals: (refs) => {
+        canonicalLookups.push(refs);
+        return {
+          data: [{ page_ref: pageRef, declared_canonical_url: 'https://news.ycombinator.com/item?id=42' }],
+          error: null,
+        };
+      },
+    });
+    createSupabaseClient.mockReturnValue(base);
+
+    const response = await handleRecent(
+      new Request('https://worker.example/events/recent?type=cursor'),
+      env,
+    );
+    const text = await response.text();
+    expect(text).not.toContain('secret');
+    expect(JSON.parse(text)[0].meta.url).toBe('https://news.ycombinator.com/item?id=42');
+    expect(canonicalLookups).toEqual([[pageRef]]);
+  });
+
+  it('falls back to dropping parameters when the canonical lookup fails', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    createSupabaseClient.mockReturnValue(
+      createSupabaseClientFor({
+        events: [{ ...makeRow(0), url: 'https://example.com/item?id=42' }],
+        canonicals: () => ({ data: null, error: { message: 'relation does not exist' } }),
+      }),
+    );
+
+    const response = await handleRecent(
+      new Request('https://worker.example/events/recent?type=cursor'),
+      env,
+    );
+    expect(response.status).toBe(200);
+    const [event] = (await response.json()) as Array<{ meta: { url: string } }>;
+    expect(event.meta.url).toBe('https://example.com/item');
+    expect(warn).toHaveBeenCalledWith('[recent] declared canonical lookup failed:', expect.any(Error));
+    warn.mockRestore();
+  });
+
+  it('keeps full URLs for internal callers of loadRecentEvents', async () => {
+    const stored = 'https://example.com/search?q=kept';
+    fakeEventTables({
+      events: { data: [{ ...makeRow(0), url: stored }], error: null },
+      pageMeta: () => ({ data: [], error: null }),
+      participants: { data: [], error: null },
+    });
+
+    const result = await loadRecentEvents(env, { ...ALL_NAVIGATION, type: 'cursor', requireTitle: false });
+    if (result.error) throw new Error(result.error.message);
+    expect(result.events[0].meta.url).toBe(stored);
   });
 });

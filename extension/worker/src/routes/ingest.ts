@@ -34,6 +34,7 @@ interface NavigationLikeData {
   title?: unknown;
   favicon_url?: unknown;
   metadata_hash?: unknown;
+  declared_canonical_url?: unknown;
   [key: string]: unknown;
 }
 
@@ -72,12 +73,71 @@ function stripNavigationMetadata(event: IngestEvent): unknown {
     return event.data;
   }
 
-  const { title, favicon_url, canonical_url, metadata_hash, ...rest } = event.data as NavigationLikeData;
+  const {
+    title,
+    favicon_url,
+    canonical_url,
+    metadata_hash,
+    declared_canonical_url,
+    ...rest
+  } = event.data as NavigationLikeData;
   void title;
   void favicon_url;
   void canonical_url;
   void metadata_hash;
+  void declared_canonical_url;
   return rest;
+}
+
+/** Longest declared canonical URL ingest records. */
+const MAX_DECLARED_CANONICAL_LENGTH = 2048;
+
+export interface DeclaredCanonical {
+  page_ref: string;
+  declared_canonical_url: string;
+  observed_at_ts: string;
+}
+
+function siteHostname(hostname: string): string {
+  return hostname.replace(/^www\./, '');
+}
+
+/**
+ * The page's `<link rel="canonical">` a navigation event reports, when it is
+ * an http(s) URL with a query string on the same host as the event's page.
+ * Public reads keep a stored URL's query parameter only where this declares
+ * it, so a canonical for another host is never recorded.
+ */
+export function extractDeclaredCanonical(event: IngestEvent): DeclaredCanonical | null {
+  if (event.type !== 'navigation' || !isObject(event.data)) return null;
+  const data = event.data as NavigationLikeData;
+  const declared = data.declared_canonical_url;
+  if (
+    typeof data.page_ref !== 'string' ||
+    !data.page_ref ||
+    typeof declared !== 'string' ||
+    declared.length > MAX_DECLARED_CANONICAL_LENGTH ||
+    typeof event.meta.url !== 'string'
+  ) {
+    return null;
+  }
+  try {
+    const canonical = new URL(declared);
+    const page = new URL(event.meta.url);
+    if (canonical.protocol !== 'http:' && canonical.protocol !== 'https:') return null;
+    if (!canonical.search) return null;
+    if (siteHostname(canonical.hostname) !== siteHostname(page.hostname)) return null;
+    canonical.username = '';
+    canonical.password = '';
+    canonical.hash = '';
+    return {
+      page_ref: data.page_ref,
+      declared_canonical_url: canonical.toString(),
+      observed_at_ts: new Date(event.ts).toISOString(),
+    };
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -257,11 +317,14 @@ export async function handleIngest(
 
     const typedEvents = events as IngestEvent[];
     const metadataSnapshots: PageMetadataSnapshot[] = [];
+    const declaredCanonicals: DeclaredCanonical[] = [];
     for (const event of typedEvents) {
       const snapshot = extractPageMetadataSnapshot(event);
       if (snapshot) {
         metadataSnapshots.push(snapshot);
       }
+      const declared = extractDeclaredCanonical(event);
+      if (declared) declaredCanonicals.push(declared);
     }
 
     // Transform events to database format
@@ -312,6 +375,22 @@ export async function handleIngest(
       ctx.waitUntil(
         persistPageMetadataHistory(supabase, pageMetadataSnapshots).catch((metadataError) => {
           console.warn('[Ingest] Page metadata history write skipped:', metadataError);
+        }),
+      );
+    }
+
+    // Best effort, like the metadata history: the newest declared canonical
+    // per page wins inside the RPC.
+    if (declaredCanonicals.length > 0) {
+      ctx.waitUntil(
+        (async () => {
+          const { error: canonicalError } = await supabase.rpc(
+            'record_page_declared_canonicals',
+            { p_rows: declaredCanonicals },
+          );
+          if (canonicalError) throw new Error(canonicalError.message);
+        })().catch((canonicalError) => {
+          console.warn('[Ingest] Declared canonical write skipped:', canonicalError);
         }),
       );
     }

@@ -58,6 +58,7 @@ export interface NavigationEventData {
   idle?: boolean;            // for blur: emitted because the visible tab went idle
   page_ref?: string;         // stable ref derived from canonical URL
   canonical_url?: string;    // URL normalized for page identity
+  declared_canonical_url?: string; // page's <link rel="canonical">, only when it has a query string
   title?: string;            // captured page title snapshot
   favicon_url?: string;      // captured page favicon URL snapshot
   metadata_hash?: string;    // hash(title+favicon) for snapshot dedupe

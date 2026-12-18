@@ -1,0 +1,61 @@
+// ABOUTME: Tests the URL cleaning shared by the live stream and GET /events/recent.
+// ABOUTME: Covers dropped query strings, fragments, and credentials, and the YouTube video id.
+
+import { describe, expect, it } from 'vitest';
+import { sanitizePublicUrl } from '../lib/publicUrl';
+
+describe('sanitizePublicUrl', () => {
+  it.each([
+    ['https://example.com/reset?token=abc#frag', 'https://example.com/reset'],
+    ['https://user:pass@example.com/', 'https://example.com/'],
+    ['https://www.google.com/search?q=private+thing', 'https://www.google.com/search'],
+    ['https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PL1&si=share', 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'],
+    ['https://m.youtube.com/watch?v=dQw4w9WgXcQ', 'https://m.youtube.com/watch?v=dQw4w9WgXcQ'],
+    ['https://notyoutube.com/watch?v=dQw4w9WgXcQ', 'https://notyoutube.com/watch'],
+    ['https://www.youtube.com/results?search_query=private', 'https://www.youtube.com/results'],
+  ])('cleans %s', (input, expected) => {
+    expect(sanitizePublicUrl(input)).toBe(expected);
+  });
+
+  it('keeps only the parameters the declared canonical carries with the same value', () => {
+    expect(
+      sanitizePublicUrl(
+        'https://news.ycombinator.com/item?id=42&token=secret&p=2',
+        'https://news.ycombinator.com/item?id=42',
+      ),
+    ).toBe('https://news.ycombinator.com/item?id=42');
+    expect(
+      sanitizePublicUrl(
+        'https://shop.example/product?variant=7',
+        'https://shop.example/product?variant=8',
+      ),
+    ).toBe('https://shop.example/product');
+    expect(
+      sanitizePublicUrl('https://example.com/a?x=1', 'not a url'),
+    ).toBe('https://example.com/a');
+  });
+
+  it('never keeps search terms, even when the canonical repeats them', () => {
+    expect(
+      sanitizePublicUrl(
+        'https://sfbay.craigslist.org/search/sss?query=bike&cat=sss',
+        'https://sfbay.craigslist.org/search/sss?cat=sss&query=bike',
+      ),
+    ).toBe('https://sfbay.craigslist.org/search/sss?cat=sss');
+    expect(
+      sanitizePublicUrl('https://shop.example/s?Q=private', 'https://shop.example/s?Q=private'),
+    ).toBe('https://shop.example/s');
+  });
+
+  it('keeps Apple Podcasts episode ids, which have no canonical link', () => {
+    expect(
+      sanitizePublicUrl('https://podcasts.apple.com/us/podcast/x/id1200361736?i=1000703181930&uo=4'),
+    ).toBe('https://podcasts.apple.com/us/podcast/x/id1200361736?i=1000703181930');
+  });
+
+  it('returns undefined for non-strings and unparseable URLs', () => {
+    expect(sanitizePublicUrl(undefined)).toBeUndefined();
+    expect(sanitizePublicUrl(42)).toBeUndefined();
+    expect(sanitizePublicUrl('not a url')).toBeUndefined();
+  });
+});

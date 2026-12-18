@@ -293,7 +293,12 @@ export class NavigationCollector extends BaseCollector<NavigationEventData> {
    */
   private getPageSnapshot(url = window.location.href): Pick<
     NavigationEventData,
-    'page_ref' | 'canonical_url' | 'title' | 'favicon_url' | 'metadata_hash'
+    | 'page_ref'
+    | 'canonical_url'
+    | 'title'
+    | 'favicon_url'
+    | 'metadata_hash'
+    | 'declared_canonical_url'
   > {
     const metadata = getCurrentPageMetadata(url);
     return {
