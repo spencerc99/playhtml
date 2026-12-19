@@ -7,7 +7,7 @@ import type {
   PageDataChannel,
   PageDataSetter,
 } from "@playhtml/common";
-import { clonePlain } from "@playhtml/common";
+import { cloneJson, clonePlain } from "@playhtml/common";
 import { PAGE_TAG } from "../page-data";
 import type { V2Store } from "./store";
 
@@ -39,7 +39,7 @@ export function createV2PageDataChannel<T>(
       if (destroyed || !boundStore) return;
       const value = read(boundStore);
       if (value === undefined) return;
-      const plain = clonePlain(value) as T;
+      const plain = cloneJson(value) as T;
       for (const listener of listeners) listener(plain);
     });
   };
@@ -68,7 +68,9 @@ export function createV2PageDataChannel<T>(
     getData(): T {
       assertAlive();
       const value = read(bind());
-      return clonePlain(value === undefined ? defaultValue : value) as T;
+      return (
+        value === undefined ? clonePlain(defaultValue) : cloneJson(value)
+      ) as T;
     },
 
     setData(data: PageDataSetter<T>): void {

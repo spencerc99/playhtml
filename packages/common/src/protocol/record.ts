@@ -26,7 +26,7 @@ enablePatches();
 // recipe operates on the tracking draft, which carries its own typing.
 const produceJsonWithPatches = produceWithPatches as unknown as (
   base: JsonValue | undefined,
-  recipe: (draft: unknown) => void
+  recipe: (draft: unknown) => void,
 ) => [JsonValue | undefined, Patch[], Patch[]];
 
 type ImmerPath = readonly (string | number)[];
@@ -208,6 +208,26 @@ const applyRecordedOperation = (
   return result.snapshot;
 };
 
+// The snapshot with the operations recorded so far applied to it. Applying
+// costs a copy of the element, so it waits until someone reads the result: a
+// mutation that records one operation never pays for it.
+const createAppliedSnapshot = (snapshot: RoomSnapshot) => {
+  let working = snapshot;
+  let waiting: Operation[] = [];
+  return {
+    add(operations: readonly Operation[]): void {
+      waiting.push(...operations);
+    },
+    current(): RoomSnapshot {
+      for (const operation of waiting) {
+        working = applyRecordedOperation(working, operation);
+      }
+      waiting = [];
+      return working;
+    },
+  };
+};
+
 const createTrackingDraft = (
   value: unknown,
   path: ImmerPath,
@@ -296,7 +316,10 @@ const createTrackingDraft = (
             intent.structuralArrays.set(structuralKey, structuralMutation);
           }
         }
-        if (structuralMutation && nextValue < structuralMutation.tokens.length) {
+        if (
+          structuralMutation &&
+          nextValue < structuralMutation.tokens.length
+        ) {
           structuralMutation.tokens.length = nextValue;
         }
       }
@@ -388,7 +411,7 @@ const recordStructuralArray = (
   elementId: string,
   mutation: StructuralArrayMutation,
   finalValue: JsonValue,
-): { readonly ops: Operation[]; readonly next: RoomSnapshot } => {
+): Operation[] => {
   const immerPath = mutation.path;
   const previousArray = getValueAtImmerPath(
     getElementValue(snapshot, capability, elementId),
@@ -408,7 +431,6 @@ const recordStructuralArray = (
       .map((token) => token.itemId),
   );
   const ops: Operation[] = [];
-  let working = snapshot;
 
   previousArray.forEach((_item, index) => {
     if (retainedItemIds.has(itemIds[index])) return;
@@ -420,7 +442,6 @@ const recordStructuralArray = (
       target: { kind: "array", itemId: itemIds[index] },
     };
     ops.push(operation);
-    working = applyRecordedOperation(working, operation);
   });
 
   mutation.tokens.forEach((token, index) => {
@@ -434,7 +455,6 @@ const recordStructuralArray = (
       ...createOperationValue(nextArray[index]),
     };
     ops.push(operation);
-    working = applyRecordedOperation(working, operation);
   });
 
   mutation.tokens.forEach((token, index) => {
@@ -449,10 +469,9 @@ const recordStructuralArray = (
       ...createOperationValue(nextArray[index]),
     };
     ops.push(operation);
-    working = applyRecordedOperation(working, operation);
   });
 
-  return { ops, next: working };
+  return ops;
 };
 
 const recordPatch = (
@@ -461,9 +480,7 @@ const recordPatch = (
   elementId: string,
   patch: Patch,
   increments: MutationIntent["increments"],
-):
-  | { readonly operation: Operation; readonly next: RoomSnapshot }
-  | undefined => {
+): Operation | undefined => {
   const patchPath = patch.path as ImmerPath;
   const parentImmerPath = patchPath.slice(0, -1);
   const target = patchPath[patchPath.length - 1];
@@ -495,7 +512,7 @@ const recordPatch = (
             path,
             ...createOperationValue(patch.value as JsonValue),
           };
-    return { operation, next: applyRecordedOperation(snapshot, operation) };
+    return operation;
   }
 
   const parentPath = toProtocolPath(
@@ -521,7 +538,7 @@ const recordPatch = (
         target: { kind: "array", index: target, itemId: randomItemId() },
         ...createOperationValue(patch.value as JsonValue),
       };
-      return { operation, next: applyRecordedOperation(snapshot, operation) };
+      return operation;
     }
     if (typeof target !== "string")
       throw new Error("Object add patch has no key");
@@ -533,7 +550,7 @@ const recordPatch = (
       target: { kind: "object", key: target },
       ...createOperationValue(patch.value as JsonValue),
     };
-    return { operation, next: applyRecordedOperation(snapshot, operation) };
+    return operation;
   }
 
   if (Array.isArray(parent)) {
@@ -552,7 +569,7 @@ const recordPatch = (
       path: parentPath,
       target: { kind: "array", itemId: itemIds[target] },
     };
-    return { operation, next: applyRecordedOperation(snapshot, operation) };
+    return operation;
   }
   if (typeof target !== "string")
     throw new Error("Object remove patch has no key");
@@ -563,7 +580,7 @@ const recordPatch = (
     path: parentPath,
     target: { kind: "object", key: target },
   };
-  return { operation, next: applyRecordedOperation(snapshot, operation) };
+  return operation;
 };
 
 /**
@@ -585,9 +602,13 @@ export const recordMutation = <Value extends JsonValue>(
       path: [],
       ...createOperationValue(mutator as JsonValue),
     };
+    const applied = createAppliedSnapshot(snapshot);
+    applied.add([operation]);
     return {
       ops: [operation],
-      next: applyRecordedOperation(snapshot, operation),
+      get next() {
+        return applied.current();
+      },
     };
   }
 
@@ -597,58 +618,66 @@ export const recordMutation = <Value extends JsonValue>(
     numericReads: new Set(),
     increments: new Map(),
   };
-  const [finalValue, patches] = produceJsonWithPatches(initialValue, (draft) => {
-    mutator(
-      createTrackingDraft(draft, [], intent, (path) => {
-        try {
-          const protocolPath = toProtocolPath(
-            snapshot,
-            capability,
-            elementId,
-            path,
-          );
-          return findArrayItemIds(
-            snapshot,
-            capability,
-            elementId,
-            protocolPath,
-          );
-        } catch {
-          return undefined;
-        }
-      }) as Draft<Value>,
-    );
-  });
+  const [finalValue, patches] = produceJsonWithPatches(
+    initialValue,
+    (draft) => {
+      mutator(
+        createTrackingDraft(draft, [], intent, (path) => {
+          try {
+            const protocolPath = toProtocolPath(
+              snapshot,
+              capability,
+              elementId,
+              path,
+            );
+            return findArrayItemIds(
+              snapshot,
+              capability,
+              elementId,
+              protocolPath,
+            );
+          } catch {
+            return undefined;
+          }
+        }) as Draft<Value>,
+      );
+    },
+  );
   const structuralArrays = [...intent.structuralArrays.values()];
   const structuralPaths = structuralArrays.map((mutation) => mutation.path);
   const ops: Operation[] = [];
-  let working = snapshot;
+  const applied = createAppliedSnapshot(snapshot);
 
   for (const mutation of structuralArrays) {
     const recorded = recordStructuralArray(
-      working,
+      applied.current(),
       capability,
       elementId,
       mutation,
       finalValue as JsonValue,
     );
-    ops.push(...recorded.ops);
-    working = recorded.next;
+    ops.push(...recorded);
+    applied.add(recorded);
   }
 
   for (const patch of patches) {
     if (isCoveredStructuralArrayPatch(patch, structuralPaths)) continue;
-    const recorded = recordPatch(
-      working,
+    const operation = recordPatch(
+      applied.current(),
       capability,
       elementId,
       patch,
       intent.increments,
     );
-    if (!recorded) continue;
-    ops.push(recorded.operation);
-    working = recorded.next;
+    if (!operation) continue;
+    ops.push(operation);
+    applied.add([operation]);
   }
 
-  return { ops, next: working };
+  return {
+    ops,
+    get next() {
+      return applied.current();
+    },
+  };
 };

@@ -20,6 +20,7 @@ import {
   randomId,
   toPublicPlayerIdentity,
   deepReplaceIntoProxy,
+  cloneJson,
   clonePlain,
   observeElementChanges,
   type ElementPerson,
@@ -249,6 +250,9 @@ const v2ElementUnsubscribeByKey = new Map<string, () => void>();
 const v2ElementApplyFrameByKey = new Map<string, number>();
 // Elements whose own-write render is queued for the end of the current tick.
 const v2ElementLocalApplyQueued = new Set<string>();
+// The copy of an element's data made during its latest own write, with the
+// store value it was copied from.
+const v2ElementLocalCopy = new Map<string, { source: unknown; copy: unknown }>();
 const v2PageDataChannels = new Set<V2PageDataChannel<unknown>>();
 let mainUpdateCoalescer: UpdateCoalescer | null = null;
 let flushesUpdatesOnPageHide = false;
@@ -1249,6 +1253,7 @@ function teardownV2Connection(): void {
   }
   v2ElementApplyFrameByKey.clear();
   v2ElementLocalApplyQueued.clear();
+  v2ElementLocalCopy.clear();
   v2StoreStatusUnsubscribe?.();
   v2StoreStatusUnsubscribe = null;
   v2TransportMessageUnsubscribe?.();
@@ -3206,14 +3211,15 @@ function applySharedElementDataToHandler(
   elementId: string,
   handler: ElementHandler,
 ): boolean {
-  const proxy = configuredOptions?.v2
+  const isV2 = Boolean(configuredOptions?.v2);
+  const proxy = isV2
     ? v2Store?.getSnapshot().state[tag]?.[elementId]
     : store.play[tag]?.[elementId];
   if (proxy === undefined) return false;
 
   // Push a plain snapshot into the handler for stable rendering.
   // @ts-ignore private usage intended
-  handler.__data = cloneStoreValue(proxy);
+  handler.__data = isV2 ? cloneJson(proxy) : cloneStoreValue(proxy);
   if (tag === TagType.CanMirror) {
     setupPlayElementDescendants(handler.element);
   }
@@ -3324,6 +3330,7 @@ function attachSyncedStoreObserver(tag: string, elementId: string) {
     if (pendingFrame !== undefined) cancelAnimationFrame(pendingFrame);
     v2ElementApplyFrameByKey.delete(key);
     v2ElementLocalApplyQueued.delete(key);
+    v2ElementLocalCopy.delete(key);
     if (!v2Store) return;
     const unsubscribe = v2Store.subscribe(tag, elementId, () => {
       // A local write must be readable in the same tick: drag math reads
@@ -3335,7 +3342,9 @@ function attachSyncedStoreObserver(tag: string, elementId: string) {
         const value = v2Store.getSnapshot().state[tag]?.[elementId];
         if (value !== undefined) {
           // @ts-ignore private usage intended
-          handler.__dataSilent = clonePlain(value);
+          const copy = cloneJson(value);
+          handler.__dataSilent = copy;
+          v2ElementLocalCopy.set(key, { source: value, copy });
         }
         // The writer's own change renders as soon as the write finishes, so
         // a click is not held back a frame. Running after the write, never
@@ -3348,6 +3357,23 @@ function attachSyncedStoreObserver(tag: string, elementId: string) {
           if (pendingRemoteFrame !== undefined) {
             cancelAnimationFrame(pendingRemoteFrame);
             v2ElementApplyFrameByKey.delete(key);
+          }
+          // The copy made during the write is still current unless another
+          // update landed since, so the render can use it instead of copying
+          // the element a second time.
+          const local = v2ElementLocalCopy.get(key);
+          v2ElementLocalCopy.delete(key);
+          if (
+            local !== undefined &&
+            local.source === v2Store?.getSnapshot().state[tag]?.[elementId] &&
+            local.copy === handler.data
+          ) {
+            // @ts-ignore private usage intended
+            handler.__data = local.copy;
+            if (tag === TagType.CanMirror) {
+              setupPlayElementDescendants(handler.element);
+            }
+            return;
           }
           applySharedElementDataToHandler(tag, elementId, handler);
         });
@@ -3567,6 +3593,7 @@ function removePlayElement(element: Element | null) {
       if (pendingFrame !== undefined) cancelAnimationFrame(pendingFrame);
       v2ElementApplyFrameByKey.delete(key);
       v2ElementLocalApplyQueued.delete(key);
+      v2ElementLocalCopy.delete(key);
     } else {
       detachElementObserver(key);
     }
@@ -4054,6 +4081,7 @@ function deleteElementData(tag: string, elementId: string): void {
     if (pendingFrame !== undefined) cancelAnimationFrame(pendingFrame);
     v2ElementApplyFrameByKey.delete(key);
     v2ElementLocalApplyQueued.delete(key);
+    v2ElementLocalCopy.delete(key);
     const handler = elementHandlers.get(tag)?.get(elementId);
     handler?.destroy();
     elementHandlers.get(tag)?.delete(elementId);
