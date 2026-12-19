@@ -1,0 +1,32 @@
+{
+  "lexicon": 1,
+  "id": "online.wewere.link",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "Links one we were online browser key to the account whose repo holds this record. The record key is the browser key's multibase string. The account's half of the link is that it wrote the record; the browser's half is the signature.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["key", "account", "createdAt", "sig"],
+        "properties": {
+          "key": {
+            "type": "string",
+            "format": "did",
+            "description": "The browser's P-256 key as a did:key."
+          },
+          "account": {
+            "type": "string",
+            "format": "did",
+            "description": "The account the browser says it belongs to. Must equal the repo's DID."
+          },
+          "createdAt": { "type": "string", "format": "datetime" },
+          "sig": {
+            "type": "string",
+            "description": "Hex ECDSA P-256/SHA-256 signature (r||s) by the browser key over \"wwo-atproto-link-v1\\n{key}\\n{account}\\n{createdAt}\"."
+          }
+        }
+      }
+    }
+  }
+}

@@ -45,6 +45,7 @@ import { markExtensionInstalled } from "../utils/extensionInstallMarker";
 import { isExtensionPageUrl } from "../utils/extensionPage";
 import { initHostedSlowModeContentBridge } from "../features/slowMode/slowModeHostedContentBridge";
 import { initSessionScrapsContentBridge } from "../features/sessionScraps/sessionScrapsContentBridge";
+import { initAtprotoLinkContentBridge } from "../features/atprotoLink/atprotoLinkContentBridge";
 import {
   ALLOW_LOCAL_SESSION_SCRAPS_PAGES,
   isSessionScrapsPageUrl,
@@ -83,6 +84,8 @@ export default defineContentScript({
     ctx?.onInvalidated(removeSlowModeBridge);
     const removeSessionScrapsBridge = initSessionScrapsContentBridge();
     ctx?.onInvalidated(removeSessionScrapsBridge);
+    const removeAtprotoLinkBridge = initAtprotoLinkContentBridge();
+    ctx?.onInvalidated(removeAtprotoLinkBridge);
     const removeInstallationContent = watchInstallationContent();
     ctx?.onInvalidated(removeInstallationContent);
 

@@ -34,6 +34,7 @@ import {
   useInternalAccess,
 } from "../features/useFeatureAccess";
 import "./OptionsPage.scss";
+import { AtmosphereAccountSetting } from "./AtmosphereAccountSetting";
 
 const DISCORD_INVITE_URL = "https://discord.gg/SKbsSf4ptU";
 
@@ -189,6 +190,8 @@ export function OptionsPage() {
   const experimentAccess = useExperimentAccess();
   const internalAccess = useInternalAccess();
   const bagSettingsEnabled = useFeatureState("BAG_SETTINGS").enabled;
+  const atmosphereAccountEnabled =
+    useFeatureState("ATMOSPHERE_ACCOUNT").enabled;
   const isSafari = isSafariExtensionPageUrl(window.location.href);
 
   // Experiment rollout is managed from the WWO admin, so only internal
@@ -402,6 +405,7 @@ export function OptionsPage() {
                 </div>
               )}
             </div>
+            {atmosphereAccountEnabled && <AtmosphereAccountSetting />}
           </div>
         </section>
 
