@@ -11,71 +11,12 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Lora:ital,wght@0,600;0,700;1,600&family=Atkinson+Hyperlegible:wght@400;700&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Lora:ital,wght@0,600;0,700;1,600&family=Atkinson+Hyperlegible:wght@400;700&family=Martian+Mono:wght@400;600&family=Source+Serif+4:ital,wght@1,200&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="./link.css" />
   </head>
   <body>
-    <main>
-      <p class="wordmark"><a href="/">we were online</a></p>
-      <h1>link an Atmosphere account</h1>
-      <p class="lead">
-        Connect this browser to your Bluesky or other Atmosphere account.
-        Everything keeps working without one.
-      </p>
-
-      <section class="pair" aria-live="polite">
-        <div class="side" id="browser-side">
-          <span class="side__label">this browser</span>
-          <span class="side__cursor" id="browser-cursor"></span>
-          <span class="side__name" id="browser-name"
-            >looking for we were online…</span
-          >
-          <code class="side__id" id="browser-key"></code>
-        </div>
-        <div class="tie" id="tie" data-state="open"></div>
-        <div class="side" id="account-side">
-          <span class="side__label">account</span>
-          <span class="side__name" id="account-name">not linked</span>
-          <code class="side__id" id="account-did"></code>
-        </div>
-      </section>
-
-      <form id="link-form" class="link-form" hidden>
-        <label for="handle">Your handle</label>
-        <div class="link-form__row">
-          <input
-            id="handle"
-            name="handle"
-            type="text"
-            autocomplete="username"
-            autocapitalize="none"
-            spellcheck="false"
-            placeholder="you.bsky.social"
-            required
-          />
-          <button type="submit" id="link-button">Link</button>
-        </div>
-      </form>
-
-      <div id="linked-actions" class="linked-actions" hidden>
-        <button type="button" id="unlink-button" class="quiet">Unlink</button>
-      </div>
-
-      <p id="status" class="status" role="status"></p>
-
-      <div class="notes">
-        <p>
-          Linking saves one record in your account that names this browser. Your
-          browsing stays in this browser; nothing is posted.
-        </p>
-        <p>
-          <a href="https://bsky.app" rel="noreferrer">Make a Bluesky account</a>
-          if you don't have one.
-        </p>
-      </div>
-    </main>
+    <div id="root"></div>
     <script type="module" src="./link.tsx"></script>
   </body>
 </html>
