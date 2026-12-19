@@ -37,6 +37,9 @@ const ENV: Env = {
   COLLAGE_SHARE_RATE_LIMITER: {
     limit: async () => ({ success: true }),
   },
+  EVENT_INGEST_RATE_LIMITER: {
+    limit: async () => ({ success: true }),
+  },
 };
 
 function makeRequest(body: unknown, ip = '1.2.3.4'): Request {

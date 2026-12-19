@@ -11,6 +11,8 @@ const collectionEvents = {
 
 const metadataHistoryRpc = vi.fn();
 
+const ingestRateLimit = vi.fn();
+
 const participants = {
   select: vi.fn(),
   in: vi.fn(),
@@ -31,7 +33,11 @@ vi.mock('../lib/supabase', () => ({
   })),
 }));
 
-import { collapsePageMetadataSnapshots, handleIngest } from '../routes/ingest';
+import {
+  collapsePageMetadataSnapshots,
+  handleIngest,
+  MAX_INGEST_BODY_BYTES,
+} from '../routes/ingest';
 
 const ENV: Env = {
   SUPABASE_URL: 'https://example.supabase.co',
@@ -55,6 +61,7 @@ const ENV: Env = {
   COLLAGE_SHARE_RATE_LIMITER: {
     limit: async () => ({ success: true }),
   },
+  EVENT_INGEST_RATE_LIMITER: { limit: ingestRateLimit },
 };
 
 const backgroundWork: Promise<unknown>[] = [];
@@ -129,6 +136,8 @@ describe('handleIngest', () => {
     metadataHistoryRpc.mockResolvedValue({ data: true, error: null });
     participants.select.mockReturnValue(participants);
     participants.in.mockResolvedValue({ data: [] });
+    ingestRateLimit.mockReset();
+    ingestRateLimit.mockResolvedValue({ success: true });
   });
 
   it('accepts event upserts without selecting inserted row ids', async () => {
@@ -320,6 +329,112 @@ describe('handleIngest', () => {
     await expect(res.json()).resolves.toEqual({
       error: 'Invalid event at index 1: not an object',
     });
+  });
+
+  it('keys the rate limit on the client IP', async () => {
+    const request = new Request('https://example.com/events', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.7' },
+      body: JSON.stringify({ events: [makeNavigationEvent('event-1')] }),
+    });
+
+    const res = await handleIngest(request, ENV, CTX);
+
+    expect(res.status).toBe(200);
+    expect(ingestRateLimit).toHaveBeenCalledWith({ key: '203.0.113.7' });
+  });
+
+  it('answers 429 with Retry-After and stores nothing once the IP is over its limit', async () => {
+    ingestRateLimit.mockResolvedValue({ success: false });
+
+    const res = await handleIngest(makeRequest([makeNavigationEvent('event-1')]), ENV, CTX);
+
+    expect(res.status).toBe(429);
+    expect(res.headers.get('Retry-After')).toBe('60');
+    expect(res.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    expect(collectionEvents.upsert).not.toHaveBeenCalled();
+  });
+
+  it('accepts the batch when the rate limiter itself fails', async () => {
+    ingestRateLimit.mockRejectedValue(new Error('limiter down'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const res = await handleIngest(makeRequest([makeNavigationEvent('event-1')]), ENV, CTX);
+
+    expect(res.status).toBe(200);
+    expect(collectionEvents.upsert).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+  });
+
+  it('refuses a declared body over the byte cap with 413 before reading it', async () => {
+    const request = new Request('https://example.com/events', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': String(MAX_INGEST_BODY_BYTES + 1),
+      },
+      body: '{}',
+    });
+
+    const res = await handleIngest(request, ENV, CTX);
+
+    expect(res.status).toBe(413);
+    expect(collectionEvents.upsert).not.toHaveBeenCalled();
+  });
+
+  it('refuses a streamed body without a length once it passes the byte cap', async () => {
+    const chunk = new Uint8Array(1024 * 1024).fill(0x20);
+    let sent = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sent > MAX_INGEST_BODY_BYTES) {
+          controller.close();
+          return;
+        }
+        sent += chunk.byteLength;
+        controller.enqueue(chunk);
+      },
+    });
+    const request = new Request('https://example.com/events', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+      duplex: 'half',
+    } as RequestInit);
+
+    const res = await handleIngest(request, ENV, CTX);
+
+    expect(res.status).toBe(413);
+    expect(collectionEvents.upsert).not.toHaveBeenCalled();
+  });
+
+  it('accepts a full 500-event batch on long URLs well under the byte cap', async () => {
+    const longUrl = `https://example.com/search?q=${'x'.repeat(2000)}`;
+    const events = Array.from({ length: 500 }, (_, index) => {
+      const event = makeNavigationEvent(`event-${index}`, { ts: 1_700_000_000_000 + index });
+      event.meta.url = longUrl;
+      event.data.canonical_url = longUrl;
+      return event;
+    });
+    const request = makeRequest(events);
+    const size = (await request.clone().arrayBuffer()).byteLength;
+    expect(size).toBeLessThan(MAX_INGEST_BODY_BYTES / 2);
+
+    const res = await handleIngest(request, ENV, CTX);
+
+    expect(res.status).toBe(200);
+  });
+
+  it('answers 400, not 500, for a body that is not JSON', async () => {
+    const request = new Request('https://example.com/events', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: 'not json',
+    });
+
+    const res = await handleIngest(request, ENV, CTX);
+
+    expect(res.status).toBe(400);
   });
 });
 
