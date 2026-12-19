@@ -93,6 +93,34 @@ export function readSyncStep1StateVectorSize(
   return entryCount.value;
 }
 
+const Y_SYNC_STEP_2 = 1;
+const Y_SYNC_UPDATE = 2;
+
+// True for a Yjs sync step 2 or update message that carries document changes.
+// An empty update (no structs, no deletes) encodes as two zero bytes.
+export function isDocumentChangeMessage(
+  message: string | ArrayBuffer | ArrayBufferView
+): boolean {
+  if (typeof message === "string") return false;
+  const bytes =
+    message instanceof Uint8Array
+      ? message
+      : message instanceof ArrayBuffer
+        ? new Uint8Array(message)
+        : new Uint8Array(message.buffer, message.byteOffset, message.byteLength);
+  const messageType = readVarUint(bytes, 0);
+  if (messageType === null || messageType.value !== Y_MESSAGE_SYNC) return false;
+  const syncType = readVarUint(bytes, messageType.next);
+  if (
+    syncType === null ||
+    (syncType.value !== Y_SYNC_STEP_2 && syncType.value !== Y_SYNC_UPDATE)
+  ) {
+    return false;
+  }
+  const updateLength = readVarUint(bytes, syncType.next);
+  return updateLength !== null && updateLength.value > 2;
+}
+
 export function getHeldConnectionMessageDecision(
   message: string | ArrayBuffer | ArrayBufferView
 ): HeldConnectionMessageDecision {

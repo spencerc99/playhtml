@@ -96,6 +96,7 @@ import {
   getAutosaveResetEpochDecision,
   getHeldConnectionMessageDecision,
   getResetEpochNoticeMessage,
+  isDocumentChangeMessage,
   isResetEpochStale,
   parseClientResetEpoch,
 } from "./resetEpochPolicy";
@@ -237,6 +238,10 @@ export class PartyServer extends YServer {
   };
 
   private documentMaintenanceInProgress = false;
+  // Socket edits that arrived while saves were paused. y-partyserver ignores
+  // them (isReadOnly), and the sender is not told, so they are counted here
+  // and logged when the compaction that paused saves finishes.
+  private documentChangesDroppedWhileSavesPaused = 0;
   // True between a snapshot restore saving to the database and that snapshot
   // replacing the live document. Saves must stay paused for that whole span,
   // or an autosave of the stale live document would overwrite the commit.
@@ -964,7 +969,7 @@ export class PartyServer extends YServer {
     beforeCommit,
     afterReplace,
   }: CommitCompactedDocumentOptions): Promise<boolean> {
-    this.documentMaintenanceInProgress = true;
+    this.documentChangesDroppedWhileSavesPaused = 0;
     try {
       if (
         (this.documentGeneration ?? 0) !== compactedDocument.sourceGeneration
@@ -972,11 +977,13 @@ export class PartyServer extends YServer {
         console.warn(
           `[PartyServer] Compaction skipped for room=${this.name}: live document changed while the candidate was built`
         );
-        this.documentMaintenanceInProgress = false;
         await this.persistLiveDocumentNow({ allowCompaction: false });
         return false;
       }
 
+      // Read the saved copy while the room still takes edits. An edit that
+      // lands during the read bumps the generation and skips the commit below,
+      // so it gets saved instead of dropped.
       if (validatePersistedSource) {
         const persistedDocumentBase64 = await this.getPersistedDocumentBase64();
         const sourceContainsPersistedDocument =
@@ -995,7 +1002,6 @@ export class PartyServer extends YServer {
           console.warn(
             `[PartyServer] Compaction skipped for room=${this.name}: persisted document no longer matches compacted source; saving live document first`
           );
-          this.documentMaintenanceInProgress = false;
           await this.persistLiveDocumentNow({ allowCompaction: false });
           return false;
         }
@@ -1014,36 +1020,56 @@ export class PartyServer extends YServer {
         console.warn(
           `[PartyServer] Compaction skipped for room=${this.name}: live document changed during validation`
         );
-        this.documentMaintenanceInProgress = false;
         await this.persistLiveDocumentNow({ allowCompaction: false });
         return false;
       }
 
-      if (beforeCommit && !(await beforeCommit())) {
-        return false;
-      }
-
-      await this.saveDocumentBase64Now(compactedDocument.base64, {
-        operation: "reset",
-      });
-      await this.setResetEpoch(compactedDocument.resetEpoch);
-
-      this.compactionAutosaveSnapshot = compactedDocument.base64;
-      replaceDocFromSnapshot(this.document, compactedDocument.base64);
+      // From here until the swap the room ignores socket edits, and the reset
+      // that follows makes every client reload, so anything sent in this
+      // window is lost. Keep it to the commit writes alone.
+      this.documentMaintenanceInProgress = true;
       try {
-        await afterReplace?.();
-      } catch (error) {
-        console.error(
-          `[PartyServer] Compaction post-commit cleanup failed for room=${this.name}:`,
-          error
-        );
+        if (beforeCommit && !(await beforeCommit())) {
+          return false;
+        }
+
+        await this.saveDocumentBase64Now(compactedDocument.base64, {
+          operation: "reset",
+        });
+        await this.setResetEpoch(compactedDocument.resetEpoch);
+
+        if (
+          (this.documentGeneration ?? 0) !== compactedDocument.sourceGeneration
+        ) {
+          console.warn(
+            `[PartyServer] Compaction replaced server-side changes made during the commit: room=${this.name}`
+          );
+        }
+        this.compactionAutosaveSnapshot = compactedDocument.base64;
+        replaceDocFromSnapshot(this.document, compactedDocument.base64);
+        try {
+          await afterReplace?.();
+        } catch (error) {
+          console.error(
+            `[PartyServer] Compaction post-commit cleanup failed for room=${this.name}:`,
+            error
+          );
+        }
+        return true;
+      } finally {
+        this.documentMaintenanceInProgress = false;
       }
-      return true;
     } catch (error) {
       this.compactionAutosaveSnapshot = null;
       throw error;
     } finally {
-      this.documentMaintenanceInProgress = false;
+      if (this.documentChangesDroppedWhileSavesPaused > 0) {
+        console.warn(
+          `[PartyServer] Dropped socket edits while compaction paused saves: room=${this.name}, ` +
+            `messages=${this.documentChangesDroppedWhileSavesPaused}`
+        );
+      }
+      this.documentChangesDroppedWhileSavesPaused = 0;
     }
   }
 
@@ -1599,7 +1625,11 @@ export class PartyServer extends YServer {
 
           if (
             subscribeResponse.subtrees &&
-            Object.keys(subscribeResponse.subtrees).length
+            Object.keys(subscribeResponse.subtrees).length &&
+            // Saves may have paused while the subscribe was in flight (a
+            // compaction commit). Writing now would be wiped by the swap; the
+            // next connection hydrates again.
+            this.canWriteSharedData()
           ) {
             this.document.transact(
               () =>
@@ -2041,6 +2071,15 @@ export class PartyServer extends YServer {
         limitResult.violation.reason
       );
       return;
+    }
+
+    // Counted before the epoch check: once the commit stores the new epoch,
+    // edits from open sockets are held instead, and are just as lost.
+    if (
+      this.documentMaintenanceInProgress &&
+      isDocumentChangeMessage(message)
+    ) {
+      this.documentChangesDroppedWhileSavesPaused += 1;
     }
 
     const serverResetEpoch = await this.getResetEpoch();
