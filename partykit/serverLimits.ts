@@ -184,3 +184,56 @@ export async function checkEdgeRateLimit(
     headers: { "Retry-After": String(EDGE_RATE_LIMIT_RETRY_AFTER_SECONDS) },
   });
 }
+
+// Requests that fail before reaching a room's code (an overloaded Durable
+// Object, or an error thrown back to the Worker) otherwise leave no log line,
+// so the room can't be named afterwards. Logged at most once a minute per
+// room path and kind in this isolate.
+const FETCH_FAILURE_LOG_INTERVAL_MS = 60_000;
+const MAX_TRACKED_FAILURE_PATHS = 1_000;
+const lastFetchFailureLoggedAt = new Map<
+  string,
+  { at: number; count: number }
+>();
+
+export type FetchFailureKind = "overloaded" | "uncaught";
+
+/**
+ * Logs a Worker-level request failure with its room path, rate limited. The
+ * line carries how many failures of this kind the path had since its last log
+ * line, so a flood still reads as a count.
+ */
+export function logFetchFailure(
+  kind: FetchFailureKind,
+  pathname: string,
+  error: unknown,
+  now: number = Date.now()
+): boolean {
+  const key = `${kind} ${pathname}`;
+  const entry = lastFetchFailureLoggedAt.get(key);
+  if (entry && now - entry.at < FETCH_FAILURE_LOG_INTERVAL_MS) {
+    entry.count++;
+    return false;
+  }
+  const suppressed = entry ? entry.count : 0;
+  if (!entry && lastFetchFailureLoggedAt.size >= MAX_TRACKED_FAILURE_PATHS) {
+    lastFetchFailureLoggedAt.clear();
+  }
+  lastFetchFailureLoggedAt.set(key, { at: now, count: 0 });
+  const message = error instanceof Error ? error.message : String(error);
+  const label =
+    kind === "overloaded"
+      ? "Durable Object overloaded, returned 503"
+      : "Uncaught request error";
+  const line =
+    `[ServerLimits] ${label}: ` +
+    `path=${pathname} sinceLastLog=${suppressed} error=${JSON.stringify(message.slice(0, 300))}`;
+  if (kind === "overloaded") console.warn(line);
+  else console.error(line);
+  return true;
+}
+
+/** Test-only: forget which failures were logged. */
+export function resetFetchFailureLogForTests(): void {
+  lastFetchFailureLoggedAt.clear();
+}
