@@ -154,6 +154,61 @@ const getValueAtPath = (
   return value;
 };
 
+const copyContainer = (value: JsonValue): JsonValue =>
+  Array.isArray(value) ? [...value] : isObject(value) ? { ...value } : value;
+
+/**
+ * Returns the element value with a fresh copy of each container the operation
+ * writes into, sharing every other part with the original. Element values are
+ * never edited in place, so sharing is safe and an edit costs the size of the
+ * containers on its path, not the size of the element.
+ *
+ * A path that cannot be followed stops the copying early; the operation then
+ * reports the problem itself.
+ */
+const copyElementForOperation = (
+  value: JsonValue,
+  arrays: readonly (ArrayIdentity | MutableArrayIdentity)[],
+  operation: Operation,
+): JsonValue => {
+  // A set or increment writes into the parent of its last segment. An insert
+  // or remove writes into the container at the path itself.
+  const writesIntoParent =
+    operation.type === "set" || operation.type === "increment";
+  if (writesIntoParent && operation.path.length === 0) return value;
+  const depth = writesIntoParent
+    ? operation.path.length - 1
+    : operation.path.length;
+
+  const root = copyContainer(value);
+  let cursor = root;
+  const traversed: ProtocolPath[number][] = [];
+  for (let step = 0; step < depth; step += 1) {
+    const segment = operation.path[step];
+    let key: string | number;
+    if (typeof segment === "string") {
+      if (!isObject(cursor) || !(segment in cursor)) return root;
+      key = segment;
+    } else {
+      if (!Array.isArray(cursor)) return root;
+      const identity = findArrayIdentity(arrays, {
+        capability: operation.capability,
+        elementId: operation.elementId,
+        path: traversed,
+      });
+      const index = identity ? identity.itemIds.indexOf(segment.itemId) : -1;
+      if (index === -1) return root;
+      key = index;
+    }
+    const container = cursor as Record<string | number, JsonValue>;
+    const child = copyContainer(container[key]);
+    container[key] = child;
+    cursor = child;
+    traversed.push(segment);
+  }
+  return root;
+};
+
 const cloneSnapshotForOperation = (
   snapshot: RoomSnapshot,
   operation: Operation,
@@ -169,7 +224,13 @@ const cloneSnapshotForOperation = (
               ...capability,
               ...(element === undefined
                 ? {}
-                : { [operation.elementId]: structuredClone(element) }),
+                : {
+                    [operation.elementId]: copyElementForOperation(
+                      element,
+                      snapshot.arrays,
+                      operation,
+                    ),
+                  }),
             },
           }
         : {}),
@@ -711,7 +772,11 @@ const createElementWorkingSnapshot = (
     }
     state = {
       [operation.capability]: {
-        [operation.elementId]: structuredClone(value),
+        [operation.elementId]: copyElementForOperation(
+          value,
+          snapshot.arrays,
+          operation,
+        ),
       },
     };
   }
@@ -797,7 +862,8 @@ export const applyOperationInPlace = (
 
 /**
  * Replaces one element in an owned snapshot from another complete snapshot.
- * The value and sidecars are cloned so later optimistic writes stay isolated.
+ * The value is shared, which is safe because element values are never edited
+ * in place. The array identity lists are copied.
  *
  * Shared by the client store and room server.
  */
@@ -843,7 +909,7 @@ export const replaceSnapshotElementInPlace = (
     return;
   }
   if (!mutable.state[capabilityName]) mutable.state[capabilityName] = {};
-  mutable.state[capabilityName][elementId] = structuredClone(sourceValue);
+  mutable.state[capabilityName][elementId] = sourceValue;
 };
 
 /** Applies one operation without mutating either the input snapshot or operation. */

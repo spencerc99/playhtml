@@ -7,7 +7,7 @@ import {
   applyOperationInPlace,
   checkSnapshotIntegrity,
 } from "../engine";
-import type { Operation, RoomSnapshot } from "../index";
+import type { JsonValue, Operation, RoomSnapshot } from "../index";
 
 const snapshot = (): RoomSnapshot => ({
   state: {
@@ -46,6 +46,14 @@ const snapshot = (): RoomSnapshot => ({
   lastMutationIds: { client: 4 },
 });
 
+const deepFreeze = <Value>(value: Value): Value => {
+  if (typeof value === "object" && value !== null && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const child of Object.values(value)) deepFreeze(child);
+  }
+  return value;
+};
+
 const address = {
   capability: "play",
   elementId: "element",
@@ -74,7 +82,7 @@ describe("applyOperation", () => {
     expect(next).not.toBe(input);
   });
 
-  it("does not alias the touched element across any operation type", () => {
+  it("never writes into the input and shares the parts it did not touch, for every operation type", () => {
     const operations: Operation[] = [
       {
         type: "set",
@@ -106,17 +114,51 @@ describe("applyOperation", () => {
     ];
 
     for (const operation of operations) {
-      const input = snapshot();
+      // Freezing makes any write into the input throw, so the apply fails.
+      const input = deepFreeze(snapshot());
       const before = structuredClone(input);
       const next = apply(input, operation);
-      const nextObject = (
-        next.state.play.element as {
-          object: { occupied: { value: number } };
-        }
-      ).object;
-      nextObject.occupied.value = 99;
+      const occupied = (value: JsonValue) =>
+        (value as { object: { occupied: { value: number } } }).object.occupied;
 
       expect(input).toEqual(before);
+      expect(next.state.play.element).not.toBe(input.state.play.element);
+      expect(occupied(next.state.play.element)).toBe(
+        occupied(input.state.play.element),
+      );
+    }
+  });
+
+  it("applies in place to an element whose value is never edited, only replaced", () => {
+    const operations: Operation[] = [
+      { type: "set", ...address, path: ["label"], value: "done", arrays: [] },
+      {
+        type: "insert",
+        ...address,
+        path: ["list"],
+        target: { kind: "array", index: 0, itemId: "item-new" },
+        value: { name: "new", tags: [] },
+        arrays: [{ path: ["tags"], itemIds: [] }],
+      },
+      {
+        type: "remove",
+        ...address,
+        path: ["list", { itemId: "item-a" }, "tags"],
+        target: { kind: "array", itemId: "tag-one" },
+      },
+      { type: "increment", ...address, path: ["count"], delta: 1 },
+    ];
+
+    for (const operation of operations) {
+      const room = snapshot();
+      const original = deepFreeze(room.state.play.element);
+      const expected = apply(snapshot(), operation);
+
+      const result = applyOperationInPlace(room, operation, { validate: true });
+
+      expect(result.ok).toBe(true);
+      expect(room.state.play.element).not.toBe(original);
+      expect(room).toEqual(expected);
     }
   });
 

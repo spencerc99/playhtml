@@ -110,6 +110,19 @@ value of the wrong container type. It should not create implicit objects or
 arrays because a malformed operation could otherwise produce valid-looking
 state with an unintended shape.
 
+### Values are replaced, never edited
+
+Applying an operation builds the element's next value by copying only the
+containers the operation writes into, from the element's root down to its
+target. Every other part of the element is shared with the previous value. An
+edit therefore costs the size of the containers on its path, not the size of
+the element.
+
+This depends on one rule: a value that is in a snapshot is never edited in
+place. Code that needs a changed value applies an operation, and code that
+hands room data to a page copies it first. Because old and new values share
+parts, comparing them can skip anything that is the same object.
+
 ## Ordering, retries, and resets
 
 Each client generates a random `clientId` and numbers its operations with a
