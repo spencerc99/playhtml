@@ -9,7 +9,7 @@ migration_path="$script_dir/../migrations/20261030014153_extension_participant_r
 container="participant-events-restore-test-$$"
 
 cleanup() {
-  docker rm -f "$container" >/dev/null 2>&1 || true
+  docker rm -fv "$container" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
