@@ -8,7 +8,10 @@ import {
   getCursorHotspot,
   getCursorScaleFactor,
 } from "../cursors";
-import { clearPathGeometry, type TrailRenderer } from "../styles/trailRenderers";
+import {
+  clearPathGeometry,
+  type TrailRenderer,
+} from "../styles/trailRenderers";
 import {
   buildFreehandPathSegment,
   type FinishedTrailOrderEntry,
@@ -20,6 +23,19 @@ export const EVICTION_FADE_MS = 3000;
 // Finished trails dim to this opacity over COMPLETION_FADE_MS
 export const COMPLETED_OPACITY = 0.5;
 export const COMPLETION_FADE_MS = 3000;
+
+// When finished trails are kept rather than evicted, a trail pushed out of the
+// most recent window eases to this opacity and stays, under everything newer.
+// The same ratio as the installation's earlier browsing to its live ink
+// (PREVIOUS_ALPHA / LIVE_ALPHA in the extension's installationTrace).
+export const RESTING_OPACITY = 0.22;
+
+// How many finished trails stay kept, newest first. Past this the oldest fade
+// out after all: every kept trail is still an SVG path, and paint cost grows
+// with the count (in headless Chrome with 700 people, keeping 300 dropped the
+// overlay from 36 to 18 fps; 150 holds 25). A cached
+// layer for finished trails would lift this.
+export const MAX_KEPT_TRAILS = 150;
 
 // Compute visible points and path data for a trail at a given elapsed time.
 // strokeSize is baked into the freehand outline geometry, so the path must be
@@ -166,242 +182,243 @@ export interface TrailPathProps {
 
 // Renders only the trail path (no cursor). The parent rAF loop drives updates
 // via the imperative handle.
-export const TrailPath = React.forwardRef<ImperativeTrailHandle, TrailPathProps>(
-  ({ trailState, fixedMonoStrokeWidth, renderer }, ref) => {
-    const groupRef = useRef<SVGGElement>(null);
-    const pathRef = useRef<SVGPathElement>(null);
-    const haloRef = useRef<SVGPathElement>(null);
-    const activePathRef = useRef<SVGPathElement>(null);
-    const activeHaloRef = useRef<SVGPathElement>(null);
-    const lastGroupOpacityRef = useRef("");
-    const lastPathDataRef = useRef("");
-    const lastRendererIdRef = useRef("");
-    const lastTrailOpacityRef = useRef<number | null>(null);
-    const lastStrokeWidthRef = useRef<number | null>(null);
-    const lastCursorTypeRef = useRef<string | undefined>(undefined);
-    const lastTrailColorRef = useRef("");
-    const lastActivePathDataRef = useRef("");
-    const lastActiveRendererIdRef = useRef("");
-    const lastActiveOpacityRef = useRef<number | null>(null);
-    const finishedFrameRef = useRef<ReturnType<typeof computeTrailFrame>>(null);
-    const finishedFrameSizeRef = useRef<number | null>(null);
+export const TrailPath = React.forwardRef<
+  ImperativeTrailHandle,
+  TrailPathProps
+>(({ trailState, fixedMonoStrokeWidth, renderer }, ref) => {
+  const groupRef = useRef<SVGGElement>(null);
+  const pathRef = useRef<SVGPathElement>(null);
+  const haloRef = useRef<SVGPathElement>(null);
+  const activePathRef = useRef<SVGPathElement>(null);
+  const activeHaloRef = useRef<SVGPathElement>(null);
+  const lastGroupOpacityRef = useRef("");
+  const lastPathDataRef = useRef("");
+  const lastRendererIdRef = useRef("");
+  const lastTrailOpacityRef = useRef<number | null>(null);
+  const lastStrokeWidthRef = useRef<number | null>(null);
+  const lastCursorTypeRef = useRef<string | undefined>(undefined);
+  const lastTrailColorRef = useRef("");
+  const lastActivePathDataRef = useRef("");
+  const lastActiveRendererIdRef = useRef("");
+  const lastActiveOpacityRef = useRef<number | null>(null);
+  const finishedFrameRef = useRef<ReturnType<typeof computeTrailFrame>>(null);
+  const finishedFrameSizeRef = useRef<number | null>(null);
 
-    useEffect(() => {
+  useEffect(() => {
+    finishedFrameRef.current = null;
+    finishedFrameSizeRef.current = null;
+    lastPathDataRef.current = "";
+    lastRendererIdRef.current = "";
+    lastTrailOpacityRef.current = null;
+    lastStrokeWidthRef.current = null;
+    lastCursorTypeRef.current = undefined;
+    lastTrailColorRef.current = "";
+    lastActivePathDataRef.current = "";
+    lastActiveRendererIdRef.current = "";
+    lastActiveOpacityRef.current = null;
+  }, [trailState]);
+
+  const hideTrail = useCallback(() => {
+    const group = groupRef.current;
+    if (group && lastGroupOpacityRef.current !== "0") {
+      group.setAttribute("opacity", "0");
+      lastGroupOpacityRef.current = "0";
+      clearPathGeometry(pathRef.current);
+      clearPathGeometry(haloRef.current);
+      clearPathGeometry(activePathRef.current);
+      clearPathGeometry(activeHaloRef.current);
       finishedFrameRef.current = null;
       finishedFrameSizeRef.current = null;
       lastPathDataRef.current = "";
-      lastRendererIdRef.current = "";
-      lastTrailOpacityRef.current = null;
-      lastStrokeWidthRef.current = null;
-      lastCursorTypeRef.current = undefined;
-      lastTrailColorRef.current = "";
       lastActivePathDataRef.current = "";
-      lastActiveRendererIdRef.current = "";
-      lastActiveOpacityRef.current = null;
-    }, [trailState]);
+    }
+  }, []);
 
-    const hideTrail = useCallback(() => {
-      const group = groupRef.current;
-      if (group && lastGroupOpacityRef.current !== "0") {
-        group.setAttribute("opacity", "0");
-        lastGroupOpacityRef.current = "0";
-        clearPathGeometry(pathRef.current);
-        clearPathGeometry(haloRef.current);
-        clearPathGeometry(activePathRef.current);
-        clearPathGeometry(activeHaloRef.current);
-        finishedFrameRef.current = null;
-        finishedFrameSizeRef.current = null;
-        lastPathDataRef.current = "";
-        lastActivePathDataRef.current = "";
-      }
-    }, []);
+  React.useImperativeHandle(
+    ref,
+    () => ({
+      hide: hideTrail,
+      getGroup() {
+        return groupRef.current;
+      },
+      update(
+        elapsedTimeMs,
+        trailOpacity,
+        strokeWidth,
+        evictionFade,
+        progressOverride,
+        activeSegment,
+      ) {
+        const group = groupRef.current;
+        if (!group) return null;
 
-    React.useImperativeHandle(
-      ref,
-      () => ({
-        hide: hideTrail,
-        getGroup() {
-          return groupRef.current;
-        },
-        update(
-          elapsedTimeMs,
-          trailOpacity,
+        if (evictionFade <= 0) {
+          hideTrail();
+          return null;
+        }
+
+        const strokeSize = renderer.getStrokeSize(
           strokeWidth,
-          evictionFade,
-          progressOverride,
-          activeSegment,
-        ) {
-          const group = groupRef.current;
-          if (!group) return null;
+          fixedMonoStrokeWidth,
+        );
 
-          if (evictionFade <= 0) {
-            hideTrail();
-            return null;
-          }
-
-          const strokeSize = renderer.getStrokeSize(
-            strokeWidth,
-            fixedMonoStrokeWidth,
+        const isPastEnd =
+          progressOverride !== undefined
+            ? progressOverride >= 1
+            : elapsedTimeMs - trailState.startOffsetMs >= trailState.durationMs;
+        let frame =
+          isPastEnd &&
+          !activeSegment &&
+          finishedFrameSizeRef.current === strokeSize
+            ? finishedFrameRef.current
+            : null;
+        if (!frame) {
+          frame = computeTrailFrame(
+            trailState,
+            elapsedTimeMs,
+            strokeSize,
+            progressOverride,
           );
+          if (isPastEnd) {
+            finishedFrameRef.current = frame;
+            finishedFrameSizeRef.current = strokeSize;
+          }
+        }
 
-          const isPastEnd =
-            progressOverride !== undefined
-              ? progressOverride >= 1
-              : elapsedTimeMs - trailState.startOffsetMs >= trailState.durationMs;
-          let frame =
-            isPastEnd &&
-            !activeSegment &&
-            finishedFrameSizeRef.current === strokeSize
-              ? finishedFrameRef.current
-              : null;
-          if (!frame) {
-            frame = computeTrailFrame(
+        if (!frame) {
+          hideTrail();
+          return null;
+        }
+
+        const groupOpacity = String(evictionFade);
+        if (lastGroupOpacityRef.current !== groupOpacity) {
+          group.setAttribute("opacity", groupOpacity);
+          lastGroupOpacityRef.current = groupOpacity;
+        }
+
+        const { trailProgress, cursorPosition } = frame;
+        const drawnColor = trailState.trail.color;
+        const baseFrame = activeSegment
+          ? computeTrailFrame(
               trailState,
               elapsedTimeMs,
               strokeSize,
-              progressOverride,
-            );
-            if (isPastEnd) {
-              finishedFrameRef.current = frame;
-              finishedFrameSizeRef.current = strokeSize;
+              activeSegment.baseProgress,
+            )
+          : frame;
+        const pathData = baseFrame?.pathData ?? "";
+
+        const pathEl = pathRef.current;
+        if (pathEl) {
+          if (pathData) {
+            if (
+              lastPathDataRef.current !== pathData ||
+              lastRendererIdRef.current !== renderer.id ||
+              lastTrailOpacityRef.current !== trailOpacity ||
+              lastStrokeWidthRef.current !== strokeWidth ||
+              lastCursorTypeRef.current !== frame.cursorType ||
+              lastTrailColorRef.current !== drawnColor
+            ) {
+              renderer.updatePath({
+                pathEl,
+                haloEl: haloRef.current,
+                pathData,
+                trailOpacity,
+                strokeWidth,
+                cursorType: frame.cursorType,
+                trailProgress,
+                trailColor: drawnColor,
+                fixedMonoStrokeWidth,
+              });
+              lastPathDataRef.current = pathData;
+              lastRendererIdRef.current = renderer.id;
+              lastTrailOpacityRef.current = trailOpacity;
+              lastStrokeWidthRef.current = strokeWidth;
+              lastCursorTypeRef.current = frame.cursorType;
+              lastTrailColorRef.current = drawnColor;
             }
+          } else {
+            pathEl.style.display = "none";
+            if (haloRef.current) haloRef.current.style.display = "none";
+            lastPathDataRef.current = "";
           }
+        }
 
-          if (!frame) {
-            hideTrail();
-            return null;
-          }
-
-          const groupOpacity = String(evictionFade);
-          if (lastGroupOpacityRef.current !== groupOpacity) {
-            group.setAttribute("opacity", groupOpacity);
-            lastGroupOpacityRef.current = groupOpacity;
-          }
-
-          const { trailProgress, cursorPosition } = frame;
-          const drawnColor = trailState.trail.color;
-          const baseFrame = activeSegment
-            ? computeTrailFrame(
-                trailState,
-                elapsedTimeMs,
-                strokeSize,
-                activeSegment.baseProgress,
-              )
-            : frame;
-          const pathData = baseFrame?.pathData ?? "";
-
-          const pathEl = pathRef.current;
-          if (pathEl) {
-            if (pathData) {
-              if (
-                lastPathDataRef.current !== pathData ||
-                lastRendererIdRef.current !== renderer.id ||
-                lastTrailOpacityRef.current !== trailOpacity ||
-                lastStrokeWidthRef.current !== strokeWidth ||
-                lastCursorTypeRef.current !== frame.cursorType ||
-                lastTrailColorRef.current !== drawnColor
-              ) {
-                renderer.updatePath({
-                  pathEl,
-                  haloEl: haloRef.current,
-                  pathData,
-                  trailOpacity,
-                  strokeWidth,
-                  cursorType: frame.cursorType,
-                  trailProgress,
-                  trailColor: drawnColor,
-                  fixedMonoStrokeWidth,
-                });
-                lastPathDataRef.current = pathData;
-                lastRendererIdRef.current = renderer.id;
-                lastTrailOpacityRef.current = trailOpacity;
-                lastStrokeWidthRef.current = strokeWidth;
-                lastCursorTypeRef.current = frame.cursorType;
-                lastTrailColorRef.current = drawnColor;
-              }
-            } else {
-              pathEl.style.display = "none";
-              if (haloRef.current) haloRef.current.style.display = "none";
-              lastPathDataRef.current = "";
+        const activePathEl = activePathRef.current;
+        if (activePathEl && activeSegment) {
+          const activePathData = computeTrailSegmentPath(
+            trailState,
+            activeSegment.startProgress,
+            trailProgress,
+            strokeSize,
+          );
+          if (activePathData) {
+            if (
+              lastActivePathDataRef.current !== activePathData ||
+              lastActiveRendererIdRef.current !== renderer.id ||
+              lastActiveOpacityRef.current !== activeSegment.opacity ||
+              lastStrokeWidthRef.current !== strokeWidth ||
+              lastCursorTypeRef.current !== frame.cursorType ||
+              lastTrailColorRef.current !== drawnColor
+            ) {
+              renderer.updatePath({
+                pathEl: activePathEl,
+                haloEl: activeHaloRef.current,
+                pathData: activePathData,
+                trailOpacity: activeSegment.opacity,
+                strokeWidth,
+                cursorType: frame.cursorType,
+                trailProgress,
+                trailColor: drawnColor,
+                fixedMonoStrokeWidth,
+              });
+              lastActivePathDataRef.current = activePathData;
+              lastActiveRendererIdRef.current = renderer.id;
+              lastActiveOpacityRef.current = activeSegment.opacity;
             }
-          }
-
-          const activePathEl = activePathRef.current;
-          if (activePathEl && activeSegment) {
-            const activePathData = computeTrailSegmentPath(
-              trailState,
-              activeSegment.startProgress,
-              trailProgress,
-              strokeSize,
-            );
-            if (activePathData) {
-              if (
-                lastActivePathDataRef.current !== activePathData ||
-                lastActiveRendererIdRef.current !== renderer.id ||
-                lastActiveOpacityRef.current !== activeSegment.opacity ||
-                lastStrokeWidthRef.current !== strokeWidth ||
-                lastCursorTypeRef.current !== frame.cursorType ||
-                lastTrailColorRef.current !== drawnColor
-              ) {
-                renderer.updatePath({
-                  pathEl: activePathEl,
-                  haloEl: activeHaloRef.current,
-                  pathData: activePathData,
-                  trailOpacity: activeSegment.opacity,
-                  strokeWidth,
-                  cursorType: frame.cursorType,
-                  trailProgress,
-                  trailColor: drawnColor,
-                  fixedMonoStrokeWidth,
-                });
-                lastActivePathDataRef.current = activePathData;
-                lastActiveRendererIdRef.current = renderer.id;
-                lastActiveOpacityRef.current = activeSegment.opacity;
-              }
-            } else {
-              activePathEl.style.display = "none";
-              if (activeHaloRef.current) {
-                activeHaloRef.current.style.display = "none";
-              }
-              lastActivePathDataRef.current = "";
-            }
-          } else if (activePathEl) {
+          } else {
             activePathEl.style.display = "none";
             if (activeHaloRef.current) {
               activeHaloRef.current.style.display = "none";
             }
             lastActivePathDataRef.current = "";
-            lastActiveOpacityRef.current = null;
           }
+        } else if (activePathEl) {
+          activePathEl.style.display = "none";
+          if (activeHaloRef.current) {
+            activeHaloRef.current.style.display = "none";
+          }
+          lastActivePathDataRef.current = "";
+          lastActiveOpacityRef.current = null;
+        }
 
-          return { trailProgress, cursorPosition };
-        },
-      }),
-      [fixedMonoStrokeWidth, hideTrail, renderer, trailState],
-    );
+        return { trailProgress, cursorPosition };
+      },
+    }),
+    [fixedMonoStrokeWidth, hideTrail, renderer, trailState],
+  );
 
-    const color = trailState.trail.color;
+  const color = trailState.trail.color;
 
-    return (
-      <g ref={groupRef} opacity="0">
-        <path
-          ref={haloRef}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          style={{ display: "none" }}
-        />
-        <path ref={pathRef} fill={color} style={{ display: "none" }} />
-        <path
-          ref={activeHaloRef}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          style={{ display: "none" }}
-        />
-        <path ref={activePathRef} fill={color} style={{ display: "none" }} />
-      </g>
-    );
-  },
-);
+  return (
+    <g ref={groupRef} opacity="0">
+      <path
+        ref={haloRef}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        style={{ display: "none" }}
+      />
+      <path ref={pathRef} fill={color} style={{ display: "none" }} />
+      <path
+        ref={activeHaloRef}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        style={{ display: "none" }}
+      />
+      <path ref={activePathRef} fill={color} style={{ display: "none" }} />
+    </g>
+  );
+});
 
 export interface TrailCursorProps {
   trailState: TrailState;
@@ -421,29 +438,39 @@ export interface ImperativeTrailCursorHandle {
   hide(): void;
 }
 
-export const TrailCursor = React.forwardRef<ImperativeTrailCursorHandle, TrailCursorProps>(
-  ({ trailState, renderer }, ref) => {
-    const cursorGroupRef = useRef<SVGGElement>(null);
-    const cursorVisibleRef = useRef(false);
-    const lastTransformRef = useRef("");
+export const TrailCursor = React.forwardRef<
+  ImperativeTrailCursorHandle,
+  TrailCursorProps
+>(({ trailState, renderer }, ref) => {
+  const cursorGroupRef = useRef<SVGGElement>(null);
+  const cursorVisibleRef = useRef(false);
+  const lastTransformRef = useRef("");
 
-    const [cursorType, setCursorType] = useState<string | undefined>(
-      trailState.trail.points[0]?.cursor,
-    );
-    const CursorComponent = getCursorComponent(cursorType);
-    const cursorSize = 32;
+  const [cursorType, setCursorType] = useState<string | undefined>(
+    trailState.trail.points[0]?.cursor,
+  );
+  const CursorComponent = getCursorComponent(cursorType);
+  const cursorSize = 32;
 
-    const hideCursor = useCallback(() => {
-      const cursorGroup = cursorGroupRef.current;
-      if (cursorGroup && cursorVisibleRef.current) {
-        cursorGroup.style.display = "none";
-        cursorVisibleRef.current = false;
-      }
-    }, []);
+  const hideCursor = useCallback(() => {
+    const cursorGroup = cursorGroupRef.current;
+    if (cursorGroup && cursorVisibleRef.current) {
+      cursorGroup.style.display = "none";
+      cursorVisibleRef.current = false;
+    }
+  }, []);
 
-    React.useImperativeHandle(ref, () => ({
+  React.useImperativeHandle(
+    ref,
+    () => ({
       hide: hideCursor,
-      update(cursorPosition, newCursorType, isFinished, trailProgress, evictionFade) {
+      update(
+        cursorPosition,
+        newCursorType,
+        isFinished,
+        trailProgress,
+        evictionFade,
+      ) {
         const cursorGroup = cursorGroupRef.current;
         if (!cursorGroup) return;
 
@@ -467,29 +494,30 @@ export const TrailCursor = React.forwardRef<ImperativeTrailCursorHandle, TrailCu
           setCursorType(newCursorType);
         }
       },
-    }), [cursorType, hideCursor]);
+    }),
+    [cursorType, hideCursor],
+  );
 
-    const color = renderer.getCursorColor(trailState.trail.color, cursorType);
+  const color = renderer.getCursorColor(trailState.trail.color, cursorType);
 
-    // Position the cursor so its hotspot lands at (0,0) — the cursorGroup's
-    // translate then puts that hotspot exactly on the trail head.
-    // Each cursor draws its path at a natural unit scale; the effective
-    // scale applied to the path is (cursorSize / 24) * cursorScaleFactor.
-    const hotspot = getCursorHotspot(cursorType);
-    const cursorScaleFactor = getCursorScaleFactor(cursorType);
-    const effectiveScale = (cursorSize / 24) * cursorScaleFactor;
-    const hotspotOffsetX = -hotspot.x * effectiveScale;
-    const hotspotOffsetY = -hotspot.y * effectiveScale;
+  // Position the cursor so its hotspot lands at (0,0) — the cursorGroup's
+  // translate then puts that hotspot exactly on the trail head.
+  // Each cursor draws its path at a natural unit scale; the effective
+  // scale applied to the path is (cursorSize / 24) * cursorScaleFactor.
+  const hotspot = getCursorHotspot(cursorType);
+  const cursorScaleFactor = getCursorScaleFactor(cursorType);
+  const effectiveScale = (cursorSize / 24) * cursorScaleFactor;
+  const hotspotOffsetX = -hotspot.x * effectiveScale;
+  const hotspotOffsetY = -hotspot.y * effectiveScale;
 
-    return (
-      <g ref={cursorGroupRef} style={{ display: "none" }}>
-        <g transform={`translate(${hotspotOffsetX}, ${hotspotOffsetY})`}>
-          <CursorComponent color={color} size={cursorSize} />
-        </g>
+  return (
+    <g ref={cursorGroupRef} style={{ display: "none" }}>
+      <g transform={`translate(${hotspotOffsetX}, ${hotspotOffsetY})`}>
+        <CursorComponent color={color} size={cursorSize} />
       </g>
-    );
-  },
-);
+    </g>
+  );
+});
 
 export function computeTrailFade(
   trailState: TrailState,
@@ -498,12 +526,45 @@ export function computeTrailFade(
   elapsedTimeMs: number,
   windowSize: number,
   finishedCount: number,
+  // Set when finished trails are kept: an evicted trail fades to this instead
+  // of to nothing.
+  restingOpacity?: number,
+  // With restingOpacity: how many finished trails are kept. Older ones fade
+  // from the resting opacity to nothing.
+  keptLimit: number = Infinity,
 ): number {
   const trailElapsedMs = elapsedTimeMs - trailState.startOffsetMs;
   if (trailElapsedMs < 0) return 0;
 
   const trailProgress = Math.min(1, trailElapsedMs / trailState.durationMs);
   if (trailProgress < 1) return 1;
+
+  if (restingOpacity !== undefined) {
+    const pastKept = Math.max(0, finishedCount - keptLimit);
+    if (finishPosition < pastKept) {
+      const displacerIndex = finishPosition + keptLimit;
+      const displacedAtMs =
+        displacerIndex < finishedCount
+          ? sortedFinishOrder[displacerIndex].finishedAtMs
+          : elapsedTimeMs;
+      // Fade out from wherever the trail had eased to when it was displaced,
+      // so it never drops a step first.
+      const fadeAtDisplacement = computeTrailFade(
+        trailState,
+        finishPosition,
+        sortedFinishOrder,
+        displacedAtMs,
+        windowSize,
+        Math.min(finishedCount, displacerIndex + 1),
+        restingOpacity,
+      );
+      return Math.max(
+        0,
+        fadeAtDisplacement *
+          (1 - (elapsedTimeMs - displacedAtMs) / EVICTION_FADE_MS),
+      );
+    }
+  }
 
   const excessCount = Math.max(0, finishedCount - windowSize);
   if (finishPosition < excessCount) {
@@ -513,6 +574,23 @@ export function computeTrailFade(
         ? sortedFinishOrder[displacerIndex].finishedAtMs
         : elapsedTimeMs;
     const timeSinceEvicted = elapsedTimeMs - evictedAtMs;
+    if (restingOpacity !== undefined) {
+      // Ease from wherever the completion dim had reached, so a trail pushed
+      // out soon after it finished doesn't drop a step first.
+      const finishedAtMs = trailState.startOffsetMs + trailState.durationMs;
+      const dimmedAtEviction =
+        1 -
+        Math.min(
+          1,
+          Math.max(0, evictedAtMs - finishedAtMs) / COMPLETION_FADE_MS,
+        ) *
+          (1 - COMPLETED_OPACITY);
+      const settle = Math.min(
+        1,
+        Math.max(0, timeSinceEvicted / EVICTION_FADE_MS),
+      );
+      return dimmedAtEviction + (restingOpacity - dimmedAtEviction) * settle;
+    }
     return Math.max(
       0,
       COMPLETED_OPACITY * (1 - timeSinceEvicted / EVICTION_FADE_MS),

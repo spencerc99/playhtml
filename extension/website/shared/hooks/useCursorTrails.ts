@@ -11,11 +11,14 @@ const MIN_HOLD_THRESHOLD_MS = 250;
 const LIVE_SEGMENT_SEPARATOR = "|segment:";
 const MAX_LIVE_SEGMENT_PX = 20;
 
-function sanitizeHoldDuration(duration: number | undefined): number | undefined {
+function sanitizeHoldDuration(
+  duration: number | undefined,
+): number | undefined {
   if (duration === undefined) return undefined;
   if (duration > MAX_REASONABLE_HOLD_MS) return MIN_HOLD_THRESHOLD_MS;
   return duration;
 }
+import { getPacedDrawDuration } from "../utils/trailAnimation";
 import {
   applyStyleVariations,
   roundPathCorners,
@@ -93,7 +96,9 @@ export function buildLiveTrailId(
 export function getLiveTrailGroupId(trailId: string): string {
   const separatorIndex = trailId.lastIndexOf(LIVE_SEGMENT_SEPARATOR);
   if (separatorIndex === -1) {
-    throw new Error(`Live trail id is missing its segment identity: ${trailId}`);
+    throw new Error(
+      `Live trail id is missing its segment identity: ${trailId}`,
+    );
   }
   return trailId.slice(0, separatorIndex);
 }
@@ -133,6 +138,59 @@ export function densifyGrowingTrail(
   }
 
   return densified;
+}
+
+/**
+ * Whether trails draw at a paced duration (getPacedDrawDuration) over short
+ * segments instead of their raw captured duration. Stagger playback already
+ * invents each trail's timing, so it always paces: otherwise a quick flick
+ * (two or three samples a few ms apart) lands in one frame, and a loop sized
+ * to a short burst of data blinks it on and off. Natural mode replays the
+ * real timing, and live segments (singleSegmentPerGroup) are paced by
+ * LiveTrails itself.
+ */
+export function pacesDrawing(settings: CursorTrailSettings): boolean {
+  return (
+    settings.trailAnimationMode === "stagger" && !settings.singleSegmentPerGroup
+  );
+}
+
+/**
+ * For each point of `points`, its index in densifyGrowingTrail(points).
+ */
+export function densifiedIndexLookup(
+  points: Array<{ x: number; y: number }>,
+): number[] {
+  const lookup = [0];
+  for (let index = 1; index < points.length; index++) {
+    const start = points[index - 1];
+    const end = points[index];
+    const distance = Math.hypot(end.x - start.x, end.y - start.y);
+    lookup.push(
+      lookup[index - 1] +
+        Math.max(1, Math.ceil(distance / MAX_LIVE_SEGMENT_PX)),
+    );
+  }
+  return lookup;
+}
+
+/**
+ * Maps a progress fraction over the original points onto the densified path.
+ */
+export function densifiedProgress(
+  densifiedIndexOf: number[],
+  progress: number,
+): number {
+  const last = densifiedIndexOf.length - 1;
+  const total = densifiedIndexOf[last];
+  if (last <= 0 || total <= 0) return progress;
+  const position = Math.min(last, Math.max(0, progress * last));
+  const below = Math.floor(position);
+  const above = Math.min(last, below + 1);
+  const index =
+    densifiedIndexOf[below] +
+    (densifiedIndexOf[above] - densifiedIndexOf[below]) * (position - below);
+  return index / total;
 }
 
 export interface UseCursorTrailsResult {
@@ -176,13 +234,13 @@ export function useCursorTrails(
     const filteredEvents =
       hasFilters || settings.pidFilter
         ? cursorEvents.filter((event) => {
-            if (
-              settings.pidFilter &&
-              event.meta?.pid !== settings.pidFilter
-            ) {
+            if (settings.pidFilter && event.meta?.pid !== settings.pidFilter) {
               return false;
             }
-            return eventMatchesAnyFilter(event.meta.url || "", settings.filters);
+            return eventMatchesAnyFilter(
+              event.meta.url || "",
+              settings.filters,
+            );
           })
         : cursorEvents;
 
@@ -446,9 +504,25 @@ export function useCursorTrails(
     const max = Math.max(...allTimes);
     const dataDuration = max - min;
 
+    // How long each trail takes to draw: its captured duration, stretched when
+    // paced so a fast or sparse trail draws over a readable span. Pacing only
+    // ever lengthens: a long, slow session keeps its real timing (the paced
+    // cap that LiveTrails uses would squeeze a ten-minute visit into two and
+    // leave the rest of the loop empty).
+    const paced = pacesDrawing(settings);
+    const drawDurations = trails.map((t) => {
+      const capturedMs = t.endTime - t.startTime;
+      return paced
+        ? Math.max(
+            capturedMs,
+            getPacedDrawDuration(densifyGrowingTrail(t.points), capturedMs),
+          )
+        : capturedMs;
+    });
+
     // Calculate scheduling parameters
     const avgDuration =
-      trails.reduce((sum, t) => sum + (t.endTime - t.startTime), 0) /
+      drawDurations.reduce((sum, duration) => sum + duration, 0) /
       trails.length;
     const minGapMs = settings.minGapBetweenTrails * 1000;
     const overlapMultiplier = 1 - settings.overlapFactor * 0.8;
@@ -457,7 +531,7 @@ export function useCursorTrails(
     const actualSpacing = Math.max(minGapMs, baseSpacing);
 
     const totalTimeNeeded = trails.length * actualSpacing;
-    const cycleDuration = Math.max(
+    let cycleDuration = Math.max(
       totalTimeNeeded,
       dataDuration > 0 ? dataDuration : 60000,
     );
@@ -500,7 +574,7 @@ export function useCursorTrails(
         };
       } else {
         // Stagger mode - choreograph trail timing
-        const trailDuration = trail.endTime - trail.startTime;
+        const trailDuration = drawDurations[originalIndex];
         const scheduledPosition = schedulePositions[originalIndex];
         const startOffset = (scheduledPosition * actualSpacing) % cycleDuration;
         const timeOffset = min + startOffset - trail.startTime;
@@ -520,6 +594,18 @@ export function useCursorTrails(
       }
     });
 
+    if (paced) {
+      // A paced trail can outlast its captured span, so stretch the loop until
+      // the last one finishes; otherwise the wrap would erase it mid-line.
+      // Measured as each trail's start offset plus its draw time, the same sum
+      // playback uses; subtracting the epoch-sized `min` back out of endTime
+      // can land a fraction of a millisecond short.
+      for (const item of schedule) {
+        const startOffsetMs = item.startTime - min;
+        cycleDuration = Math.max(cycleDuration, startOffsetMs + item.duration);
+      }
+    }
+
     return {
       timeBounds: { min, max },
       cycleDuration,
@@ -528,6 +614,7 @@ export function useCursorTrails(
   }, [
     trails,
     settings.trailAnimationMode,
+    settings.singleSegmentPerGroup,
     settings.maxConcurrentTrails,
     settings.overlapFactor,
     settings.minGapBetweenTrails,
@@ -579,6 +666,9 @@ export function useCursorTrails(
       let variedPoints = settings.singleSegmentPerGroup
         ? densifyGrowingTrail(styledPoints)
         : styledPoints;
+      // Where each point before densifying sits in the densified path, so
+      // clicks land when the stroke reaches them rather than early.
+      let densifiedIndexOf: number[] | null = null;
       if (!settings.singleSegmentPerGroup) {
         const roundedPoints = roundPathCorners(styledPoints);
         // roundPathCorners returns the SAME array when no corner was sharp
@@ -587,6 +677,21 @@ export function useCursorTrails(
           roundedPoints === styledPoints
             ? styledPoints
             : resampleUniform(roundedPoints, roundedPoints.length);
+        // Drawing advances one rendered point at a time, so a long gap between
+        // two samples would appear in one step. When pacing stretched a trail
+        // past its captured time, short segments keep it moving. Trails that
+        // keep their real timing keep their points, so long sessions cost no
+        // more to draw than before.
+        if (
+          pacesDrawing(settings) &&
+          durationMs > trail.endTime - trail.startTime
+        ) {
+          const densified = densifyGrowingTrail(variedPoints);
+          if (densified.length !== variedPoints.length) {
+            densifiedIndexOf = densifiedIndexLookup(variedPoints);
+            variedPoints = densified;
+          }
+        }
       }
 
       // Calculate click progress along the trail
@@ -602,10 +707,13 @@ export function useCursorTrails(
           }
         }
 
-        const progress =
+        let progress =
           trail.points.length > 1
             ? clickPointIndex / (trail.points.length - 1)
             : 0;
+        if (densifiedIndexOf) {
+          progress = densifiedProgress(densifiedIndexOf, progress);
+        }
 
         return {
           x: click.x,
@@ -630,6 +738,7 @@ export function useCursorTrails(
     timeBounds.min,
     settings.trailStyle,
     settings.chaosIntensity,
+    settings.trailAnimationMode,
     applyStyleVariationsLocal,
   ]);
 

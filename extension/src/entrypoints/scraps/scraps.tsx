@@ -626,6 +626,10 @@ export function ScrapsPage() {
             onSearchChange={
               meaning.supported ? meaning.onSearchChange : undefined
             }
+            onExportDrift={async (arrangement) => {
+              const { exportDrift } = await import("./driftExport");
+              return exportDrift(arrangement);
+            }}
             searchTools={
               meaning.supported ? (
                 <MeaningSearchControl

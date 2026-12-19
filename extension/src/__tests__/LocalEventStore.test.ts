@@ -293,6 +293,29 @@ afterEach(async () => {
 });
 
 describe("LocalEventStore aggregates", () => {
+  it("uses each event's timezone when a batch crosses local midnight", async () => {
+    const store = createStore();
+    const start = Date.UTC(2026, 7, 10, 16);
+    const zones = ["America/Los_Angeles", "Asia/Tokyo", "Asia/Tokyo"];
+    await store.addEvents(
+      zones.map((tz, index) => {
+        const move = event(`move-${index}`, "cursor");
+        return {
+          ...move,
+          ts: start + index * 1000,
+          data: { event: "move" as const, x: index / 4, y: 0 },
+          meta: { ...move.meta, tz },
+        };
+      }),
+    );
+
+    const stats = await store.getGlobalStats();
+    expect(stats?.milestoneActivity).toMatchObject({
+      localDayKey: "2026-08-11",
+      cursorDistancePx: 480,
+    });
+  });
+
   it("maintains compact milestone activity and recent domain metadata", async () => {
     const store = createStore();
     const focusTs = Date.UTC(2026, 7, 10, 10);
@@ -1881,6 +1904,47 @@ describe("LocalEventStore pending uploads", () => {
       "page-cursor",
       "sibling-cursor",
     ]);
+  });
+
+  it("reads a bounded pending batch in key order, skipping uploaded rows", async () => {
+    const store = createStore();
+    await store.addEvents(["d", "b", "a", "c"].map((id) => event(id, "cursor")));
+    await store.markEventsAsUploaded(["b"]);
+    expect(await store.getPendingEvents(0)).toEqual([]);
+    const pending = await store.getPendingEvents(2);
+    expect(pending.map(({ id }) => id)).toEqual(["a", "c"]);
+    await store.markEventsAsUploaded(pending.map(({ id }) => id));
+    expect((await store.getPendingEvents(2)).map(({ id }) => id)).toEqual(["d"]);
+  });
+
+  it("counts each event once per aggregate across page changes", async () => {
+    const store = createStore();
+    const batch = ["Page", "Page", "Next", "Page"].map((path, i) => {
+      const move = contentScriptEvent(String(i), "cursor");
+      return {
+        ...move,
+        meta: { ...move.meta, url: `https://www.example.com/${path}?q=1` },
+      };
+    });
+    const stringify = vi.spyOn(JSON, "stringify");
+    let inserted: CollectionEvent[];
+    try {
+      inserted = await store.addEvents(batch);
+      const serialized = stringify.mock.calls.filter(
+        ([value]) => value?.type === "cursor" && value.meta?.pid === "pid",
+      );
+      expect(serialized).toHaveLength(batch.length);
+    } finally {
+      stringify.mockRestore();
+    }
+    const size = (events: CollectionEvent[]) =>
+      events.reduce((sum, item) => sum + JSON.stringify(item).length, 0);
+    expect((await store.getGlobalStats())?.storageSizeBytes).toBe(size(inserted));
+    expect((await store.getSessionStats("example.com"))?.storageSizeBytes).toBe(
+      size(inserted),
+    );
+    const page = await store.getSessionStats("example.com", "https://www.example.com/page");
+    expect(page?.storageSizeBytes).toBe(size([inserted[0], inserted[1], inserted[3]]));
   });
 
   it("stores new events as pending when uploaded is missing", async () => {

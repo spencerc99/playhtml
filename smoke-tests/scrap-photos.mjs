@@ -493,7 +493,7 @@ try {
       .locator(".scrap-collage__tile:not(.scrap-collage__tile--washing-out)")
       .evaluateAll((tiles) => tiles.map((tile) => tile.dataset.scrapKey));
   const beforeShuffle = new Set(await keys());
-  await reopened.getByRole("button", { name: "shuffle", exact: true }).click();
+  await reopened.getByRole("button", { name: "Shuffle", exact: true }).click();
   await expect
     .poll(async () => (await keys()).some((key) => !beforeShuffle.has(key)))
     .toBe(true);
@@ -582,7 +582,7 @@ try {
   await reopened.screenshot({ path: resolve(evidence, "drift-pile.png") });
   await reopened.getByRole("button", { name: "archive", exact: true }).click();
   await expect(
-    reopened.getByRole("button", { name: "shuffle", exact: true }),
+    reopened.getByRole("button", { name: "Shuffle", exact: true }),
   ).toHaveCount(0);
   await expect
     .poll(

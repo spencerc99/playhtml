@@ -14,7 +14,7 @@ import {
   type LiveClickEffect,
 } from "./clickEffects";
 import { CinematicCamera, type CinematicConfig, type CameraFrame } from "../utils/cinematicCamera";
-import { pathLength } from "../utils/trailSequence";
+import { getPacedDrawDuration } from "../utils/trailAnimation";
 import {
   TrailPath,
   TrailCursor,
@@ -38,14 +38,6 @@ const SETTLE_MS = 8000;
 // When a trail settles, it eases from full opacity to the completed dim over
 // this long instead of snapping, so the dim isn't jarring.
 const DIM_FADE_MS = 1200;
-
-// A live trail draws over its real duration (endTime - startTime) like the
-// archive — so it traces at the natural pace the activity actually took. Clamp
-// so a flick still reads and a very long idle span doesn't take minutes to draw.
-const MIN_DRAW_MS = 600;
-const MAX_DRAW_MS = 30000;
-const MAX_DRAW_SPEED_PX_PER_SECOND = 600;
-const MIN_DRAW_MS_PER_SEGMENT = 32;
 
 // Once a trail has settled (dimmed, done tracing), keep it on screen this long
 // before removing it, so finished trails persist as a dim backdrop rather than
@@ -130,17 +122,7 @@ export function advanceDrawState(
 }
 
 export function getLiveDrawDuration(trailState: TrailState): number {
-  const spatialDuration =
-    (pathLength(trailState.variedPoints) / MAX_DRAW_SPEED_PX_PER_SECOND) * 1000;
-  const segmentDuration =
-    Math.max(0, trailState.variedPoints.length - 1) *
-    MIN_DRAW_MS_PER_SEGMENT;
-  return Math.max(
-    MIN_DRAW_MS,
-    Math.min(MAX_DRAW_MS, trailState.durationMs),
-    spatialDuration,
-    segmentDuration,
-  );
+  return getPacedDrawDuration(trailState.variedPoints, trailState.durationMs);
 }
 
 export function advanceSettlingState(

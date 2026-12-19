@@ -170,6 +170,7 @@ import {
   mirrorGroup,
   piecesInRect,
   rectBetween,
+  rotateEach,
   rotateGroup,
   scaleGroup,
   translateGroup,
@@ -226,7 +227,12 @@ import {
   type CollageSound,
   type StackMove,
 } from "./collageSounds";
-import { snapMove, type SnapGuide } from "./moveSnap";
+import {
+  snapMove,
+  type MoveSnap,
+  type SnapBox,
+  type SnapGuide,
+} from "./moveSnap";
 import {
   cropOf,
   cutoutOf,
@@ -278,6 +284,24 @@ const ROTATION_SNAP_DEGREES = 15;
  * another's (or the frame's) before it catches there.
  */
 const MOVE_SNAP_REACH = 6;
+/**
+ * How far, in screen pixels, another piece may sit from a carried one and
+ * still be snapped to. Pieces across the collage are left out, so a piece
+ * lines up with its neighbors.
+ */
+const MOVE_SNAP_NEAR = 200;
+/**
+ * How far off square, in degrees, a piece may be turned and still snap by
+ * its edges. Past that its upright bounds are wider than what shows, so only
+ * its middle snaps.
+ */
+const SNAP_SQUARE_SLACK = 1;
+
+/** Whether a piece sits square enough for its edges to snap. */
+function snapsByEdges(piece: CollagePiece): boolean {
+  const off = ((piece.rotation % 90) + 90) % 90;
+  return off <= SNAP_SQUARE_SLACK || off >= 90 - SNAP_SQUARE_SLACK;
+}
 /** How often a carried piece's shuffle reads the pointer's speed, in milliseconds. */
 const SLIDE_SAMPLE_MS = 16;
 /** Pointer speed, in screen pixels per millisecond, that counts as a full-speed drag. */
@@ -293,8 +317,13 @@ const STAGE_PADDING = 12;
 const STAGE_TOP_BAND = 52;
 /** How far inside the stage's edge a pinned handle stays, in screen pixels. */
 const HANDLE_INSET = 10;
-/** Frame units the pointer must travel before an alt-drag pulls out a copy. */
-const ALT_DRAG_THRESHOLD = 4;
+/**
+ * How far, in screen pixels, a press must travel before it becomes a drag.
+ * Until then nothing moves, so the small slip of a click never nudges a
+ * piece. A finger wanders more than a mouse, so it gets more room.
+ */
+const DRAG_START_PX = 5;
+const DRAG_START_TOUCH_PX = 10;
 /**
  * Longest a press may be held and still count as a click. A press held longer
  * was the start of a drag that never got going, so it leaves the selection be.
@@ -364,6 +393,11 @@ type Gesture =
       grabAngle: number;
       /** How far the group has turned so far, in degrees. */
       turned: number;
+      /**
+       * Whether each piece turns about its own middle (alt held) rather than
+       * the group turning as one about the group's middle.
+       */
+      each: boolean;
     }
   | {
       kind: "marquee";
@@ -386,17 +420,40 @@ const SNAP_LEARNED_KEY = "wwo-collage-snap-learned";
 /** The slip shown while carrying pieces, until snapping has been found. */
 const SNAP_HINT = `hold ${ACCEL_KEY_NAME} to snap`;
 
-function readSnapLearned(): boolean {
+const TURN_EACH_LEARNED_KEY = "wwo-collage-turn-each-learned";
+
+/**
+ * Turns several pieces: about the group's middle as one, or each about its
+ * own middle in place when `each` is set.
+ */
+function turnSeveral(
+  before: readonly CollagePiece[],
+  center: Point,
+  degrees: number,
+  each: boolean,
+): CollagePiece[] {
+  return each ? rotateEach(before, degrees) : rotateGroup(before, center, degrees);
+}
+
+/** What a turn of several pieces reads while it runs. */
+function severalTurnReadout(degrees: number, each: boolean, learned: boolean) {
+  const turned = `${Math.round(degrees)} deg`;
+  if (each) return `rotate each ${turned}`;
+  return learned ? `rotate ${turned}` : `rotate ${turned} · hold alt to turn each`;
+}
+
+/** Whether a hint's key has been used once, after which its hint stays away. */
+function readLearned(key: string): boolean {
   try {
-    return window.localStorage.getItem(SNAP_LEARNED_KEY) === "1";
+    return window.localStorage.getItem(key) === "1";
   } catch {
     return false;
   }
 }
 
-function rememberSnapLearned(): void {
+function rememberLearned(key: string): void {
   try {
-    window.localStorage.setItem(SNAP_LEARNED_KEY, "1");
+    window.localStorage.setItem(key, "1");
   } catch {
     // Without storage the hint simply shows again next time.
   }
@@ -596,7 +653,9 @@ export function CollageStudio({
    * until the person has snapped once, then stays out of the way for good.
    */
   const [snapHint, setSnapHint] = useState(false);
-  const snapLearnedRef = useRef(readSnapLearned());
+  const snapLearnedRef = useRef(readLearned(SNAP_LEARNED_KEY));
+  /** Whether alt has been used to turn several pieces each in place. */
+  const turnEachLearnedRef = useRef(readLearned(TURN_EACH_LEARNED_KEY));
   const [clipboard, setClipboard] = useState<readonly CollagePiece[] | null>(
     null,
   );
@@ -1547,6 +1606,7 @@ export function CollageStudio({
     setSnapGuides([]);
     snapTargetsRef.current = null;
     caughtRef.current = null;
+    heldCatchRef.current = null;
     slideRef.current?.stop();
     slideRef.current = null;
     slidePaceRef.current = null;
@@ -1707,11 +1767,13 @@ export function CollageStudio({
    */
   const snapTargetsRef = useRef<{
     origins: readonly CollagePiece[];
-    moving: Bounds;
-    others: Bounds[];
+    moving: SnapBox;
+    others: SnapBox[];
   } | null>(null);
   /** What the drag last caught on, so a fresh catch clicks once. */
   const caughtRef = useRef<string | null>(null);
+  /** What each axis last caught on, so a catch holds while it is in reach. */
+  const heldCatchRef = useRef<MoveSnap["caught"] | null>(null);
   /** The paper shuffle that sounds while pieces are carried. */
   const slideRef = useRef<CollageSlide | null>(null);
   /** Where and when the shuffle last read the pointer, to tell its speed. */
@@ -1742,10 +1804,16 @@ export function CollageStudio({
           const carried = new Set(origins.map((piece) => piece.id));
           targets = {
             origins,
-            moving: groupBounds(origins),
+            moving: {
+              ...groupBounds(origins),
+              middleOnly: !origins.every(snapsByEdges),
+            },
             others: ordered
               .filter((piece) => !carried.has(piece.id))
-              .map((piece) => groupBounds([piece])),
+              .map((piece) => ({
+                ...groupBounds([piece]),
+                middleOnly: !snapsByEdges(piece),
+              })),
           };
           snapTargetsRef.current = targets;
         }
@@ -1755,18 +1823,23 @@ export function CollageStudio({
           others: targets.others,
           frame: { width: frame.width, height: frame.height },
           reach: MOVE_SNAP_REACH / scale,
+          near: MOVE_SNAP_NEAR / scale,
+          holding: heldCatchRef.current,
           lock: lockAxis ? (locked.x !== 0 ? "x" : "y") : null,
         });
+        heldCatchRef.current = snap.caught;
         delta = snap.delta;
         guides = snap.guides;
         caught =
           snap.caught.x || snap.caught.y
             ? `${snap.caught.x}|${snap.caught.y}`
             : null;
+      } else {
+        heldCatchRef.current = null;
       }
       if (snapping && !snapLearnedRef.current) {
         snapLearnedRef.current = true;
-        rememberSnapLearned();
+        rememberLearned(SNAP_LEARNED_KEY);
       }
       setSnapHint(!snapping && !snapLearnedRef.current);
       const pan = (point.x / frame.width) * 2 - 1;
@@ -1826,6 +1899,63 @@ export function CollageStudio({
     };
   }, [carry, gesture]);
 
+  /** Remembers that alt turns several pieces each in place, so its hint goes. */
+  const learnTurnEach = useCallback(() => {
+    if (turnEachLearnedRef.current) return;
+    turnEachLearnedRef.current = true;
+    rememberLearned(TURN_EACH_LEARNED_KEY);
+  }, []);
+
+  /**
+   * Turns several held pieces to follow the pointer round the group's middle.
+   * With alt each piece turns about its own middle and stays where it is;
+   * shift snaps the turn to steps.
+   */
+  const turnGroup = useCallback(
+    (
+      running: Extract<Gesture, { kind: "groupRotate" }>,
+      point: Point,
+      stepped: boolean,
+      each: boolean,
+    ) => {
+      const center = boxCenter(running.bounds);
+      const raw = normalizeDegrees(
+        angleAbout(center, point) - running.grabAngle,
+      );
+      const degrees = snapTurn(raw, stepped);
+      if (each) learnTurnEach();
+      editPieces(
+        turnSeveral(running.before, center, degrees, each),
+        "groupRotate",
+      );
+      setGesture({ ...running, turned: degrees, each });
+      setGestureReadout(
+        severalTurnReadout(degrees, each, turnEachLearnedRef.current),
+      );
+    },
+    [editPieces, learnTurnEach, snapTurn],
+  );
+
+  // Pressing or letting go of alt or shift while several pieces turn switches
+  // between turning each and turning as one, or stepping, at once.
+  useEffect(() => {
+    if (gesture.kind !== "groupRotate") return;
+    const onModifier = (event: KeyboardEvent) => {
+      if (!["Shift", "Alt"].includes(event.key)) return;
+      // Alt on its own would otherwise open the menu bar on some systems.
+      if (event.key === "Alt") event.preventDefault();
+      const point = lastPointerRef.current;
+      if (!point) return;
+      turnGroup(gesture, point, event.shiftKey, event.altKey);
+    };
+    window.addEventListener("keydown", onModifier);
+    window.addEventListener("keyup", onModifier);
+    return () => {
+      window.removeEventListener("keydown", onModifier);
+      window.removeEventListener("keyup", onModifier);
+    };
+  }, [gesture, turnGroup]);
+
   const onStagePointerMove = useCallback(
     (event: React.PointerEvent) => {
       if (over) return;
@@ -1844,10 +1974,11 @@ export function CollageStudio({
       if (press && !press.moved) {
         // Past the threshold this press is a drag, not a click, so release
         // leaves the selection with the pieces that moved.
-        if (
-          Math.hypot(point.x - press.at.x, point.y - press.at.y) >
-          ALT_DRAG_THRESHOLD
-        ) {
+        const travelled =
+          Math.hypot(point.x - press.at.x, point.y - press.at.y) * scale;
+        const threshold =
+          event.pointerType === "touch" ? DRAG_START_TOUCH_PX : DRAG_START_PX;
+        if (travelled > threshold) {
           press.moved = true;
           if (gesture.kind === "move") {
             sound("pickup", gesture.origins);
@@ -1873,8 +2004,17 @@ export function CollageStudio({
               angleAbout(center, point) - angleAbout(center, anchor),
             );
             const degrees = snapTurn(raw, event.shiftKey);
-            editPieces(rotateGroup(before, center, degrees), "transform");
-            setTransform({ ...transform, readout: `${Math.round(degrees)} deg` });
+            const each = event.altKey;
+            if (each) learnTurnEach();
+            editPieces(turnSeveral(before, center, degrees, each), "transform");
+            setTransform({
+              ...transform,
+              readout: severalTurnReadout(
+                degrees,
+                each,
+                turnEachLearnedRef.current,
+              ),
+            });
           }
         } else {
           const factor = scaleFromPointer(center, anchor, point);
@@ -1914,14 +2054,13 @@ export function CollageStudio({
         return;
       }
       if (gesture.kind === "move") {
+        // Nothing is carried until the press has travelled far enough to be
+        // a drag, so selecting a piece leaves it exactly where it was.
+        if (!press?.moved) return;
         const { origins, grabbedAt } = gesture;
-        // A copy is pulled out only after the pointer has clearly moved, and
-        // the copy and its move undo together.
-        if (
-          gesture.copyOnDrag &&
-          Math.hypot(point.x - grabbedAt.x, point.y - grabbedAt.y) >
-            ALT_DRAG_THRESHOLD
-        ) {
+        // A copy is pulled out only once the press is a drag, and the copy and
+        // its move undo together.
+        if (gesture.copyOnDrag) {
           // An alt-drag's copy follows the pointer rather than a remembered
           // step, and a later duplicate of it repeats where it was dragged.
           const copies = duplicatePieces(origins, "move", false);
@@ -1965,14 +2104,7 @@ export function CollageStudio({
         return;
       }
       if (gesture.kind === "groupRotate") {
-        const center = boxCenter(gesture.bounds);
-        const raw = normalizeDegrees(
-          angleAbout(center, point) - gesture.grabAngle,
-        );
-        const degrees = snapTurn(raw, event.shiftKey);
-        editPieces(rotateGroup(gesture.before, center, degrees), "groupRotate");
-        setGesture({ ...gesture, turned: degrees });
-        setGestureReadout(`rotate ${Math.round(degrees)} deg`);
+        turnGroup(gesture, point, event.shiftKey, event.altKey);
         return;
       }
       if (gesture.kind === "resize") {
@@ -2063,12 +2195,15 @@ export function CollageStudio({
       frame.width,
       framePoint,
       gesture,
+      learnTurnEach,
       over,
       reachable,
+      scale,
       snapTurn,
       sound,
       toolActive,
       transform,
+      turnGroup,
     ],
   );
 
@@ -2448,6 +2583,7 @@ export function CollageStudio({
           before: selectedPieces,
           grabAngle,
           turned: 0,
+          each: event.altKey,
         });
       } else {
         setGesture({ kind: "rotate", before: selectedPieces[0], grabAngle });
@@ -2939,7 +3075,7 @@ export function CollageStudio({
                 {multiple && selectionBox && !crop && !transform && (
                   <PieceHandles
                     box={
-                      gesture.kind === "groupRotate"
+                      gesture.kind === "groupRotate" && !gesture.each
                         ? { ...gesture.bounds, rotation: gesture.turned }
                         : selectionBox
                     }

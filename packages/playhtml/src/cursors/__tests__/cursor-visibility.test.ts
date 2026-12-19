@@ -6,6 +6,7 @@ import {
   createTransportCursorClient,
   type FakePresenceTransport,
 } from "../../__tests__/presence-test-utils";
+import { SpatialGrid } from "../spatial-grid";
 
 function makeIdentity(publicKey: string, color: string) {
   return {
@@ -97,6 +98,17 @@ describe("remote cursor rendering", () => {
     const far = byTop("60px");
     expect(near.style.display).toBe("block");
     expect(far.style.display).toBe("none");
+
+    // After scrolling back up, the next move must use fresh viewport positions.
+    Object.defineProperty(window, "scrollY", { configurable: true, value: 0 });
+    const scans = vi.spyOn(SpatialGrid.prototype, "getAll");
+    document.dispatchEvent(
+      new MouseEvent("mousemove", { clientX: 60, clientY: 60, bubbles: true }),
+    );
+    vi.advanceTimersByTime(Math.ceil(1000 / 60));
+    expect(scans).toHaveBeenCalledTimes(1);
+    expect(near.style.display).toBe("none");
+    expect(far.style.display).toBe("block");
 
     client.destroy();
   });

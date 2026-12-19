@@ -1,0 +1,49 @@
+# ABOUTME: Compare storage implementations on the same synthetic Chromium workload.
+# ABOUTME: Read-only. Results stay in the job summary.
+name: Extension storage performance
+
+on:
+  pull_request:
+    paths:
+      - "extension/src/**"
+      - "extension/bench/**"
+      - "extension/website/shared/utils/**"
+      - "scripts/benchmark-extension-storage.mjs"
+      - "scripts/compare-extension-performance*"
+      - "scripts/trace-extension-performance.mjs"
+      - ".github/workflows/extension-storage-performance.yml"
+      - "bun.lock"
+
+permissions:
+  contents: read
+
+jobs:
+  storage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.13
+      - run: bun install --frozen-lockfile
+      - run: bunx playwright install --with-deps chromium
+      - name: Build the same workload against both versions
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          base=$(git merge-base "$BASE_SHA" HEAD)
+          bun build extension/bench/storage.ts --target browser --outfile "$RUNNER_TEMP/head-storage.js"
+          git restore --source="$base" --worktree -- extension/src extension/website/shared
+          bun build extension/bench/storage.ts --target browser --outfile "$RUNNER_TEMP/base-storage.js"
+      - name: Compare storage and publish the job summary
+        shell: bash
+        run: node scripts/benchmark-extension-storage.mjs "$RUNNER_TEMP" | tee -a "$GITHUB_STEP_SUMMARY"

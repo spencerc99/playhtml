@@ -29,6 +29,7 @@ import {
 import type { FilterChip } from "../utils/eventUtils";
 import { hasExactScrapSearch } from "../utils/scrapFilters";
 import { hashString, seededRandom } from "../utils/styleUtils";
+import { packField } from "../utils/scrapPacking";
 import { buttonIconStyle, iconSizedInEms } from "../utils/buttonIcon";
 import { ScrapLightbox, type ScrapOrigin } from "./ScrapLightbox";
 import {
@@ -152,22 +153,76 @@ interface ScrapCollageProps {
   onSearchChange?: (search: string) => void;
   /** Sits under the filters, for controls that change how search works. */
   searchTools?: React.ReactNode;
+  /**
+   * Saves the drifting arrangement as it stands. When given, the drift view's
+   * controls offer to export it. Where the browser only saves from a tap, it
+   * resolves to a save the controls run from the next tap.
+   */
+  onExportDrift?: (
+    arrangement: DriftArrangement,
+  ) => Promise<void | (() => Promise<void>)>;
 }
+
+/** One scrap where the drift has it, in the stage's own pixels. */
+export interface DriftPlacement {
+  item: ScrapItem;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  rotation: number;
+  zIndex: number;
+}
+
+/** The drift view as it was on screen: the stage's size and every scrap on it. */
+export interface DriftArrangement {
+  width: number;
+  height: number;
+  scraps: DriftPlacement[];
+}
+
+type DriftExportStep = "idle" | "exporting" | "ready" | "failed";
 
 export type ScrapView = "drift" | "archive";
 export type ScrapDisplay = "pile" | "grid";
 /** The collage always piles its scraps; the layout helpers still accept "grid". */
 const COLLAGE_DISPLAY: ScrapDisplay = "pile";
+/**
+ * How the drift lays its scraps out: a loose, overlapping pile ("drift" in
+ * the view switch), or every scrap packed at its own size, newest first and
+ * grouped by page, in a field that scrolls back through history ("packed").
+ */
+export type DriftLayout = "pile" | "packed";
+const DRIFT_LAYOUT_STORAGE_KEY = "scraps-drift-layout";
+function readDriftLayout(): DriftLayout {
+  try {
+    return localStorage.getItem(DRIFT_LAYOUT_STORAGE_KEY) === "packed"
+      ? "packed"
+      : "pile";
+  } catch {
+    return "pile";
+  }
+}
+/** Space the packed field keeps clear at its edges. */
+const PACKED_INSET = 8;
+/** Room under the packed field so its last scraps scroll clear of the controls. */
+const PACKED_BOTTOM_ROOM = 160;
+/** How many more scraps the packed field takes each time the reader nears its end. */
+const PACKED_CHUNK = 160;
 const GROUP_STORAGE_KEY = "scraps-archive-group";
 const SORT_STORAGE_KEY = "scraps-archive-sort";
 /** Outlines that were turned on before grouping existed meant by site. */
 const LEGACY_SOURCES_STORAGE_KEY = "scraps-archive-sources";
-function readGroupBy(): ScrapGroupBy {
+/** The archive's saved grouping; a retired choice reopens ungrouped. */
+export function readGroupBy(): ScrapGroupBy {
   try {
     const stored = localStorage.getItem(GROUP_STORAGE_KEY);
     if (SCRAP_GROUP_OPTIONS.includes(stored as ScrapGroupBy)) {
       return stored as ScrapGroupBy;
     }
+    // Grouping by kind was retired. Anyone who picked it chose grouping
+    // over the older outline switch, so that switch no longer applies.
+    if (stored !== null) return "none";
     return localStorage.getItem(LEGACY_SOURCES_STORAGE_KEY) === "on"
       ? "site"
       : "none";
@@ -196,7 +251,6 @@ const GROUP_LABELS: Record<ScrapGroupBy, string> = {
   none: "no groups",
   site: "by site",
   day: "by day",
-  kind: "by kind",
 };
 const SORT_LABELS: Record<ScrapSort, string> = {
   newest: "newest",
@@ -1102,6 +1156,58 @@ export function buildArchiveSources(
 }
 
 /**
+ * How far below its row's top a group label ends: the outline sits 3px into
+ * the row and its label rises 6px above it, 11px tall.
+ */
+const ARCHIVE_LABEL_BOTTOM = 3 - 6 + 11;
+
+/** The group the archive is scrolled into, for the label pinned above it. */
+export interface ArchivePinnedGroup {
+  /** The group at the top of the view, by its index in the archive order. */
+  group: number;
+  /** The group after it, or null at the last group. */
+  next: number | null;
+  /** Rows between the top of the view and the next group's first row. */
+  rowsToNext: number;
+}
+
+/**
+ * Names the group whose own label has scrolled out of view at the top of the
+ * archive, and how far below the next group starts, so a reader scrolling
+ * through a long group still knows where they are. Null while the group at
+ * the top still shows its own label.
+ */
+export function archivePinnedGroup(
+  visits: readonly number[],
+  width: number,
+  scrollTop: number,
+  display: ScrapDisplay,
+): ArchivePinnedGroup | null {
+  if (visits.length === 0 || width <= 0) return null;
+  const cell = archiveCell(display);
+  const columnCount = Math.max(1, Math.floor(width / cell.width));
+  const row = Math.floor(Math.max(0, scrollTop) / cell.height);
+  const top = Math.min(visits.length - 1, row * columnCount);
+  const group = visits[top];
+  let start = top;
+  while (start > 0 && visits[start - 1] === group) start -= 1;
+  // The group's label straddles the top edge of its first row; it is gone
+  // once the view has scrolled past the label's bottom.
+  const labelBottom =
+    Math.floor(start / columnCount) * cell.height + ARCHIVE_LABEL_BOTTOM;
+  if (scrollTop <= labelBottom) return null;
+  let end = top;
+  while (end + 1 < visits.length && visits[end + 1] === group) end += 1;
+  const next = end + 1 < visits.length ? visits[end + 1] : null;
+  return {
+    group,
+    next,
+    rowsToNext:
+      next === null ? 0 : Math.max(0, Math.floor((end + 1) / columnCount) - row),
+  };
+}
+
+/**
  * Where each slot sits on the shore: the slots are dealt into rows as evenly
  * as the shape allows, and each row spreads its slots across the full width.
  * Unlike a plain grid, no cells are left over at the end of the last row, so
@@ -1247,6 +1353,64 @@ function buildLayout(
   });
 }
 
+/**
+ * The packed view: every scrap at its own size, newest first and grouped by
+ * the page it came from, filling each gap before the field grows downward.
+ * Words keep the size the pile gives them. Positions are in field pixels.
+ */
+export function buildPackedField(
+  items: readonly ScrapItem[],
+  width: number,
+  seed: number,
+): { height: number; layout: ScrapLayout[] } {
+  const packing = packField(items, {
+    width: width - PACKED_INSET * 2,
+    seed,
+    wordSize: (item) => itemSize(item, 0, seed + hashString(item.key)),
+  });
+  if (packing.scraps.length === 0) return { height: 0, layout: [] };
+  return {
+    height: packing.height + PACKED_INSET + PACKED_BOTTOM_ROOM,
+    layout: packing.scraps.map((scrap, index) => ({
+      item: scrap.item,
+      slotIndex: index,
+      x: scrap.x + PACKED_INSET,
+      y: scrap.y + PACKED_INSET,
+      width: scrap.width,
+      height: scrap.height,
+      rotation: scrap.rotation,
+      zIndex:
+        Math.floor(seededRandom(seed + hashString(scrap.item.key), 5) * 80) + 1,
+      cardAbove: false,
+      cardRightAligned: scrap.x > width * 0.68,
+    })),
+  };
+}
+
+/**
+ * The packed field's scraps near the visible stretch, with their cards
+ * opening away from the viewport's bottom edge.
+ */
+function packedWindow(
+  layout: readonly ScrapLayout[],
+  scrollTop: number,
+  viewportHeight: number,
+): ScrapLayout[] {
+  const overscan = viewportHeight * ARCHIVE_OVERSCAN_VIEWPORTS;
+  const top = scrollTop - overscan;
+  const bottom = scrollTop + viewportHeight + overscan;
+  return layout.flatMap((scrap) =>
+    scrap.y + scrap.height < top || scrap.y > bottom
+      ? []
+      : [
+          {
+            ...scrap,
+            cardAbove: scrap.y - scrollTop > viewportHeight * 0.58,
+          },
+        ],
+  );
+}
+
 export const COLLAGE_STYLES = `
   .scrap-collage__controls {
     position: absolute;
@@ -1288,8 +1452,96 @@ export const COLLAGE_STYLES = `
     flex: 0 0 auto;
   }
 
-  .scrap-collage__shuffle-mark {
-    font-size: 12px;
+  /* Shuffle, save and hide share one quiet chip at the right of the panel,
+     so the view and the filters lead. It is square-cornered so it reads as
+     actions beside the round view and filter pills. When the panel is hidden the chip
+     stays, with the way back, so shuffle and save stay at hand. */
+  .scrap-collage__toolbar {
+    display: flex;
+    align-items: center;
+    padding: 3px;
+    border: 1px solid rgba(61, 56, 51, 0.2);
+    border-radius: 8px;
+    background: #f5f0e8;
+    box-shadow: 0 4px 14px rgba(61, 56, 51, 0.18);
+    pointer-events: auto;
+  }
+
+  /* Inside the open panel the same chip sits flat, sized to the view switch. */
+  .scrap-collage__toolbar--inset {
+    box-sizing: border-box;
+    height: 34px;
+    padding: 2px;
+    border-color: rgba(61, 56, 51, 0.18);
+    background: rgba(61, 56, 51, 0.05);
+    box-shadow: none;
+  }
+
+  .scrap-collage__toolbar--inset .scrap-collage__tool {
+    width: 28px;
+    height: 28px;
+  }
+
+  .scrap-collage__toolbar-rule {
+    align-self: stretch;
+    width: 1px;
+    margin: 6px 3px;
+    background: rgba(61, 56, 51, 0.14);
+  }
+
+  .scrap-collage__tool {
+    position: relative;
+    appearance: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: #827a72;
+    cursor: pointer;
+    transition:
+      background-color 120ms ease,
+      color 120ms ease;
+  }
+
+  .scrap-collage__tool:hover,
+  .scrap-collage__tool:focus-visible {
+    background: rgba(61, 56, 51, 0.08);
+    color: #3d3833;
+    outline: none;
+  }
+
+  .scrap-collage__tool:disabled {
+    cursor: default;
+  }
+
+  .scrap-collage__tool::after {
+    content: attr(data-tip);
+    position: absolute;
+    bottom: calc(100% + 8px);
+    left: 50%;
+    padding: 5px 7px;
+    border-radius: 4px;
+    background: #3d3833;
+    color: #faf9f6;
+    font-family: "Martian Mono", monospace;
+    font-size: 9px;
+    line-height: 1;
+    white-space: nowrap;
+    opacity: 0;
+    pointer-events: none;
+    transform: translateX(-50%);
+    transition: opacity 120ms ease;
+  }
+
+  .scrap-collage__tool:hover::after,
+  .scrap-collage__tool:focus-visible::after,
+  .scrap-collage__tool--status::after {
+    opacity: 1;
   }
 
   .scrap-collage__controls-spacer {
@@ -1305,7 +1557,7 @@ export const COLLAGE_STYLES = `
     display: inline-flex;
     align-items: stretch;
     box-sizing: border-box;
-    height: 28px;
+    height: 34px;
     padding: 2px;
     border: 1px solid rgba(61, 56, 51, 0.18);
     border-radius: 999px;
@@ -1316,14 +1568,14 @@ export const COLLAGE_STYLES = `
     appearance: none;
     display: inline-flex;
     align-items: center;
-    padding: 0 12px;
+    padding: 0 16px;
     border: 0;
     border-radius: 999px;
     background: transparent;
     color: #827a72;
     cursor: pointer;
     font-family: "Martian Mono", monospace;
-    font-size: 9px;
+    font-size: 11px;
     line-height: 1;
   }
 
@@ -1365,13 +1617,20 @@ export const COLLAGE_STYLES = `
     pointer-events: none;
   }
 
+  /* The native select covers the whole pill, unseen, so its menu opens at a
+     readable size: browsers draw the menu in the select's own font. */
   .scrap-collage__order-pick select {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
     appearance: none;
     border: 0;
     padding: 0;
-    background: transparent;
-    color: inherit;
-    font: inherit;
+    opacity: 0;
+    font-family: system-ui, sans-serif;
+    font-size: 14px;
     cursor: pointer;
   }
 
@@ -1424,16 +1683,6 @@ export const COLLAGE_STYLES = `
       border-color 120ms ease,
       box-shadow 120ms ease,
       background-color 120ms ease;
-  }
-
-  .scrap-collage__controls--collapsed .scrap-collage__filter {
-    background: #f5f0e8;
-  }
-
-  .scrap-collage__filter--collapse {
-    width: 28px;
-    padding: 0;
-    color: #827a72;
   }
 
   .scrap-collage__filter:hover {
@@ -1492,7 +1741,7 @@ export const COLLAGE_STYLES = `
 
   @media (max-width: 619px) {
     .scrap-collage__view-option {
-      padding: 0 9px;
+      padding: 0 11px;
     }
   }
 
@@ -1500,7 +1749,7 @@ export const COLLAGE_STYLES = `
      under them. On a phone the panel also gives back some of its padding. */
   @media (pointer: coarse) {
     .scrap-collage__controls-header,
-    .scrap-collage__controls--collapsed .scrap-collage__filter {
+    .scrap-collage__controls--collapsed [aria-expanded="false"] {
       touch-action: none;
     }
   }
@@ -1568,6 +1817,41 @@ export const COLLAGE_STYLES = `
     white-space: nowrap;
   }
 
+  /* The group scrolled into, pinned while its own label is out of view,
+     with how far below the next group starts. */
+  .scrap-collage__pinned-group {
+    position: absolute;
+    top: 8px;
+    left: 10px;
+    z-index: 3;
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    max-width: calc(100% - 20px);
+    padding: 4px 9px;
+    border: 1px dashed var(--source-tint);
+    border-radius: 999px;
+    background: rgba(250, 249, 246, 0.94);
+    box-shadow: 0 1px 4px rgba(61, 56, 51, 0.12);
+    color: #827a72;
+    font-family: "Martian Mono", monospace;
+    font-size: 10px;
+    line-height: 1.2;
+    white-space: nowrap;
+    pointer-events: none;
+  }
+
+  .scrap-collage__pinned-current {
+    overflow: hidden;
+    color: var(--source-tint);
+    text-overflow: ellipsis;
+  }
+
+  .scrap-collage__pinned-next {
+    flex: 0 0 auto;
+    font-size: 9px;
+  }
+
   .scrap-collage__source-mark {
     display: block;
     flex: 0 0 auto;
@@ -1593,6 +1877,24 @@ export const COLLAGE_STYLES = `
     transform: rotate(var(--scrap-rotation));
     transform-origin: center;
     transition: transform 160ms ease, filter 160ms ease;
+  }
+
+  /* Packed scraps glide to their places when the drift switches to packed or
+     the set on shore changes, rather than jumping. */
+  .scrap-collage__tile--packed {
+    transition:
+      left 420ms ease,
+      top 420ms ease,
+      width 420ms ease,
+      height 420ms ease,
+      transform 160ms ease,
+      filter 160ms ease;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .scrap-collage__tile--packed {
+      transition: none;
+    }
   }
 
   .scrap-collage__tile:hover,
@@ -2224,6 +2526,45 @@ interface WashingOutScrap {
   startedAt: number;
 }
 
+const ACTION_ICON_PROPS = {
+  width: 16,
+  height: 16,
+  viewBox: "0 0 16 16",
+  fill: "none",
+  stroke: "currentColor",
+  strokeWidth: 1.4,
+  strokeLinecap: "round" as const,
+  strokeLinejoin: "round" as const,
+  "aria-hidden": true,
+};
+
+const SHUFFLE_ICON = (
+  <svg {...ACTION_ICON_PROPS}>
+    <path d="M2 4.5h2.5c3.5 0 3.5 7 7 7H14" />
+    <path d="M2 11.5h2.5c1.4 0 2.2-1.1 2.9-2.4M9.6 6.9c.7-1.3 1.5-2.4 2.9-2.4H14" />
+    <path d="M12 2.5l2 2-2 2M12 9.5l2 2-2 2" />
+  </svg>
+);
+
+const SAVE_ICON = (
+  <svg {...ACTION_ICON_PROPS}>
+    <path d="M8 2.5v7.5M4.8 7l3.2 3.2L11.2 7" />
+    <path d="M2.5 11v2.5h11V11" />
+  </svg>
+);
+
+const SHOW_ICON = (
+  <svg {...ACTION_ICON_PROPS}>
+    <path d="M4 9.5l4-4 4 4" />
+  </svg>
+);
+
+const HIDE_ICON = (
+  <svg {...ACTION_ICON_PROPS}>
+    <path d="M4 6.5l4 4 4-4" />
+  </svg>
+);
+
 export function ScrapCollage({
   items,
   seed,
@@ -2235,6 +2576,7 @@ export function ScrapCollage({
   meaningScore,
   onSearchChange,
   searchTools,
+  onExportDrift,
 }: ScrapCollageProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const archiveScrollRef = useRef<HTMLDivElement>(null);
@@ -2247,6 +2589,7 @@ export function ScrapCollage({
   const [controlsFocused, setControlsFocused] = useState(false);
   const [view, setView] = useState<ScrapView>(initialView);
   const display = COLLAGE_DISPLAY;
+  const [driftLayout, setDriftLayout] = useState<DriftLayout>(readDriftLayout);
   const [groupBy, setGroupBy] = useState<ScrapGroupBy>(readGroupBy);
   const [sort, setSort] = useState<ScrapSort>(readSort);
   const [hovered, setHovered] = useState(false);
@@ -2255,6 +2598,9 @@ export function ScrapCollage({
   const [archiveScrollTop, setArchiveScrollTop] = useState(0);
   const [controlsExpanded, setControlsExpanded] = useState(true);
   const [shuffleIndex, setShuffleIndex] = useState(0);
+  const [exportStep, setExportStep] = useState<DriftExportStep>("idle");
+  /** The finished picture waiting for a tap to save it, on a touch browser. */
+  const pendingSaveRef = useRef<(() => Promise<void>) | null>(null);
   const [failedScraps, setFailedScraps] = useState<Set<string>>(
     () => new Set(),
   );
@@ -2278,7 +2624,11 @@ export function ScrapCollage({
     key: string;
     origin: ScrapOrigin;
   } | null>(null);
+  // A packed drift holds still: every scrap washing in or out would move the
+  // rest of the packing around it. Shuffle brings a new set.
+  const packed = view !== "archive" && driftLayout === "packed";
   const tidePaused =
+    packed ||
     prefersReducedMotion ||
     hovered ||
     focused ||
@@ -2341,6 +2691,13 @@ export function ScrapCollage({
     [filteredUniqueItems, groupBy, sort, meaningScores],
   );
   const archiveScraps = archiveOrder.items;
+  const packedItems = useMemo(
+    () =>
+      filteredUniqueItems.filter(isRenderableScrap).sort((a, b) => b.ts - a.ts),
+    [filteredUniqueItems],
+  );
+  /** How far into history the packed field has packed so far. */
+  const [packedLimit, setPackedLimit] = useState(PACKED_CHUNK);
   const filtersActive =
     selectedKind.length > 0 ||
     shape.length > 0 ||
@@ -2500,21 +2857,59 @@ export function ScrapCollage({
       layoutSeed,
     ],
   );
+  const packedField = useMemo(
+    () =>
+      packed
+        ? buildPackedField(
+            packedItems.slice(0, packedLimit),
+            containerSize.width,
+            seed,
+          )
+        : { height: 0, layout: [] },
+    [packed, packedItems, packedLimit, containerSize.width, seed],
+  );
+  // Pack further into history as the reader nears the end of the field, and
+  // until the field is taller than the screen.
+  useEffect(() => {
+    if (!packed || packedLimit >= packedItems.length) return;
+    if (archiveScrollTop + containerSize.height * 2 >= packedField.height) {
+      setPackedLimit((current) => current + PACKED_CHUNK);
+    }
+  }, [
+    packed,
+    packedLimit,
+    packedItems.length,
+    packedField.height,
+    archiveScrollTop,
+    containerSize.height,
+  ]);
+  const scrolling = archiveMode || packed;
   const fieldHeight = archiveMode
     ? archiveWindow.fieldHeight
-    : containerSize.height;
+    : packed
+      ? Math.max(containerSize.height, packedField.height)
+      : containerSize.height;
   const layout = useMemo(
     () =>
       archiveMode
         ? archiveWindow.layout
-        : buildLayout(
-            slots,
-            containerSize.width,
-            containerSize.height,
-            layoutSeed,
-            display,
-          ),
+        : packed
+          ? packedWindow(
+              packedField.layout,
+              archiveScrollTop,
+              containerSize.height,
+            )
+          : buildLayout(
+              slots,
+              containerSize.width,
+              containerSize.height,
+              layoutSeed,
+              display,
+            ),
     [
+      packed,
+      packedField.layout,
+      archiveScrollTop,
       archiveMode,
       archiveWindow.layout,
       containerSize,
@@ -2561,6 +2956,18 @@ export function ScrapCollage({
     containerSize.width,
     display,
   ]);
+  const pinnedGroup = useMemo(
+    () =>
+      grouped
+        ? archivePinnedGroup(
+            archiveOrder.groupOf,
+            containerSize.width,
+            archiveScrollTop,
+            display,
+          )
+        : null,
+    [grouped, archiveOrder.groupOf, containerSize.width, archiveScrollTop, display],
+  );
   const chooseGroupBy = (next: ScrapGroupBy) => {
     setGroupBy(next);
     remember(GROUP_STORAGE_KEY, next);
@@ -2568,6 +2975,10 @@ export function ScrapCollage({
   const chooseSort = (next: ScrapSort) => {
     setSort(next);
     remember(SORT_STORAGE_KEY, next);
+  };
+  const chooseDriftLayout = (next: DriftLayout) => {
+    setDriftLayout(next);
+    remember(DRIFT_LAYOUT_STORAGE_KEY, next);
   };
 
   const layoutRef = useRef(layout);
@@ -2579,10 +2990,21 @@ export function ScrapCollage({
   useLayoutEffect(() => {
     if (archiveScrollRef.current) archiveScrollRef.current.scrollTop = 0;
     setArchiveScrollTop(0);
+    setPackedLimit(PACKED_CHUNK);
     setHovered(false);
     setFocused(false);
     setWashingOut((current) => (current.length === 0 ? current : []));
-  }, [archiveMode, selectedKind, shape, places, search, when, groupBy, sort]);
+  }, [
+    archiveMode,
+    packed,
+    selectedKind,
+    shape,
+    places,
+    search,
+    when,
+    groupBy,
+    sort,
+  ]);
 
   /**
    * Drives the tide as a chain of self-scheduling events rather than a metronome:
@@ -3100,7 +3522,9 @@ export function ScrapCollage({
   };
 
   const washInKeys = new Set<string>();
-  if (!archiveMode && !prefersReducedMotion && renderedKeysRef.current) {
+  // Scraps scrolled into the packed field were there all along; only the
+  // drift's tide washes them in.
+  if (!scrolling && !prefersReducedMotion && renderedKeysRef.current) {
     for (const scrap of layout) {
       if (!renderedKeysRef.current.has(scrap.item.key)) {
         washInKeys.add(scrap.item.key);
@@ -3111,10 +3535,63 @@ export function ScrapCollage({
     renderedKeysRef.current = new Set(layout.map((scrap) => scrap.item.key));
   }
 
+  /** Hands the drift as it stands to the page to save, said out loud if it fails. */
+  const exportDrift = async () => {
+    const pendingSave = pendingSaveRef.current;
+    if (pendingSave) {
+      pendingSaveRef.current = null;
+      try {
+        await pendingSave();
+        setExportStep("idle");
+      } catch (error) {
+        console.error("[scraps] could not save the drift picture", error);
+        setExportStep("failed");
+      }
+      return;
+    }
+    if (!onExportDrift || archiveMode || layout.length === 0) return;
+    setExportStep("exporting");
+    try {
+      // The packed field saves the stretch on screen.
+      const offset = packed ? archiveScrollTop : 0;
+      const save = await onExportDrift({
+        width: containerSize.width,
+        height: containerSize.height,
+        scraps: layout.flatMap(
+          ({ item, x, y, width, height, rotation, zIndex }) =>
+            y - offset + height <= 0 || y - offset >= containerSize.height
+              ? []
+              : [
+                  {
+                    item,
+                    x,
+                    y: y - offset,
+                    width,
+                    height,
+                    rotation,
+                    zIndex,
+                  },
+                ],
+        ),
+      });
+      if (save) {
+        pendingSaveRef.current = save;
+        setExportStep("ready");
+        return;
+      }
+      setExportStep("idle");
+    } catch (error) {
+      console.error("[scraps] could not export the drift", error);
+      setExportStep("failed");
+    }
+  };
+
   const tiles = layout.map((scrap) =>
     renderTile(
       scrap,
-      washInKeys.has(scrap.item.key) ? " scrap-collage__tile--washing-in" : "",
+      `${packed ? " scrap-collage__tile--packed" : ""}${
+        washInKeys.has(scrap.item.key) ? " scrap-collage__tile--washing-in" : ""
+      }`,
     ),
   );
 
@@ -3128,6 +3605,53 @@ export function ScrapCollage({
           right: () => setView("drift"),
         }
       : { up: () => setControlsExpanded(true) },
+  );
+
+  const driftExportStatus =
+    exportStep === "exporting"
+      ? "saving..."
+      : exportStep === "ready"
+        ? "tap to save"
+        : exportStep === "failed"
+          ? "could not save"
+          : null;
+
+  // The packed field is every scrap in order, so it has nothing to shuffle.
+  const driftTools = archiveMode ? null : (
+    <>
+      {!packed && (
+        <button
+          type="button"
+          className="scrap-collage__tool"
+          aria-label="Shuffle"
+          data-tip="shuffle"
+          onClick={() => {
+            shufflePreviousKeysRef.current = new Set(
+              tideRef.current?.ashore.filter(
+                (key): key is string => key !== null,
+              ) ?? [],
+            );
+            setShuffleIndex((current) => current + 1);
+          }}
+        >
+          {SHUFFLE_ICON}
+        </button>
+      )}
+      {onExportDrift && (
+        <button
+          type="button"
+          className={`scrap-collage__tool${
+            exportStep === "idle" ? "" : " scrap-collage__tool--status"
+          }`}
+          aria-label="Save picture"
+          data-tip={driftExportStatus ?? "save picture"}
+          disabled={exportStep === "exporting" || layout.length === 0}
+          onClick={() => void exportDrift()}
+        >
+          {SAVE_ICON}
+        </button>
+      )}
+    </>
   );
 
   return (
@@ -3164,10 +3688,24 @@ export function ScrapCollage({
                   <button
                     type="button"
                     className="scrap-collage__view-option"
-                    aria-pressed={!archiveMode}
-                    onClick={() => setView("drift")}
+                    aria-pressed={!archiveMode && !packed}
+                    onClick={() => {
+                      setView("drift");
+                      chooseDriftLayout("pile");
+                    }}
                   >
                     drift
+                  </button>
+                  <button
+                    type="button"
+                    className="scrap-collage__view-option"
+                    aria-pressed={packed}
+                    onClick={() => {
+                      setView("drift");
+                      chooseDriftLayout("packed");
+                    }}
+                  >
+                    packed
                   </button>
                   <button
                     type="button"
@@ -3210,6 +3748,7 @@ export function ScrapCollage({
                           strokeLinejoin="round"
                         />
                       </svg>
+                      <span aria-hidden="true">{GROUP_LABELS[groupBy]}</span>
                       <select
                         aria-label="Group scraps"
                         value={groupBy}
@@ -3228,6 +3767,23 @@ export function ScrapCollage({
                       className="scrap-collage__order-pick"
                       title="Order the archive"
                     >
+                      {/* Arrows up and down: the sort order mark. */}
+                      <svg
+                        viewBox="0 0 16 16"
+                        width="12"
+                        height="12"
+                        aria-hidden="true"
+                      >
+                        <path
+                          d="M5 13V3M2.5 5.5 5 3l2.5 2.5M11 3v10M8.5 10.5 11 13l2.5-2.5"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.3"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                      <span aria-hidden="true">{SORT_LABELS[sort]}</span>
                       <select
                         aria-label="Sort scraps"
                         value={sort}
@@ -3245,44 +3801,33 @@ export function ScrapCollage({
                   </>
                 )}
                 <span className="scrap-collage__controls-spacer" />
-                {archiveMode ? (
+                {archiveMode && (
                   <span className="scrap-collage__archive-summary">
                     {meaningScores && meaningScores.size > 0
                       ? "closest first · "
                       : ""}
                     {archiveScraps.length} of {uniqueItems.length}
                   </span>
-                ) : (
+                )}
+                <div
+                  className="scrap-collage__toolbar scrap-collage__toolbar--inset"
+                  role="toolbar"
+                  aria-label="Drift actions"
+                >
+                  {driftTools}
+                  {driftTools && (
+                    <span className="scrap-collage__toolbar-rule" />
+                  )}
                   <button
                     type="button"
-                    className="scrap-collage__filter"
-                    onClick={() => {
-                      shufflePreviousKeysRef.current = new Set(
-                        tideRef.current?.ashore.filter(
-                          (key): key is string => key !== null,
-                        ) ?? [],
-                      );
-                      setShuffleIndex((current) => current + 1);
-                    }}
+                    className="scrap-collage__tool"
+                    aria-label="Hide controls"
+                    data-tip="hide controls"
+                    onClick={() => setControlsExpanded(false)}
                   >
-                    <span
-                      className="scrap-collage__shuffle-mark"
-                      aria-hidden="true"
-                    >
-                      ⟳
-                    </span>{" "}
-                    shuffle
+                    {HIDE_ICON}
                   </button>
-                )}
-                <button
-                  type="button"
-                  className="scrap-collage__filter scrap-collage__filter--collapse"
-                  aria-label="Collapse scrap controls"
-                  title="Collapse controls"
-                  onClick={() => setControlsExpanded(false)}
-                >
-                  ↓
-                </button>
+                </div>
               </div>
               <div className="scrap-collage__controls-filters">
                 <ScrapFilters
@@ -3378,15 +3923,25 @@ export function ScrapCollage({
                 )}
             </>
           ) : (
-            <button
-              type="button"
-              className="scrap-collage__filter"
-              aria-expanded="false"
-              {...controlsSwipe}
-              onClick={() => setControlsExpanded(true)}
+            <div
+              className="scrap-collage__toolbar"
+              role="toolbar"
+              aria-label="Drift actions"
             >
-              controls ↑
-            </button>
+              {driftTools}
+              {driftTools && <span className="scrap-collage__toolbar-rule" />}
+              <button
+                type="button"
+                className="scrap-collage__tool"
+                aria-label="Show controls"
+                aria-expanded="false"
+                data-tip="show controls"
+                {...controlsSwipe}
+                onClick={() => setControlsExpanded(true)}
+              >
+                {SHOW_ICON}
+              </button>
+            </div>
           )}
         </div>
       )}
@@ -3410,7 +3965,7 @@ export function ScrapCollage({
           {renderTile(scrap.layout, " scrap-collage__tile--washing-out")}
         </React.Fragment>
       ))}
-      {archiveMode ? (
+      {scrolling ? (
         <div
           ref={archiveScrollRef}
           className={`scrap-collage__scroll${
@@ -3498,6 +4053,42 @@ export function ScrapCollage({
         </div>
       ) : (
         tiles
+      )}
+      {pinnedGroup && archiveOrder.groups[pinnedGroup.group] && (
+        <div
+          className="scrap-collage__pinned-group"
+          aria-hidden="true"
+          style={
+            {
+              "--source-tint":
+                SOURCE_TINTS[pinnedGroup.group % SOURCE_TINTS.length],
+            } as React.CSSProperties & { "--source-tint": string }
+          }
+        >
+          <span className="scrap-collage__pinned-current">
+            {archiveOrder.groups[pinnedGroup.group].label}
+            {` · ${archiveOrder.groups[pinnedGroup.group].count}`}
+          </span>
+          {pinnedGroup.next !== null &&
+            archiveOrder.groups[pinnedGroup.next] && (
+              <span className="scrap-collage__pinned-next">
+                {"next "}
+                <span
+                  style={{
+                    color:
+                      SOURCE_TINTS[pinnedGroup.next % SOURCE_TINTS.length],
+                  }}
+                >
+                  {archiveOrder.groups[pinnedGroup.next].label}
+                </span>
+                {pinnedGroup.rowsToNext === 0
+                  ? " \u2193"
+                  : ` \u2193 ${pinnedGroup.rowsToNext} ${
+                      pinnedGroup.rowsToNext === 1 ? "row" : "rows"
+                    }`}
+              </span>
+            )}
+        </div>
       )}
       {examining &&
         examinedItem &&

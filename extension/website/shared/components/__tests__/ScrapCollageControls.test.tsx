@@ -167,8 +167,8 @@ describe("ScrapCollage controls", () => {
         ),
       ).toBe(false);
       attributes.mockClear();
-      const shuffle = Array.from(container.querySelectorAll("button")).find(
-        (button) => button.textContent?.includes("shuffle"),
+      const shuffle = container.querySelector<HTMLButtonElement>(
+        '[aria-label="Shuffle"]',
       )!;
       act(() => shuffle.click());
       expect(
@@ -281,8 +281,8 @@ describe("ScrapCollage controls", () => {
     const before = new Set(
       Array.from(tiles(), (tile) => tile.dataset.scrapKey),
     );
-    const shuffle = Array.from(container.querySelectorAll("button")).find(
-      (button) => button.textContent?.endsWith("shuffle"),
+    const shuffle = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Shuffle"]',
     );
     act(() => shuffle?.click());
     expect(
@@ -311,20 +311,78 @@ describe("ScrapCollage controls", () => {
     const orderedKeys = () =>
       Array.from(tiles(), (tile) => tile.dataset.scrapKey);
     const beforeShuffle = orderedKeys();
-    const shuffle = Array.from(container.querySelectorAll("button")).find(
-      (button) => button.textContent?.endsWith("shuffle"),
+    const shuffle = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Shuffle"]',
     );
     act(() => shuffle?.click());
     expect(orderedKeys()).not.toEqual(beforeShuffle);
 
     const collapse = container.querySelector<HTMLButtonElement>(
-      '[aria-label="Collapse scrap controls"]',
+      '[aria-label="Hide controls"]',
     );
     act(() => collapse?.click());
-    expect(container.textContent).toContain("controls ↑");
+    // Hidden controls leave one pill: shuffle, save and the way back.
+    expect(
+      container.querySelector('[aria-label="Show controls"]'),
+    ).not.toBeNull();
+    const shuffleWhileHidden = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Shuffle"]',
+    );
+    expect(shuffleWhileHidden).not.toBeNull();
+    const beforeHiddenShuffle = orderedKeys();
+    act(() => shuffleWhileHidden?.click());
+    expect(orderedKeys()).not.toEqual(beforeHiddenShuffle);
     expect(
       container.querySelector('[aria-label="Number of scraps shown"]'),
     ).toBeNull();
+  });
+
+  it("opens packed with scraps saved without a size left out", () => {
+    localStorage.setItem("scraps-drift-layout", "packed");
+    const sizeless: ScrapItem[] = [
+      {
+        id: "no-size",
+        key: "no-size",
+        kind: "image",
+        src: "https://cdn.example/no-size.jpg",
+        naturalWidth: 0,
+        naturalHeight: 0,
+        pageTitle: "Page",
+        domain: "d.example",
+        pageUrl: "https://d.example/",
+        ts: 1_000,
+      },
+      {
+        id: "no-size-icon",
+        key: "no-size-icon",
+        kind: "svg-icon",
+        markup: "<svg></svg>",
+        width: 0,
+        height: 24,
+        pageTitle: "Page",
+        domain: "d.example",
+        pageUrl: "https://d.example/",
+        ts: 1_001,
+      } as ScrapItem,
+    ];
+    act(() => {
+      root.render(
+        <ScrapCollage
+          items={[...sizeless, ...buildItems(40)]}
+          seed={1}
+          showKindFilter
+        />,
+      );
+    });
+    const keys = Array.from(tiles()).map((tile) => tile.dataset.scrapKey);
+    expect(keys.length).toBeGreaterThan(0);
+    expect(
+      Array.from(tiles()).every((tile) =>
+        tile.classList.contains("scrap-collage__tile--packed"),
+      ),
+    ).toBe(true);
+    expect(keys).not.toContain("no-size");
+    expect(keys).not.toContain("no-size-icon");
   });
 
   it("always piles scraps, with no pile or grid switch", () => {
