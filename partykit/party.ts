@@ -67,6 +67,7 @@ import {
   checkMessageRate,
   DEFAULT_MAX_SHARED_PERMISSION_ENTRIES,
   isDurableObjectOverloadError,
+  logFetchFailure,
   countOtherConnections,
   isRoomAtConnectionLimit,
   ROOM_FULL_CLOSE_CODE,
@@ -122,6 +123,11 @@ import {
 } from "./persistenceMode";
 import { getConnectionCloseDiagnostic } from "./connectionDiagnostics";
 import { isDocumentOversized } from "./quarantinePolicy";
+import {
+  DEFAULT_KEEP_WARM_MIN_DOCUMENT_BYTES,
+  KEEP_WARM_TICK_MS,
+  shouldKeepRoomWarm,
+} from "./keepWarmPolicy";
 import { RoomCircuitBreaker } from "./roomCircuitBreaker";
 import { handleQuarantineControlRequest } from "./quarantineControl";
 export { PresenceServer } from "./presenceServer";
@@ -253,6 +259,9 @@ export class PartyServer extends YServer {
   private pendingConnectionUrls = new Map<string, string>();
   private lastKnownDocumentBytes = 0;
   private hasWarnedDocumentSize = false;
+  // Pending while a large room has people in it, so the object stays in memory
+  // instead of hibernating and reloading its whole document on the next message.
+  private keepWarmTimer: ReturnType<typeof setTimeout> | null = null;
 
   // In-memory caches for hot-path data that rarely changes.
   // Invalidated on writes via the set* methods.
@@ -379,6 +388,36 @@ export class PartyServer extends YServer {
     await this.attachImmediateBridgeObservers();
     await this.pruneBridgeLeases();
     await this.scheduleNextAlarm();
+    this.updateKeepWarm();
+  }
+
+  /**
+   * Holds a pending timer while a large room has open connections. A pending
+   * timer keeps the Durable Object from hibernating, so a busy room with a
+   * multi-megabyte document is not reloaded from the database every time it
+   * goes quiet for ten seconds. Small rooms reload cheaply and keep hibernating.
+   */
+  private updateKeepWarm(): void {
+    const keepWarm = shouldKeepRoomWarm({
+      documentBytes: this.lastKnownDocumentBytes,
+      openConnections: this.getOpenConnectionCount(),
+      minDocumentBytes: readPositiveNumberEnv(
+        "KEEP_WARM_MIN_DOCUMENT_BYTES",
+        DEFAULT_KEEP_WARM_MIN_DOCUMENT_BYTES
+      ),
+    });
+    if (!keepWarm) {
+      if (this.keepWarmTimer !== null) {
+        clearTimeout(this.keepWarmTimer);
+        this.keepWarmTimer = null;
+      }
+      return;
+    }
+    if (this.keepWarmTimer !== null) return;
+    this.keepWarmTimer = setTimeout(() => {
+      this.keepWarmTimer = null;
+      this.updateKeepWarm();
+    }, KEEP_WARM_TICK_MS);
   }
 
   async getSubscribers(): Promise<Subscriber[]> {
@@ -2012,6 +2051,7 @@ export class PartyServer extends YServer {
     }
 
     await super.onConnect(connection, ctx);
+    this.updateKeepWarm();
   }
 
   override async onMessage(
@@ -2099,6 +2139,8 @@ export class PartyServer extends YServer {
       this.pendingConnectionUrls.delete(connection.id);
       return;
     }
+
+    this.updateKeepWarm();
 
     try {
       await this.scheduleEmptyRoomCompaction();
@@ -3568,7 +3610,9 @@ export default {
         new Response("Not Found", { status: 404 })
       );
     } catch (error) {
+      const pathname = new URL(request.url).pathname;
       if (isDurableObjectOverloadError(error)) {
+        logFetchFailure("overloaded", pathname, error);
         return new Response("Service Busy", {
           status: 503,
           headers: {
@@ -3577,6 +3621,7 @@ export default {
         });
       }
 
+      logFetchFailure("uncaught", pathname, error);
       throw error;
     }
   },

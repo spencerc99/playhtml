@@ -10,6 +10,8 @@ import {
   checkEdgeRateLimit,
   checkMessageRate,
   isDurableObjectOverloadError,
+  logFetchFailure,
+  resetFetchFailureLogForTests,
   isPresenceMessageTooLarge,
   countOtherConnections,
   isRoomAtConnectionLimit,
@@ -315,5 +317,44 @@ describe("checkEdgeRateLimit", () => {
     expect(await checkEdgeRateLimit(roomRequest("1.2.3.4"), limiter)).toBe(
       null
     );
+  });
+});
+
+describe("logFetchFailure", () => {
+  it("logs an overloaded room once a minute with how many it skipped", () => {
+    resetFetchFailureLogForTests();
+    const original = console.warn;
+    const lines: string[] = [];
+    console.warn = (line: string) => lines.push(line);
+    const error = new Error("Durable Object is overloaded. Too many requests queued.");
+    try {
+      const path = "/parties/main/tinipedia.elan.place-tinipedia";
+      expect(logFetchFailure("overloaded", path, error, 0)).toBe(true);
+      expect(logFetchFailure("overloaded", path, error, 1_000)).toBe(false);
+      expect(logFetchFailure("overloaded", path, error, 2_000)).toBe(false);
+      expect(logFetchFailure("overloaded", "/parties/main/other", error, 2_000)).toBe(true);
+      expect(logFetchFailure("overloaded", path, error, 61_000)).toBe(true);
+    } finally {
+      console.warn = original;
+    }
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toContain("path=/parties/main/tinipedia.elan.place-tinipedia");
+    expect(lines[0]).toContain("sinceLastLog=0");
+    expect(lines[2]).toContain("sinceLastLog=2");
+  });
+
+  it("logs uncaught errors as errors", () => {
+    resetFetchFailureLogForTests();
+    const original = console.error;
+    const lines: string[] = [];
+    console.error = (line: string) => lines.push(line);
+    try {
+      logFetchFailure("uncaught", "/parties/main/room", new Error("boom"), 0);
+    } finally {
+      console.error = original;
+    }
+    expect(lines).toEqual([
+      '[ServerLimits] Uncaught request error: path=/parties/main/room sinceLastLog=0 error="boom"',
+    ]);
   });
 });

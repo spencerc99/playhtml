@@ -183,6 +183,7 @@ function buildRoom(storage: FakeStorage, name: string, doc?: Y.Doc) {
     persistenceObserverAttached: { value: false, writable: true },
     lastKnownDocumentBytes: { value: 0, writable: true },
     hasWarnedDocumentSize: { value: false, writable: true },
+    keepWarmTimer: { value: null, writable: true },
     cachedSubscribers: { value: null, writable: true },
     cachedSharedRefs: { value: null, writable: true },
     cachedSharedPerms: { value: null, writable: true },
@@ -3434,6 +3435,41 @@ describe("stale reset-epoch connections", () => {
 
     expect(client.connection.state.__playhtmlAdmission).toBe("pending");
     expect(client.sent).toEqual([]);
+  });
+
+  test("a large room stays awake while someone is connected", async () => {
+    const { room } = createStaleRoom();
+    const joined: Array<ReturnType<typeof createConnection>> = [];
+    room.getConnections = () => joined.map((client) => client.connection);
+    room.lastKnownDocumentBytes = 4_000_000;
+    const client = await connectStale(room, "fresh");
+    joined.push(client);
+
+    await room.onMessage(client.connection, syncStep1(new Y.Doc()));
+
+    try {
+      expect(room.keepWarmTimer).toBeTruthy();
+
+      // The last person leaving releases the timer so the room can hibernate.
+      joined.length = 0;
+      await room.onClose(client.connection, 1000, "", true);
+      expect(room.keepWarmTimer).toBeNull();
+    } finally {
+      if (room.keepWarmTimer) clearTimeout(room.keepWarmTimer);
+    }
+  });
+
+  test("a small room keeps hibernating", async () => {
+    const { room } = createStaleRoom();
+    const joined: Array<ReturnType<typeof createConnection>> = [];
+    room.getConnections = () => joined.map((client) => client.connection);
+    room.lastKnownDocumentBytes = 50_000;
+    const client = await connectStale(room, "fresh");
+    joined.push(client);
+
+    await room.onMessage(client.connection, syncStep1(new Y.Doc()));
+
+    expect(room.keepWarmTimer).toBeNull();
   });
 
   test("closing a held connection does not schedule empty-room compaction", async () => {
