@@ -150,4 +150,16 @@ describe("redactWithLegibility", () => {
   it("handles empty string", () => {
     expect(redactWithLegibility("", 50, 0)).toBe("");
   });
+
+  it("never splits an emoji into a lone surrogate, and keeps the length", () => {
+    const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+    const text = "ok \u{1F604}\u{1F604} great \u2764\uFE0F\u{1F44D} done \u{1F600}";
+    for (const pct of [0, 10, 25, 50, 75, 90, 100]) {
+      for (let seed = 0; seed < 50; seed++) {
+        const out = redactWithLegibility(text, pct, seed);
+        expect(out).not.toMatch(loneSurrogate);
+        expect(out.length).toBe(text.length);
+      }
+    }
+  });
 });
