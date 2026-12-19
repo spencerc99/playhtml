@@ -22,6 +22,10 @@ import {
 } from "@playhtml/common";
 import { applyOperationInPlace } from "../packages/common/src/protocol/engine";
 import {
+  decodeClientOperation,
+  encodeServerOperation,
+} from "../packages/common/src/protocol/wire";
+import {
   packSnapshot,
   unpackSnapshot,
 } from "../packages/common/src/protocol/packed";
@@ -260,6 +264,16 @@ export class PartyServerV2 extends PresenceServer {
       return;
     }
 
+    // An operation only ever arrives as a frame; every other message is an
+    // object.
+    if (Array.isArray(parsed)) {
+      await this.handleOperationMessage(
+        connection,
+        decodeClientOperation(parsed),
+      );
+      return;
+    }
+
     if (!isRecord(parsed)) {
       await super.onMessage(connection, message);
       return;
@@ -275,12 +289,16 @@ export class PartyServerV2 extends PresenceServer {
       return;
     }
 
-    if (parsed.type !== "operation") {
-      await super.onMessage(connection, message);
+    if (parsed.type === "operation") {
+      this.reject(
+        connection,
+        "invalid-message",
+        "Operation message is malformed",
+      );
       return;
     }
 
-    await this.handleOperationMessage(connection, parsed);
+    await super.onMessage(connection, message);
   }
 
   override async onClose(
@@ -580,7 +598,7 @@ export class PartyServerV2 extends PresenceServer {
       protocolVersion: PROTOCOL_VERSION,
       payload,
     };
-    this.broadcast(JSON.stringify(response));
+    this.broadcast(encodeServerOperation(response));
     this.scheduleAutosave();
     await this.forwardAcceptedBridgeOperation(payload);
     return Response.json({
@@ -662,7 +680,7 @@ export class PartyServerV2 extends PresenceServer {
         generation: this.generation,
       },
     };
-    this.broadcast(JSON.stringify(response));
+    this.broadcast(encodeServerOperation(response));
     this.scheduleAutosave();
     return Response.json({
       ok: true,
@@ -1194,7 +1212,7 @@ export class PartyServerV2 extends PresenceServer {
         operation: parsed.operation,
       },
     };
-    this.broadcast(JSON.stringify(response));
+    this.broadcast(encodeServerOperation(response));
     this.scheduleAutosave();
     await this.forwardAcceptedBridgeOperation(response.payload);
   }

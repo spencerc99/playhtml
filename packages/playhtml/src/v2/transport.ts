@@ -19,6 +19,8 @@ import type {
 import {
   PENDING_OPERATION_MAX_AGE_MS,
   PROTOCOL_VERSION,
+  decodeServerOperation,
+  encodeClientMessage,
   unpackSnapshot,
 } from "@playhtml/common";
 import { pickReconnectionDelay } from "../presence-transport";
@@ -51,7 +53,10 @@ export type V2TransportStatusEvent =
     };
 
 /** A snapshot message whose array addresses have been rebuilt. */
-export type ReceivedSnapshotMessage = Omit<ServerSnapshotMessage, "snapshot"> & {
+export type ReceivedSnapshotMessage = Omit<
+  ServerSnapshotMessage,
+  "snapshot"
+> & {
   readonly snapshot: RoomSnapshot;
 };
 
@@ -220,6 +225,10 @@ export const parseServerMessage = (
       return undefined;
     }
   }
+  // An operation only ever arrives as a frame; every other message is an
+  // object.
+  const isOperationFrame = Array.isArray(value);
+  if (isOperationFrame) value = decodeServerOperation(value as unknown[]);
   if (
     !isRecord(value) ||
     value.protocolVersion !== PROTOCOL_VERSION ||
@@ -231,6 +240,7 @@ export const parseServerMessage = (
   if (value.type === "operation") {
     const payload = value.payload;
     if (
+      !isOperationFrame ||
       !isRecord(payload) ||
       !isNonNegativeInteger(payload.sequence) ||
       !isNonNegativeInteger(payload.generation) ||
@@ -501,7 +511,7 @@ export class V2Transport {
 
   private sendIfOpen(message: ClientToServerMessage): void {
     if (this.socket?.readyState !== SOCKET_OPEN_STATE) return;
-    this.socket.send(JSON.stringify(message));
+    this.socket.send(encodeClientMessage(message));
   }
 
   private emitStatus(event: V2TransportStatusEvent): void {

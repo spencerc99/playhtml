@@ -1,5 +1,10 @@
 // ABOUTME: Configures browser API shims and provider fakes for playhtml tests.
 // ABOUTME: Keeps unit tests deterministic without opening real network providers.
+
+import {
+  encodeServerMessage,
+  type ServerToClientMessage,
+} from "@playhtml/common";
 ((globalThis as any).litIssuedWarnings ??= new Set<string>()).add("dev-mode");
 
 // Node 26 defines its own experimental globalThis.localStorage (undefined
@@ -189,7 +194,10 @@ vi.mock("partysocket", () => {
       this.listeners.set(type, callbacks);
     }
 
-    removeEventListener(type: string, callback: (event: unknown) => void): void {
+    removeEventListener(
+      type: string,
+      callback: (event: unknown) => void,
+    ): void {
       this.listeners.get(type)?.delete(callback);
     }
 
@@ -200,7 +208,9 @@ vi.mock("partysocket", () => {
     }
 
     receive(data: unknown): void {
-      this.dispatch("message", { data: JSON.stringify(data) });
+      this.dispatch("message", {
+        data: encodeServerMessage(data as ServerToClientMessage),
+      });
     }
 
     private dispatch(type: string, event: unknown): void {
@@ -226,7 +236,7 @@ console.log = (...args: any[]) => {
     const suppress = args.some(
       (a) =>
         typeof a === "string" &&
-        (a.includes("booting up playhtml") || a.includes("[PLAYHTML]"))
+        (a.includes("booting up playhtml") || a.includes("[PLAYHTML]")),
     );
     if (suppress) return;
   } catch {}

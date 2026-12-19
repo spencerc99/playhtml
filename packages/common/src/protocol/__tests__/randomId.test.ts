@@ -1,28 +1,24 @@
 // ABOUTME: Verifies protocol ids are valid, distinct, and need no secure page.
 // ABOUTME: Plain http pages have no crypto.randomUUID, so ids must not use it.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { randomId, randomItemId, randomItemIds } from "../randomId";
+import { randomClientId, randomItemId, randomItemIds } from "../randomId";
 
-describe("randomId", () => {
+describe("randomClientId", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
   });
 
-  it("returns distinct version 4 UUIDs", () => {
-    const ids = new Set(Array.from({ length: 200 }, () => randomId()));
+  it("returns distinct ids of 12 URL-safe characters", () => {
+    const ids = new Set(Array.from({ length: 200 }, () => randomClientId()));
     expect(ids.size).toBe(200);
-    for (const id of ids) {
-      expect(id).toMatch(
-        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
-      );
-    }
+    for (const id of ids) expect(id).toMatch(/^[A-Za-z0-9_-]{12}$/);
   });
 
   it("works where crypto.randomUUID does not exist", () => {
     vi.stubGlobal("crypto", {
       getRandomValues: crypto.getRandomValues.bind(crypto),
     });
-    expect(randomId()).toMatch(/^[0-9a-f-]{36}$/);
+    expect(randomClientId()).toMatch(/^[A-Za-z0-9_-]{12}$/);
   });
 });
 

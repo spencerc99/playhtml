@@ -1,6 +1,7 @@
 // ABOUTME: Exercises PartyServerV2 persistence under continuous same-path writes.
 // ABOUTME: Verifies bounded snapshots, linear array storage, and live-room health.
 
+import { clientText, readServerText } from "./v2Frames";
 import { beforeEach, describe, expect, mock, test } from "bun:test";
 import type { ClientOperationMessage, PackedSnapshot } from "@playhtml/common";
 
@@ -176,10 +177,7 @@ function rootSetMessage(
       elementId: "counter",
       path: [],
       value,
-      arrays:
-        "items" in value
-          ? [{ path: ["items"], itemIds: [] }]
-          : [],
+      arrays: "items" in value ? [{ path: ["items"], itemIds: [] }] : [],
     },
   };
 }
@@ -233,7 +231,7 @@ function insertMessage(
 function parsedMessages(
   connection: FakeConnection,
 ): Array<Record<string, unknown>> {
-  return connection.sent.map((message) => JSON.parse(message));
+  return connection.sent.map((message) => readServerText(message));
 }
 
 function copyPersistedRow(): PersistedRow {
@@ -270,13 +268,9 @@ describe("PartyServerV2 persistence soak", () => {
     );
     await baseline.room.onMessage(
       baselineConnection as never,
-      JSON.stringify(rootSetMessage("writer", 1, { text: "seed" })),
+      clientText(rootSetMessage("writer", 1, { text: "seed" })),
     );
-    await closeRoom(
-      baseline.room,
-      baseline.connections,
-      baselineConnection,
-    );
+    await closeRoom(baseline.room, baseline.connections, baselineConnection);
     const before = copyPersistedRow();
     const beforeBytes = documentBytes(before);
 
@@ -299,7 +293,7 @@ describe("PartyServerV2 persistence soak", () => {
     for (let index = 0; index < writeCount; index += 1) {
       await room.room.onMessage(
         writer as never,
-        JSON.stringify(
+        clientText(
           nestedSetMessage(
             "writer",
             index + 2,
@@ -347,7 +341,7 @@ describe("PartyServerV2 persistence soak", () => {
     const peerOperation = nestedSetMessage("peer", 1, "peer-value");
     await healthyRoom.room.onMessage(
       healthyPeer as never,
-      JSON.stringify(peerOperation),
+      clientText(peerOperation),
     );
 
     const peerBroadcast = {
@@ -363,11 +357,7 @@ describe("PartyServerV2 persistence soak", () => {
     };
     expect(parsedMessages(healthyWriter)).toEqual([peerBroadcast]);
     expect(parsedMessages(healthyPeer)).toEqual([peerBroadcast]);
-    await closeRoom(
-      healthyRoom.room,
-      healthyRoom.connections,
-      healthyWriter,
-    );
+    await closeRoom(healthyRoom.room, healthyRoom.connections, healthyWriter);
     await closeRoom(healthyRoom.room, healthyRoom.connections, healthyPeer);
   });
 
@@ -381,13 +371,9 @@ describe("PartyServerV2 persistence soak", () => {
     );
     await baseline.room.onMessage(
       baselineConnection as never,
-      JSON.stringify(rootSetMessage("writer", 1, { items: [] })),
+      clientText(rootSetMessage("writer", 1, { items: [] })),
     );
-    await closeRoom(
-      baseline.room,
-      baseline.connections,
-      baselineConnection,
-    );
+    await closeRoom(baseline.room, baseline.connections, baselineConnection);
     const baselineBytes = documentBytes();
 
     const firstRoom = createRoom();
@@ -401,7 +387,7 @@ describe("PartyServerV2 persistence soak", () => {
     for (let index = 0; index < firstBurstCount; index += 1) {
       await firstRoom.room.onMessage(
         firstConnection as never,
-        JSON.stringify(insertMessage("writer", index + 2, index)),
+        clientText(insertMessage("writer", index + 2, index)),
       );
     }
     await closeRoom(firstRoom.room, firstRoom.connections, firstConnection);
@@ -415,17 +401,17 @@ describe("PartyServerV2 persistence soak", () => {
       createConnection("second-connection"),
     );
     const secondBurstCount = 2000;
-    for (let index = firstBurstCount; index < firstBurstCount + secondBurstCount; index += 1) {
+    for (
+      let index = firstBurstCount;
+      index < firstBurstCount + secondBurstCount;
+      index += 1
+    ) {
       await secondRoom.room.onMessage(
         secondConnection as never,
-        JSON.stringify(insertMessage("writer", index + 2, index)),
+        clientText(insertMessage("writer", index + 2, index)),
       );
     }
-    await closeRoom(
-      secondRoom.room,
-      secondRoom.connections,
-      secondConnection,
-    );
+    await closeRoom(secondRoom.room, secondRoom.connections, secondConnection);
     const finalRow = copyPersistedRow();
     const finalBytes = documentBytes(finalRow);
     const firstDelta = firstBytes - baselineBytes;

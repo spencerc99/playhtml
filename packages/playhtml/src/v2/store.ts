@@ -18,7 +18,7 @@ import {
   replaceSnapshotElementInPlace,
 } from "@playhtml/common";
 import {
-  randomId,
+  randomClientId,
   recordMutation,
   type MutationCallback,
 } from "@playhtml/common";
@@ -154,7 +154,7 @@ export class V2Store {
 
   constructor(options: V2StoreOptions) {
     this.now = options.now ?? Date.now;
-    this.clientId = options.clientId ?? randomId();
+    this.clientId = options.clientId ?? randomClientId();
     this.authoritative = structuredClone(options.snapshot);
     this.view = structuredClone(options.snapshot);
     this.generation = options.generation;

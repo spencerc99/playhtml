@@ -17,7 +17,7 @@ import {
   PlayEvent,
   EventMessage,
   RegisteredPlayEvent,
-  randomId,
+  randomClientId,
   toPublicPlayerIdentity,
   deepReplaceIntoProxy,
   cloneJson,
@@ -82,7 +82,11 @@ import {
 } from "./element-awareness";
 import { PresenceClient } from "./presence-client";
 import { PresenceFacade } from "./presence-facade";
-import { createElementPerson, createPeople, presenceFingerprint } from "./people";
+import {
+  createElementPerson,
+  createPeople,
+  presenceFingerprint,
+} from "./people";
 import { safeInvoke } from "./presence-utils";
 import { CanMirrorDataQueue } from "./canMirrorDataQueue";
 import { resolveRoomHost } from "./roomHost";
@@ -252,7 +256,10 @@ const v2ElementApplyFrameByKey = new Map<string, number>();
 const v2ElementLocalApplyQueued = new Set<string>();
 // The copy of an element's data made during its latest own write, with the
 // store value it was copied from.
-const v2ElementLocalCopy = new Map<string, { source: unknown; copy: unknown }>();
+const v2ElementLocalCopy = new Map<
+  string,
+  { source: unknown; copy: unknown }
+>();
 const v2PageDataChannels = new Set<V2PageDataChannel<unknown>>();
 let mainUpdateCoalescer: UpdateCoalescer | null = null;
 let flushesUpdatesOnPageHide = false;
@@ -285,13 +292,17 @@ function notifyElementPresenceListeners(elementId: string): void {
 const warnedDeprecations = new Set<string>();
 /** Development-mode-only, once-per-name deprecation notice. */
 function warnDeprecated(oldName: string, replacement: string): void {
-  if (!configuredOptions?.developmentMode || warnedDeprecations.has(oldName)) return;
+  if (!configuredOptions?.developmentMode || warnedDeprecations.has(oldName))
+    return;
   warnedDeprecations.add(oldName);
-  console.warn(`[playhtml] ${oldName} is deprecated. Use ${replacement} instead.`);
+  console.warn(
+    `[playhtml] ${oldName} is deprecated. Use ${replacement} instead.`,
+  );
 }
 
 function getSelfIdentity() {
-  if (!usersAPI) throw new Error("[playhtml] people are not available before init()");
+  if (!usersAPI)
+    throw new Error("[playhtml] people are not available before init()");
   return usersAPI.me;
 }
 
@@ -483,8 +494,13 @@ export type CursorRoom =
 export type CursorCoordinateMode = "relative" | "absolute";
 
 export interface CursorZoneOptions {
-  onCustomCursorRender?: (pid: string, element: HTMLElement) => HTMLElement | null;
-  getCursorStyle?: (presence: CursorPresence) => Partial<CSSStyleDeclaration> | Record<string, string>;
+  onCustomCursorRender?: (
+    pid: string,
+    element: HTMLElement,
+  ) => HTMLElement | null;
+  getCursorStyle?: (
+    presence: CursorPresence,
+  ) => Partial<CSSStyleDeclaration> | Record<string, string>;
 }
 
 export type CursorContainer = HTMLElement | string | (() => HTMLElement | null);
@@ -640,10 +656,7 @@ function observeRegisteredElements(): void {
         for (const addedNode of mutation.addedNodes) {
           if (!isHTMLElement(addedNode)) continue;
 
-          if (
-            addedNode.id &&
-            elementInitializersById.has(addedNode.id)
-          ) {
+          if (addedNode.id && elementInitializersById.has(addedNode.id)) {
             setupPlayElement(addedNode);
           }
 
@@ -1210,10 +1223,16 @@ function teardownCursors(): void {
 
 /** Disconnect and destroy the main Yjs provider. */
 function teardownMainProvider(): void {
-  try { mainUpdateCoalescer?.flush(); } catch {}
+  try {
+    mainUpdateCoalescer?.flush();
+  } catch {}
   mainUpdateCoalescer = null;
-  try { yprovider?.disconnect?.(); } catch {}
-  try { yprovider?.destroy?.(); } catch {}
+  try {
+    yprovider?.disconnect?.();
+  } catch {}
+  try {
+    yprovider?.destroy?.();
+  } catch {}
 }
 
 function reportV2Status(event: PlayHTMLStatusEvent): void {
@@ -1282,7 +1301,7 @@ async function buildV2Connection(args: {
   const sharedElements = findSharedElementsOnPage();
   const sharedReferences = findSharedReferencesOnPage();
   const transport = new V2Transport();
-  const clientId = randomId();
+  const clientId = randomClientId();
   v2Transport = transport;
 
   return new Promise<void>((resolve, reject) => {
@@ -1550,7 +1569,10 @@ function getResetEpochForRoom(room: string): number | null {
   try {
     stored = localStorage.getItem(getResetEpochStorageKey(room));
   } catch (error) {
-    console.warn("[PLAYHTML] Could not read the stored room reset epoch", error);
+    console.warn(
+      "[PLAYHTML] Could not read the stored room reset epoch",
+      error,
+    );
   }
   const parsed = stored === null ? NaN : Number(stored);
   if (!Number.isFinite(parsed)) return null;
@@ -2019,7 +2041,8 @@ async function initPlayHTMLOnce() {
     getIdentityPeers: () => identityPeerHub.getPeers(),
     onIdentityPeersChange: (callback) => identityPeerHub.subscribe(callback),
     getCursorPresences: () => cursorPresenceHub.getPresences(),
-    onCursorPresencesChange: (callback) => cursorPresenceHub.subscribe(callback),
+    onCursorPresencesChange: (callback) =>
+      cursorPresenceHub.subscribe(callback),
   });
   connectUsersPresenceTransport(room);
 
@@ -2042,7 +2065,8 @@ async function initPlayHTMLOnce() {
     getSource: () => facade,
     getSelf: getSelfIdentity,
     getUsers: () => usersAPI?.getAll() ?? [],
-    onUsersChange: (callback) => usersAPI?.onChange(() => callback()) ?? (() => {}),
+    onUsersChange: (callback) =>
+      usersAPI?.onChange(() => callback()) ?? (() => {}),
     getCursorPresences: () => cursorPresenceHub.getPresences(),
     isDevMode,
   });
@@ -2401,9 +2425,9 @@ function getElementInitializerValidationIssues(
   const hasUpdateElement = typeof tagInfo.updateElement === "function";
   const hasView = typeof tagInfo.view === "function";
   const hasNormalUpdate = hasUpdate || hasUpdateElement || hasView;
-  const presenceDefaults = (["defaultPresence", "live", "myDefaultAwareness"] as const).filter(
-    (key) => tagInfo[key] !== undefined,
-  );
+  const presenceDefaults = (
+    ["defaultPresence", "live", "myDefaultAwareness"] as const
+  ).filter((key) => tagInfo[key] !== undefined);
   const hasLive = presenceDefaults.some((key) => key !== "myDefaultAwareness");
   const hasMyDefaultAwareness = tagInfo.myDefaultAwareness !== undefined;
   const hasUpdateElementAwareness =
@@ -2424,8 +2448,15 @@ function getElementInitializerValidationIssues(
 
   if (hasDefaultData && !hasNormalUpdate) {
     issues.push("defaultData requires update, updateElement, or view");
-  } else if (!hasDefaultData && !hasLive && !hasMyDefaultAwareness && hasNormalUpdate) {
-    issues.push("update, updateElement, or view requires defaultData or defaultPresence");
+  } else if (
+    !hasDefaultData &&
+    !hasLive &&
+    !hasMyDefaultAwareness &&
+    hasNormalUpdate
+  ) {
+    issues.push(
+      "update, updateElement, or view requires defaultData or defaultPresence",
+    );
   }
 
   if (hasLive && !hasNormalUpdate) {
@@ -2509,9 +2540,15 @@ function getElementInitializerInfoForElement(
   // Merge: built-in defaults overridden by any custom properties on the element.
   // `update` and `updateElement` are two names for the same callback, so a
   // custom one under either name replaces the built-in one under both.
-  if (customProps.update !== undefined || customProps.updateElement !== undefined) {
-    const { update: _update, updateElement: _updateElement, ...builtInRest } =
-      builtIn;
+  if (
+    customProps.update !== undefined ||
+    customProps.updateElement !== undefined
+  ) {
+    const {
+      update: _update,
+      updateElement: _updateElement,
+      ...builtInRest
+    } = builtIn;
     return { ...builtInRest, ...customProps };
   }
   return { ...builtIn, ...customProps };
@@ -2682,7 +2719,9 @@ function createPageData<T>(name: string, defaultValue: T): PageDataChannel<T> {
 
 function createPresenceRoom(name: string): PresenceRoom {
   if (!hasRoomSynced(lifecycle)) {
-    throw new Error("playhtml.createPresenceRoom is not available before init()");
+    throw new Error(
+      "playhtml.createPresenceRoom is not available before init()",
+    );
   }
 
   const roomId = normalizeRoomId(getCurrentRoomHost(), name);
@@ -2695,9 +2734,13 @@ function createPresenceRoom(name: string): PresenceRoom {
     host: __currentHost,
     room: roomId,
   });
-  const selfChangeUnsub = usersAPI?.onSelfChange(() => {
-    transport.join({ identity: resolveMyIdentity(), page: getPresencePage() });
-  }) ?? null;
+  const selfChangeUnsub =
+    usersAPI?.onSelfChange(() => {
+      transport.join({
+        identity: resolveMyIdentity(),
+        page: getPresencePage(),
+      });
+    }) ?? null;
   const presence = new PresenceClient({
     transport,
     getIdentity: resolveMyIdentity,
@@ -2828,7 +2871,9 @@ export async function resetPlayHTML(): Promise<void> {
   } else {
     teardownMainProvider();
   }
-  try { usersAPI?.destroy(); } catch {}
+  try {
+    usersAPI?.destroy();
+  } catch {}
   usersAPI = null;
 
   for (const [, entry] of presenceTransportsByRoom) {
@@ -3308,8 +3353,9 @@ function rebindElementRecord(
   const record = tagRecord?.[elementId];
   if (record === undefined) return;
   const key = `${tag}:${elementId}`;
-  const observed = (yObserverByKey.get(key) as ElementRecordObserver | undefined)
-    ?.target;
+  const observed = (
+    yObserverByKey.get(key) as ElementRecordObserver | undefined
+  )?.target;
   if (observed === getYjsValue(record)) return;
   if (!proxyByTagAndId.has(tag)) proxyByTagAndId.set(tag, new Map());
   proxyByTagAndId.get(tag)!.set(elementId, record);
@@ -3526,7 +3572,10 @@ function setupPlayElementDescendants(element: HTMLElement): void {
     // root's update may have written a stale copy of its subtree) instead of
     // re-running full setup, which rebuilt every nested handler on every
     // update of the root.
-    if (previousDescendants && reapplyBoundDescendant(descendant, previousDescendants)) {
+    if (
+      previousDescendants &&
+      reapplyBoundDescendant(descendant, previousDescendants)
+    ) {
       return;
     }
     setupPlayElement(descendant);
@@ -3648,7 +3697,9 @@ export interface PlayElementHandle<T = any, U = any, V = any> {
    * keys first to fire only when those keys change. Works before the element
    * binds.
    */
-  onEveryoneChange(callback: (everyone: ElementPerson<V>[]) => void): () => void;
+  onEveryoneChange(
+    callback: (everyone: ElementPerson<V>[]) => void,
+  ): () => void;
   onEveryoneChange(
     keys: PresenceKeys,
     callback: (everyone: ElementPerson<V>[]) => void,
@@ -3675,17 +3726,19 @@ function validateRegisteredInitializer(
       `[playhtml] "${name}" defines both \`update\` and \`updateElement\`. Pick one imperative renderer.`,
     );
   }
-  const presenceDefaults = (["defaultPresence", "live", "myDefaultAwareness"] as const).filter(
-    (key) => init[key] !== undefined,
-  );
+  const presenceDefaults = (
+    ["defaultPresence", "live", "myDefaultAwareness"] as const
+  ).filter((key) => init[key] !== undefined);
   if (presenceDefaults.length > 1) {
     throw new Error(
       `[playhtml] "${name}" defines ${presenceDefaults.map((key) => `\`${key}\``).join(" and ")}. Pick one presence default (\`defaultPresence\`).`,
     );
   }
-  if (init.myDefaultAwareness !== undefined) warnDeprecated("myDefaultAwareness", "defaultPresence");
+  if (init.myDefaultAwareness !== undefined)
+    warnDeprecated("myDefaultAwareness", "defaultPresence");
   if (init.updateElement) warnDeprecated("updateElement", "update");
-  if (init.updateElementAwareness) warnDeprecated("updateElementAwareness", "update");
+  if (init.updateElementAwareness)
+    warnDeprecated("updateElementAwareness", "update");
   if (init.view && (init.update || init.updateElement)) {
     throw new Error(
       `[playhtml] "${name}" defines both \`view\` and an imperative update renderer. They are mutually exclusive. Pick one.`,
@@ -3775,7 +3828,9 @@ function createPlayElementHandle(
       return findHandlerForElementId(elementId, tag)?.getEveryone() ?? [];
     },
     get me() {
-      return getElementMe(findHandlerForElementId(elementId, tag)?.selfAwareness);
+      return getElementMe(
+        findHandlerForElementId(elementId, tag)?.selfAwareness,
+      );
     },
     setMyPresence: (next) => {
       const handler = findHandlerForElementId(elementId, tag);
@@ -3786,7 +3841,9 @@ function createPlayElementHandle(
       first: PresenceKeys | ((everyone: ElementPerson<any>[]) => void),
       second?: (everyone: ElementPerson<any>[]) => void,
     ) => {
-      const callback = (second ?? first) as (everyone: ElementPerson<any>[]) => void;
+      const callback = (second ?? first) as (
+        everyone: ElementPerson<any>[],
+      ) => void;
       const keys = second
         ? typeof first === "string"
           ? [first]
@@ -3795,13 +3852,21 @@ function createPlayElementHandle(
       const select = (presence: unknown) => {
         if (!keys) return presence;
         if (presence === null || typeof presence !== "object") return presence;
-        return keys.map((key) => (presence as Record<string, unknown>)[key] ?? null);
+        return keys.map(
+          (key) => (presence as Record<string, unknown>)[key] ?? null,
+        );
       };
       let lastFingerprint: string | null = null;
       const listener = () => {
-        const everyone = findHandlerForElementId(elementId, tag)?.getEveryone() ?? [];
+        const everyone =
+          findHandlerForElementId(elementId, tag)?.getEveryone() ?? [];
         const next = presenceFingerprint(
-          everyone.map((person) => [person.pid, person.name, person.color, select(person.presence)]),
+          everyone.map((person) => [
+            person.pid,
+            person.name,
+            person.color,
+            select(person.presence),
+          ]),
         );
         if (next === lastFingerprint) return;
         if (safeInvoke(() => callback(everyone), "element people subscriber")) {

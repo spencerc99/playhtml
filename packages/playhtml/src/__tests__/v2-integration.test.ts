@@ -9,6 +9,7 @@ import type {
   ServerOperationMessage,
   ServerToClientMessage,
 } from "@playhtml/common";
+import { expandClientMessage } from "@playhtml/common";
 import {
   PROTOCOL_VERSION,
   applyOperation,
@@ -117,7 +118,10 @@ function flushClientMessages(
 ): number {
   const messages = socket.sent
     .slice(offset)
-    .map((message) => JSON.parse(message) as ClientToServerMessage);
+    .map(
+      (message) =>
+        expandClientMessage(JSON.parse(message)) as ClientToServerMessage,
+    );
   for (const message of messages) {
     const response = server.receive(message);
     if (response) socket.receive(response);
@@ -374,8 +378,8 @@ describe("playhtml version 2 integration", () => {
       draft.count += 1;
     });
     await waitForOutgoingFlush();
-    const rejected = JSON.parse(
-      socket.sent.at(-1) as string,
+    const rejected = expandClientMessage(
+      JSON.parse(socket.sent.at(-1) as string),
     ) as ClientToServerMessage;
     if (rejected.type !== "operation") {
       throw new Error("Expected a client operation");
@@ -424,7 +428,7 @@ describe("playhtml version 2 integration", () => {
 
     const sent = socket.sent
       .slice(sentBefore)
-      .map((message) => JSON.parse(message));
+      .map((message) => expandClientMessage(JSON.parse(message)));
     expect(sent).toEqual([
       {
         type: "play-event",

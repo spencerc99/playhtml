@@ -178,7 +178,7 @@ Rejected alternatives:
 
 ## Messages and reconnects
 
-Every wire message carries `protocolVersion: 2`. A client submits one operation
+Every wire message carries the protocol version. A client submits one operation
 per `operation` message. Keeping operations separate makes each acceptance,
 sequence assignment, rejection, echo, and retry independently observable.
 
@@ -194,6 +194,51 @@ or unsupported-version writes with `operation-rejected`. The optional
 `operationId` is absent when a malformed message cannot be associated with an
 operation. The human-readable message is for diagnostics; client behavior
 should branch on `code`.
+
+### Operation frames
+
+An `operation` message is the one message sent for every edit, so it is the
+one message with a short wire form. It travels as a JSON array read by
+position, called a frame, instead of an object with field names:
+
+```
+client to server  [protocolVersion, generation, clientId, mutationId, ...operation]
+server to client  [protocolVersion, sequence, generation, clientId, mutationId, ...operation]
+
+set               [0, capability, elementId, path, value, arrays?]
+insert (object)   [1, capability, elementId, path, key, value, arrays?]
+insert (array)    [2, capability, elementId, path, index, itemId, value, arrays?]
+remove (object)   [3, capability, elementId, path, key]
+remove (array)    [4, capability, elementId, path, itemId]
+increment         [5, capability, elementId, path, delta]
+delete-element    [6, capability, elementId]
+```
+
+In a path an object key stays a string and an array item is written
+`[itemId]`. `arrays` is `[[path, itemIds], ...]` and is left out when the
+value holds no array. A drag step that sets one number is about 60 bytes as a
+frame against about 240 as an object. Client ids are 12 random characters for
+the same reason: the id rides on every frame in both directions.
+
+Every other message (`snapshot`, `snapshot-request`, `operation-rejected`,
+`play-event`, and presence) stays a JSON object, so "is it an array" tells an
+operation apart from everything else on the socket. `wire.ts` only moves
+values between positions and field names. The receiver validates the decoded
+message exactly as it would validate an object, so a short or malformed frame
+is rejected the same way. An `operation` sent as an object is refused: there
+is one wire form per message. Requests between room servers for shared
+elements are not browser traffic and keep the object form.
+
+Rejected alternatives:
+
+- Short field names (`{"t":"o","g":0,...}`) still spend about half the
+  message on names and punctuation.
+- A binary format would be smaller again but cannot be read in the network
+  panel or in server logs, and operation values are arbitrary JSON anyway.
+- Sending `clientId` once per connection instead of on every frame was not
+  done. The server dedupes retries by `clientId`, the room hibernates, and a
+  connection's stored state can fail to save, so an id that lives only on the
+  connection could be lost and a retry applied twice.
 
 Application events travel in a `play-event` message that wraps the
 application's own `{ type, eventPayload }`. The wrapper keeps an event named

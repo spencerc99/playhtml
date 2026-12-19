@@ -18,6 +18,7 @@ import type {
   ServerOperationMessage,
   ServerToClientMessage,
 } from "@playhtml/common";
+import { encodeServerMessage, expandClientMessage } from "@playhtml/common";
 import {
   PROTOCOL_VERSION,
   applyOperation,
@@ -72,7 +73,9 @@ class FakeWebSocket extends EventTarget {
 
   receive(data: unknown): void {
     this.dispatchEvent(
-      new MessageEvent("message", { data: JSON.stringify(data) }),
+      new MessageEvent("message", {
+        data: encodeServerMessage(data as ServerToClientMessage),
+      }),
     );
   }
 }
@@ -171,7 +174,9 @@ async function waitForV2Socket(): Promise<TestSocket> {
   for (let attempt = 0; attempt < 100; attempt += 1) {
     const sockets = (globalThis as any)
       .PLAYHTML_TEST_PRESENCE_SOCKETS as TestSocket[];
-    const socket = sockets.find((candidate) => candidate.options.party === "v2");
+    const socket = sockets.find(
+      (candidate) => candidate.options.party === "v2",
+    );
     if (socket) return socket;
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
@@ -183,9 +188,12 @@ function flushClientMessages(
   socket: TestSocket,
   offset: number,
 ): number {
-  const messages = socket.sent.slice(offset).map(
-    (message) => JSON.parse(message) as ClientToServerMessage,
-  );
+  const messages = socket.sent
+    .slice(offset)
+    .map(
+      (message) =>
+        expandClientMessage(JSON.parse(message)) as ClientToServerMessage,
+    );
   for (const message of messages) {
     const response = server.receive(message);
     if (response) socket.receive(response);

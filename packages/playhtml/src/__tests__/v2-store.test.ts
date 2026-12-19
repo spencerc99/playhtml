@@ -11,6 +11,7 @@ import type {
   ServerOperationRejectedMessage,
   ServerToClientMessage,
 } from "@playhtml/common";
+import { encodeServerMessage, expandClientMessage } from "@playhtml/common";
 import {
   PENDING_OPERATION_MAX_AGE_MS,
   PROTOCOL_VERSION,
@@ -214,7 +215,7 @@ class FakeSocket implements V2Socket {
   receive(message: ServerToClientMessage): void {
     this.dispatch(
       "message",
-      new MessageEvent("message", { data: JSON.stringify(message) }),
+      new MessageEvent("message", { data: encodeServerMessage(message) }),
     );
   }
 
@@ -586,7 +587,8 @@ describe("V2Transport", () => {
     socket.open();
 
     const resent = socket.sent.map(
-      (message) => JSON.parse(message) as ClientToServerMessage,
+      (message) =>
+        expandClientMessage(JSON.parse(message)) as ClientToServerMessage,
     );
     expect(resent[0]).toEqual({
       type: "snapshot-request",
@@ -646,7 +648,8 @@ describe("V2Transport", () => {
 
       socket.open();
       const replayed = socket.sent.map(
-        (value) => JSON.parse(value) as ClientToServerMessage,
+        (value) =>
+          expandClientMessage(JSON.parse(value)) as ClientToServerMessage,
       );
       expect(replayed.at(-1)).toEqual(message);
     } finally {
@@ -791,7 +794,10 @@ describe("pending operations past the replay age limit", () => {
     socket.open();
 
     const resent = socket.sent
-      .map((message) => JSON.parse(message) as ClientToServerMessage)
+      .map(
+        (message) =>
+          expandClientMessage(JSON.parse(message)) as ClientToServerMessage,
+      )
       .filter((message) => message.type === "operation");
     expect(resent).toEqual([operation(2)]);
   });
@@ -815,7 +821,9 @@ describe("V2Transport play events", () => {
 
     transport.sendPlayEvent({ type: "confetti", eventPayload: { n: 1 } });
 
-    expect(socket.sent.map((message) => JSON.parse(message))).toEqual([
+    expect(
+      socket.sent.map((message) => expandClientMessage(JSON.parse(message))),
+    ).toEqual([
       {
         type: "play-event",
         protocolVersion: PROTOCOL_VERSION,
@@ -832,9 +840,47 @@ describe("V2Transport play events", () => {
 
     expect(
       socket.sent
-        .map((message) => JSON.parse(message) as { type: string })
+        .map(
+          (message) =>
+            expandClientMessage(JSON.parse(message)) as { type: string },
+        )
         .filter((message) => message.type === "play-event"),
     ).toEqual([]);
+  });
+
+  it("ignores a server operation sent as a JSON object", () => {
+    const { socket, transport } = connect();
+    const messages: unknown[] = [];
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    transport.subscribeMessage((message) => messages.push(message));
+    socket.open();
+
+    socket.receiveRaw(
+      JSON.stringify({
+        type: "operation",
+        protocolVersion: PROTOCOL_VERSION,
+        payload: {
+          sequence: 1,
+          generation: 0,
+          clientId: "someone",
+          mutationId: 1,
+          operation: {
+            type: "set",
+            capability: "can-play",
+            elementId: "board",
+            path: [],
+            value: 1,
+            arrays: [],
+          },
+        },
+      }),
+    );
+
+    expect(messages).toEqual([]);
+    expect(warn).toHaveBeenCalledWith(
+      "[playhtml] Ignored invalid version 2 server message",
+    );
+    warn.mockRestore();
   });
 
   it("delivers a relayed event to event listeners and not to operation listeners", () => {

@@ -1,6 +1,7 @@
 // ABOUTME: Exercises PartyServerV2 recovery when accepted operations have not persisted.
 // ABOUTME: Verifies clean persisted prefixes and mutation-id deduplication after restart.
 
+import { clientText, readServerText } from "./v2Frames";
 import fc from "fast-check";
 import { beforeEach, describe, expect, mock, test } from "bun:test";
 import type { ClientOperationMessage, PackedSnapshot } from "@playhtml/common";
@@ -207,7 +208,7 @@ function nestedSetMessage(
 function parsedMessages(
   connection: FakeConnection,
 ): Array<Record<string, unknown>> {
-  return connection.sent.map((message) => JSON.parse(message));
+  return connection.sent.map((message) => readServerText(message));
 }
 
 function copyPersistedRow(): PersistedRow {
@@ -255,7 +256,7 @@ describe("PartyServerV2 crash recovery", () => {
     const seedConnection = await connectRoom(seed.room, seed.connections);
     await seed.room.onMessage(
       seedConnection as never,
-      JSON.stringify(rootSetMessage("writer", 1, "persisted")),
+      clientText(rootSetMessage("writer", 1, "persisted")),
     );
     await closeRoom(seed.room, seed.connections, seedConnection);
     const persistedPrefix = copyPersistedRow();
@@ -292,7 +293,7 @@ describe("PartyServerV2 crash recovery", () => {
           for (const message of pending) {
             await live.room.onMessage(
               liveConnection as never,
-              JSON.stringify(message),
+              clientText(message),
             );
           }
 
@@ -325,14 +326,11 @@ describe("PartyServerV2 crash recovery", () => {
           );
 
           recoveredConnection.sent = [];
-          const replay = [
-            rootSetMessage("writer", 1, "persisted"),
-            ...pending,
-          ];
+          const replay = [rootSetMessage("writer", 1, "persisted"), ...pending];
           for (const message of replay) {
             await recovered.room.onMessage(
               recoveredConnection as never,
-              JSON.stringify(message),
+              clientText(message),
             );
           }
 
@@ -341,19 +339,16 @@ describe("PartyServerV2 crash recovery", () => {
           let previousSequence = 1;
           for (const message of replayedOperations) {
             expect(message.type).toBe("operation");
-            const sequence = (message.payload as { sequence: number })
-              .sequence;
+            const sequence = (message.payload as { sequence: number }).sequence;
             expect(sequence).toBeGreaterThan(previousSequence);
             previousSequence = sequence;
           }
 
           await recovered.room.onMessage(
             recoveredConnection as never,
-            JSON.stringify({ type: "snapshot-request", protocolVersion: 2 }),
+            clientText({ type: "snapshot-request", protocolVersion: 2 }),
           );
-          const finalSnapshot = parsedMessages(recoveredConnection).at(
-            -1,
-          ) as {
+          const finalSnapshot = parsedMessages(recoveredConnection).at(-1) as {
             snapshot: PackedSnapshot;
             sequence: number;
           };

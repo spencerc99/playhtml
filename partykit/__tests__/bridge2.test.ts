@@ -1,6 +1,7 @@
 // ABOUTME: Exercises version 2 shared-element operation forwarding between rooms.
 // ABOUTME: Covers subscriptions, authority, failures, deduplication, and lease expiry.
 
+import { clientText, readServerText } from "./v2Frames";
 import { beforeEach, describe, expect, mock, test } from "bun:test";
 import type { ClientOperationMessage } from "@playhtml/common";
 import { V2Store } from "../../packages/playhtml/src/v2/store";
@@ -96,13 +97,16 @@ const supabaseStub = {
       },
       async upsert(row: Record<string, unknown>) {
         // PostgREST upsert updates only the columns present in the payload.
-        persistedRows.set(row.name as string, {
-          document: null,
-          document_json: null,
-          protocol_version: 1,
-          ...persistedRows.get(row.name as string),
-          ...structuredClone(row),
-        } as PersistedRow);
+        persistedRows.set(
+          row.name as string,
+          {
+            document: null,
+            document_json: null,
+            protocol_version: 1,
+            ...persistedRows.get(row.name as string),
+            ...structuredClone(row),
+          } as PersistedRow,
+        );
         return { error: null };
       },
     };
@@ -243,7 +247,7 @@ function setMessage(
 function parsedMessages(
   connection: FakeConnection,
 ): Array<Record<string, unknown>> {
-  return connection.sent.map((message) => JSON.parse(message));
+  return connection.sent.map((message) => readServerText(message));
 }
 
 async function setupBridge(permission: "read-only" | "read-write") {
@@ -256,7 +260,7 @@ async function setupBridge(permission: "read-only" | "read-write") {
   });
   await source.room.onMessage(
     sourceConnection as never,
-    JSON.stringify(setMessage("counter", 1)),
+    clientText(setMessage("counter", 1)),
   );
   const consumerConnection = await connectRoom(consumer, "consumer-client", {
     sharedReferences: [
@@ -320,7 +324,7 @@ describe("PartyServerV2 shared-element bridge", () => {
 
     await bridge.source.room.onMessage(
       bridge.sourceConnection as never,
-      JSON.stringify(setMessage("counter", 2)),
+      clientText(setMessage("counter", 2)),
     );
 
     expect(parsedMessages(bridge.consumerConnection)).toEqual([
@@ -348,7 +352,7 @@ describe("PartyServerV2 shared-element bridge", () => {
 
     await bridge.consumer.room.onMessage(
       bridge.consumerConnection as never,
-      JSON.stringify(write),
+      clientText(write),
     );
 
     expect(parsedMessages(bridge.sourceConnection)).toEqual([
@@ -374,7 +378,7 @@ describe("PartyServerV2 shared-element bridge", () => {
 
     await bridge.consumer.room.onMessage(
       bridge.consumerConnection as never,
-      JSON.stringify(
+      clientText(
         setMessage("counter", 2, {
           clientId: "consumer-writer",
           mutationId: 1,
@@ -432,7 +436,7 @@ describe("PartyServerV2 shared-element bridge", () => {
 
     await consumer.room.onMessage(
       connection as never,
-      JSON.stringify(
+      clientText(
         setMessage("counter", 2, {
           clientId: "consumer-writer",
           mutationId: 1,
@@ -453,7 +457,7 @@ describe("PartyServerV2 shared-element bridge", () => {
     bridge.consumerConnection.sent = [];
     await bridge.source.room.onMessage(
       bridge.sourceConnection as never,
-      JSON.stringify(setMessage("counter", 2)),
+      clientText(setMessage("counter", 2)),
     );
     const delivery = deliveredRequests.findLast(
       ({ roomName, body }) =>
@@ -478,7 +482,7 @@ describe("PartyServerV2 shared-element bridge", () => {
   test("rejects bridge requests without the deployment credential", async () => {
     const bridge = await setupBridge("read-write");
     bridge.consumerConnection.sent = [];
-    const forged = JSON.stringify({
+    const forged = clientText({
       action: "bridge2-forward-operation",
       sourceRoomId: SOURCE_ROOM_ID,
       sourceSequence: 1_000,
