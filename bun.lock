@@ -161,7 +161,7 @@
     },
     "packages/common": {
       "name": "@playhtml/common",
-      "version": "0.11.0",
+      "version": "0.12.0",
       "dependencies": {
         "immer": "^10.1.1",
       },
@@ -184,7 +184,7 @@
     },
     "packages/playhtml": {
       "name": "playhtml",
-      "version": "2.16.0",
+      "version": "2.17.0",
       "dependencies": {
         "@playhtml/common": "workspace:^",
         "@syncedstore/core": "^0.6.0",
@@ -206,7 +206,7 @@
     },
     "packages/react": {
       "name": "@playhtml/react",
-      "version": "3.1.0",
+      "version": "3.2.0",
       "devDependencies": {
         "@testing-library/dom": "^10.4.0",
         "@testing-library/jest-dom": "^6.6.3",
