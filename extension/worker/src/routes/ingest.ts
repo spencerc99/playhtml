@@ -208,13 +208,34 @@ export function toPostgresSafe(value: unknown): unknown {
   }
   if (Array.isArray(value)) return value.map(toPostgresSafe);
   if (isObject(value)) {
-    const safe: Record<string, unknown> = {};
-    for (const [key, entry] of Object.entries(value)) {
-      safe[toPostgresSafe(key) as string] = toPostgresSafe(entry);
-    }
-    return safe;
+    // fromEntries defines own properties, so a "__proto__" key stays a key.
+    return Object.fromEntries(
+      Object.entries(value).map(([key, entry]) => [
+        toPostgresSafe(key) as string,
+        toPostgresSafe(entry),
+      ]),
+    );
   }
   return value;
+}
+
+/** Deepest nesting of arrays and objects an event may have; real events stay under 10. */
+export const MAX_EVENT_DEPTH = 32;
+
+/**
+ * Whether `value` nests arrays and objects deeper than `maxDepth`. Walks with
+ * an explicit stack, so a hostile payload cannot overflow the call stack here,
+ * and events that pass it are shallow enough for toPostgresSafe's recursion.
+ */
+export function nestsDeeperThan(value: unknown, maxDepth: number): boolean {
+  const stack: Array<[unknown, number]> = [[value, 0]];
+  while (stack.length > 0) {
+    const [current, depth] = stack.pop()!;
+    if (!isObject(current)) continue;
+    if (depth >= maxDepth) return true;
+    for (const child of Object.values(current)) stack.push([child, depth + 1]);
+  }
+  return false;
 }
 
 /** Page URL schemes the content script runs on: web pages, and local files when the user allows it. */
@@ -232,6 +253,9 @@ export function ingestEventProblem(event: unknown, index: number, validTypes: st
   }
   if (!validTypes.includes(type as string)) {
     return `Invalid event type at index ${index}: ${String(type)}`;
+  }
+  if (nestsDeeperThan(event, MAX_EVENT_DEPTH)) {
+    return `Invalid event at index ${index}: nested deeper than ${MAX_EVENT_DEPTH} levels`;
   }
   if (typeof ts !== 'number' || !Number.isFinite(ts) || Math.abs(ts) > MAX_DATE_MS) {
     return `Invalid ts at index ${index}: expected epoch milliseconds`;

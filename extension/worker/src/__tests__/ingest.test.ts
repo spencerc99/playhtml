@@ -36,7 +36,9 @@ vi.mock('../lib/supabase', () => ({
 import {
   collapsePageMetadataSnapshots,
   handleIngest,
+  MAX_EVENT_DEPTH,
   MAX_INGEST_BODY_BYTES,
+  nestsDeeperThan,
   toPostgresSafe,
 } from '../routes/ingest';
 
@@ -442,6 +444,26 @@ describe('handleIngest', () => {
     });
   });
 
+  it('answers 400, not 500, for an event nested too deeply to clean safely', async () => {
+    // Built as text: JSON.stringify itself would overflow on this nesting.
+    const levels = 100_000;
+    const event = JSON.stringify({ ...makeNavigationEvent('deep'), type: 'keyboard', data: 'DATA' });
+    const body = `{"events":[${event.replace('"DATA"', `${'['.repeat(levels)}1${']'.repeat(levels)}`)}]}`;
+    const request = new Request('https://example.com/events', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+    });
+
+    const res = await handleIngest(request, ENV, CTX);
+
+    expect(res.status).toBe(400);
+    await expect(res.json()).resolves.toEqual({
+      error: `Invalid event at index 0: nested deeper than ${MAX_EVENT_DEPTH} levels`,
+    });
+    expect(collectionEvents.upsert).not.toHaveBeenCalled();
+  });
+
   it('answers 400, not 500, for a body that is not JSON', async () => {
     const request = new Request('https://example.com/events', {
       method: 'POST',
@@ -512,8 +534,32 @@ describe('toPostgresSafe', () => {
     ).toEqual({ 'k\uFFFD': ['\uFFFD', 1, null, true, { x: 'ok' }] });
   });
 
+  it('keeps a "__proto__" key as an own key', () => {
+    const parsed = JSON.parse('{"__proto__":{"x":"\\ude04"},"y":1}');
+    const safe = toPostgresSafe(parsed) as Record<string, unknown>;
+    expect(Object.keys(safe)).toEqual(['__proto__', 'y']);
+    expect(JSON.stringify(safe)).toBe('{"__proto__":{"x":"\uFFFD"},"y":1}');
+  });
+
   it('round-trips through JSON without surrogate escapes', () => {
     const json = JSON.stringify(toPostgresSafe({ text: '\u2588\ude04' }));
     expect(json).not.toMatch(/\\ud[89a-f]/i);
+  });
+});
+
+describe('nestsDeeperThan', () => {
+  it('measures arrays and objects and ignores scalars', () => {
+    expect(nestsDeeperThan('x', 0)).toBe(false);
+    expect(nestsDeeperThan({}, 0)).toBe(true);
+    expect(nestsDeeperThan({ a: [1] }, 2)).toBe(false);
+    expect(nestsDeeperThan({ a: [[1]] }, 2)).toBe(true);
+  });
+
+  it('accepts a real event shape', () => {
+    const event = {
+      data: { sequence: [{ action: 'type', text: 'hi', timestamp: 0 }] },
+      meta: { pid: 'p', sid: 's' },
+    };
+    expect(nestsDeeperThan(event, MAX_EVENT_DEPTH)).toBe(false);
   });
 });
