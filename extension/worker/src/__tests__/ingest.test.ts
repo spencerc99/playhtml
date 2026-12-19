@@ -37,6 +37,7 @@ import {
   collapsePageMetadataSnapshots,
   handleIngest,
   MAX_INGEST_BODY_BYTES,
+  toPostgresSafe,
 } from '../routes/ingest';
 
 const ENV: Env = {
@@ -425,6 +426,22 @@ describe('handleIngest', () => {
     expect(res.status).toBe(200);
   });
 
+  it('stores a keyboard event whose text holds half an emoji instead of failing the batch', async () => {
+    const event = {
+      ...makeNavigationEvent('keyboard-1'),
+      type: 'keyboard',
+      data: { sequence: [{ action: 'type', text: 'hi \u2588\ude04 there\u0000', timestamp: 0 }] },
+    };
+
+    const res = await handleIngest(makeRequest([event]), ENV, CTX);
+
+    expect(res.status).toBe(200);
+    const [rows] = collectionEvents.upsert.mock.calls[0];
+    expect(rows[0].data).toEqual({
+      sequence: [{ action: 'type', text: 'hi \u2588\uFFFD there', timestamp: 0 }],
+    });
+  });
+
   it('answers 400, not 500, for a body that is not JSON', async () => {
     const request = new Request('https://example.com/events', {
       method: 'POST',
@@ -474,5 +491,29 @@ describe('collapsePageMetadataSnapshots', () => {
       ['a', 'h1', 4],
       ['b', 'h1', 5],
     ]);
+  });
+});
+
+describe('toPostgresSafe', () => {
+  it('replaces unpaired surrogates and keeps paired ones', () => {
+    expect(toPostgresSafe('a\ud83d')).toBe('a\uFFFD');
+    expect(toPostgresSafe('\ude04b')).toBe('\uFFFDb');
+    expect(toPostgresSafe('\ude04\ud83d')).toBe('\uFFFD\uFFFD');
+    expect(toPostgresSafe('\u{1F604}')).toBe('\u{1F604}');
+  });
+
+  it('drops NUL characters', () => {
+    expect(toPostgresSafe('a\u0000b')).toBe('ab');
+  });
+
+  it('cleans nested values and keys and leaves other types alone', () => {
+    expect(
+      toPostgresSafe({ 'k\ud83d': ['\ude04', 1, null, true, { x: 'ok' }] }),
+    ).toEqual({ 'k\uFFFD': ['\uFFFD', 1, null, true, { x: 'ok' }] });
+  });
+
+  it('round-trips through JSON without surrogate escapes', () => {
+    const json = JSON.stringify(toPostgresSafe({ text: '\u2588\ude04' }));
+    expect(json).not.toMatch(/\\ud[89a-f]/i);
   });
 });

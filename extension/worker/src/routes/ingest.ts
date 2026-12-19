@@ -188,6 +188,35 @@ async function persistPageMetadataHistory(
   return insertedCount;
 }
 
+/** An unpaired UTF-16 surrogate: half of an emoji or other character outside the BMP. */
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+/** Postgres refuses NUL in text and jsonb values. */
+const NUL_CHAR = /\u0000/g;
+
+/**
+ * A copy of `value` that Postgres will store. JSON.stringify writes an
+ * unpaired surrogate as an escape like "\ude04", which Postgres rejects with
+ * "Unicode low surrogate must follow a high surrogate", and it rejects
+ * "\u0000" outright. Either fails the whole batch, and the extension retries a
+ * failed batch forever. Unpaired surrogates become U+FFFD and NUL characters
+ * are dropped, in keys and values alike.
+ */
+export function toPostgresSafe(value: unknown): unknown {
+  if (typeof value === 'string') {
+    return value.replace(LONE_SURROGATE, '\uFFFD').replace(NUL_CHAR, '');
+  }
+  if (Array.isArray(value)) return value.map(toPostgresSafe);
+  if (isObject(value)) {
+    const safe: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value)) {
+      safe[toPostgresSafe(key) as string] = toPostgresSafe(entry);
+    }
+    return safe;
+  }
+  return value;
+}
+
 /** Page URL schemes the content script runs on: web pages, and local files when the user allows it. */
 const INGEST_URL_PROTOCOLS = new Set(['http:', 'https:', 'file:']);
 
@@ -325,7 +354,7 @@ export async function handleIngest(
       }
     }
 
-    const typedEvents = events as IngestEvent[];
+    const typedEvents = events.map(toPostgresSafe) as IngestEvent[];
     const metadataSnapshots: PageMetadataSnapshot[] = [];
     for (const event of typedEvents) {
       const snapshot = extractPageMetadataSnapshot(event);
