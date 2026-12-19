@@ -10,13 +10,13 @@ import {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** Returns the text a client would send for a message. */
+/**
+ * Returns the text a client would send for a message. An operation always
+ * goes out as a frame, so a test that wants a malformed operation has to
+ * build the frame by hand.
+ */
 export const clientText = (message: unknown): string =>
-  isRecord(message) &&
-  message.type === "operation" &&
-  isRecord(message.operation) &&
-  typeof message.operation.type === "string" &&
-  Array.isArray(message.operation.path)
+  isRecord(message) && message.type === "operation"
     ? encodeClientOperation(message as unknown as ClientOperationMessage)
     : JSON.stringify(message);
 
