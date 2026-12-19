@@ -107,6 +107,11 @@ import {
   isSessionScrapsPageUrl,
 } from '../features/sessionScraps/sessionScrapsBridge'
 import {
+  ALLOW_LOCAL_ATPROTO_LINK_PAGES,
+  isAtprotoLinkPageUrl,
+} from '../features/atprotoLink/atprotoLinkBridge'
+import { answerAtprotoLinkRequest } from '../storage/atprotoAccount'
+import {
   SESSION_LOOKBACK_MS,
   selectSessionScraps,
   type SessionScrapCandidate,
@@ -1004,6 +1009,20 @@ export default defineBackground(() => {
           console.error('[Background] GET_SCRAPS error:', e)
           reply({ scraps: [], error: String(e) })
         })
+      return true
+    }
+
+    if (message.type === 'ATPROTO_LINK') {
+      // Only the link page may ask; the background checks the tab itself so a
+      // content script on another site can't borrow the bridge.
+      if (
+        !sender.tab?.url ||
+        !isAtprotoLinkPageUrl(sender.tab.url, ALLOW_LOCAL_ATPROTO_LINK_PAGES)
+      ) {
+        reply(null)
+        return
+      }
+      answerAtprotoLinkRequest(message, ALLOW_LOCAL_ATPROTO_LINK_PAGES).then(reply)
       return true
     }
 

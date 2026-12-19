@@ -1,0 +1,162 @@
+// ABOUTME: Styles the Atmosphere host picker in WWO's tokens, for settings and the link page alike.
+// ABOUTME: Children nest under the block so the settings page's own button and paragraph styles don't override them.
+
+@use "../styles/variables" as *;
+
+.atmosphere-picker {
+  display: grid;
+  gap: 12px;
+  color: $text;
+  font-family: $font-body;
+
+  & &__title {
+    font-family: $font-heading;
+    font-weight: 600;
+    font-size: 20px;
+    margin: 0;
+  }
+
+  & &__lead {
+    margin: 0;
+    color: $text-muted;
+    font-size: 14px;
+    line-height: 1.5;
+  }
+
+  & &__hosts {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 6px;
+  }
+
+  & &__host {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 2px 12px;
+    padding: 11px 14px;
+    text-align: left;
+    font: inherit;
+    color: inherit;
+    background: $bg;
+    border: 1px solid $border-strong;
+    border-radius: 8px;
+    font-weight: 400;
+    filter: none;
+    cursor: pointer;
+    transition:
+      background 120ms ease,
+      border-color 120ms ease;
+
+    &:hover:not(:disabled) {
+      background: $surface-hover;
+      border-color: rgba(90, 78, 65, 0.4);
+    }
+
+    &[data-first] {
+      background: $active-bg;
+      border-color: $active-border;
+
+      &:hover:not(:disabled) {
+        border-color: $accent-teal;
+      }
+    }
+
+    &:disabled {
+      opacity: 0.55;
+      cursor: default;
+    }
+  }
+
+  & &__host-name {
+    font-weight: 700;
+    font-size: 15px;
+  }
+
+  & &__host-note {
+    font-family: $font-heading;
+    font-style: italic;
+    font-weight: 600;
+    font-size: 13px;
+    color: $accent-teal;
+  }
+
+  & &__host-meta {
+    grid-column: 1;
+    font-family: $font-mono;
+    font-size: 10.5px;
+    color: $text-muted;
+  }
+
+  & &__host-arrow {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    align-self: center;
+    color: $text-faint;
+  }
+
+  & &__handle {
+    display: flex;
+    gap: 8px;
+
+    input {
+      flex: 1;
+      min-width: 0;
+      font: inherit;
+      font-size: 15px;
+      padding: 9px 12px;
+      color: $text;
+      background: $bg;
+      border: 1px solid $border-strong;
+      border-radius: 8px;
+
+      &:focus {
+        outline: 2px solid $active-border;
+        border-color: $accent-teal;
+      }
+    }
+
+    button {
+      font: inherit;
+      font-size: 15px;
+      font-weight: 700;
+      padding: 9px 18px;
+      color: $bg;
+      background: $text;
+      border: 0;
+      border-radius: 8px;
+      cursor: pointer;
+
+      &:disabled {
+        opacity: 0.55;
+        cursor: default;
+      }
+    }
+  }
+
+  & &__footer {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 12px;
+    font-size: 13px;
+    color: $text-muted;
+  }
+
+  & &__switch {
+    padding: 0;
+    font: inherit;
+    font-weight: 400;
+    filter: none;
+    color: $accent-teal;
+    background: none;
+    border: 0;
+    cursor: pointer;
+
+    &:hover {
+      text-decoration: underline;
+    }
+  }
+}

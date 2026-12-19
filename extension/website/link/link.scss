@@ -1,0 +1,181 @@
+// ABOUTME: Styles wewere.online/link with the extension's own tokens, so it reads as part of we were online.
+
+@use "../../src/styles/variables" as *;
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: $font-body;
+  background: $bg;
+  color: $text;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.link-page {
+  width: min(640px, calc(100% - 40px));
+  margin: 0 auto;
+  padding: 48px 0 72px;
+  display: grid;
+  gap: 24px;
+
+  &__wordmark {
+    @include wordmark;
+    font-size: 22px;
+    color: $text;
+    text-decoration: none;
+  }
+
+  h1 {
+    @include heading;
+    margin: 0;
+    font-size: clamp(28px, 5vw, 36px);
+    line-height: 1.15;
+  }
+
+  &__lead {
+    margin: 6px 0 0;
+    color: $text-muted;
+  }
+
+  &__card {
+    display: grid;
+    gap: 16px;
+    padding: 20px;
+    background: $surface;
+    border: 1px solid $border;
+    border-radius: 10px;
+  }
+
+  &__status {
+    margin: 0;
+    min-height: 1.5em;
+    font-family: $font-mono;
+    font-size: 12px;
+    color: $text-muted;
+
+    &[data-tone="error"] {
+      color: $error-text;
+    }
+  }
+
+  &__quiet {
+    justify-self: start;
+    font: inherit;
+    font-size: 14px;
+    padding: 7px 14px;
+    color: $text;
+    background: $bg;
+    border: 1px solid $border-strong;
+    border-radius: 8px;
+    cursor: pointer;
+
+    &:hover:not(:disabled) {
+      background: $surface-hover;
+    }
+
+    &:disabled {
+      opacity: 0.55;
+      cursor: default;
+    }
+  }
+
+  &__notes {
+    display: grid;
+    gap: 6px;
+    padding-top: 18px;
+    border-top: 1px solid $border;
+    font-size: 13px;
+    color: $text-muted;
+
+    p {
+      margin: 0;
+    }
+
+    a {
+      color: $accent-blue;
+    }
+  }
+}
+
+.link-pair {
+  display: grid;
+  grid-template-columns: 1fr 44px 1fr;
+  align-items: stretch;
+
+  &__side {
+    display: grid;
+    align-content: start;
+    gap: 4px;
+    padding: 14px;
+    background: $bg;
+    border: 1px solid $border;
+    border-radius: 8px;
+    min-width: 0;
+  }
+
+  &__label {
+    font-family: $font-mono;
+    font-size: 10.5px;
+    color: $text-muted;
+  }
+
+  &__name {
+    font-weight: 700;
+    font-size: 17px;
+    overflow-wrap: anywhere;
+
+    &[data-empty] {
+      font-weight: 400;
+      color: $text-faint;
+    }
+  }
+
+  &__id {
+    font-family: $font-mono;
+    font-size: 10.5px;
+    color: $text-muted;
+    overflow-wrap: anywhere;
+  }
+
+  &__tie {
+    align-self: center;
+    height: 2px;
+    margin: 0 6px;
+    background-image: linear-gradient(
+      to right,
+      $border-strong 50%,
+      transparent 50%
+    );
+    background-size: 8px 2px;
+
+    &[data-linked] {
+      background: $accent-teal;
+    }
+  }
+
+  @media (max-width: 540px) {
+    grid-template-columns: 1fr;
+
+    &__tie {
+      width: 2px;
+      height: 20px;
+      margin: 0 auto;
+      background-image: linear-gradient(
+        to bottom,
+        $border-strong 50%,
+        transparent 50%
+      );
+      background-size: 2px 8px;
+    }
+  }
+}
