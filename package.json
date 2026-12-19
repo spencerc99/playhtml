@@ -135,5 +135,8 @@
     "react-dom": "^18.2.0",
     "y-partyserver": "^2.2.0",
     "yjs": "13.6.18"
+  },
+  "patchedDependencies": {
+    "y-partyserver@2.2.0": "patches/y-partyserver@2.2.0.patch"
   }
 }
