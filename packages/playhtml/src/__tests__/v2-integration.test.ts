@@ -18,6 +18,7 @@ import {
 import { elementHandlers, playhtml, resetPlayHTML } from "../index";
 
 type TestSocket = {
+  id: string;
   options: Record<string, unknown>;
   sent: string[];
   receive(message: ServerToClientMessage): void;
@@ -118,9 +119,12 @@ function flushClientMessages(
 ): number {
   const messages = socket.sent
     .slice(offset)
-    .map(
+    .flatMap(
       (message) =>
-        expandClientMessage(JSON.parse(message)) as ClientToServerMessage,
+        expandClientMessage(
+          JSON.parse(message),
+          socket.id,
+        ) as ClientToServerMessage[],
     );
   for (const message of messages) {
     const response = server.receive(message);
@@ -380,7 +384,8 @@ describe("playhtml version 2 integration", () => {
     await waitForOutgoingFlush();
     const rejected = expandClientMessage(
       JSON.parse(socket.sent.at(-1) as string),
-    ) as ClientToServerMessage;
+      socket.id,
+    ).at(-1) as ClientToServerMessage;
     if (rejected.type !== "operation") {
       throw new Error("Expected a client operation");
     }
@@ -428,7 +433,9 @@ describe("playhtml version 2 integration", () => {
 
     const sent = socket.sent
       .slice(sentBefore)
-      .map((message) => expandClientMessage(JSON.parse(message)));
+      .flatMap((message) =>
+        expandClientMessage(JSON.parse(message), socket.id),
+      );
     expect(sent).toEqual([
       {
         type: "play-event",

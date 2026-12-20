@@ -6,7 +6,7 @@ import type {
   JsonValue,
   RoomGeneration,
   RoomSnapshot,
-  SequencedOperation,
+  ReceivedOperation,
   ServerOperationRejectedMessage,
 } from "@playhtml/common";
 import {
@@ -25,7 +25,7 @@ import {
 import type { ReceivedSnapshotMessage } from "./transport";
 
 export type V2StoreTransport = {
-  send(message: ClientOperationMessage): void;
+  send(messages: readonly ClientOperationMessage[]): void;
   requestSnapshot(): void;
 };
 
@@ -258,7 +258,7 @@ export class V2Store {
 
   private notifyingLocalMutation = false;
 
-  applyServerOperation(envelope: SequencedOperation): void {
+  applyServerOperation(envelope: ReceivedOperation): void {
     if (
       envelope.generation !== this.generation ||
       envelope.sequence <= this.serverSequence
@@ -295,19 +295,20 @@ export class V2Store {
     }
 
     this.serverSequence = envelope.sequence;
-    this.authoritative.lastMutationIds[envelope.clientId] = Math.max(
-      this.authoritative.lastMutationIds[envelope.clientId] ?? 0,
-      envelope.mutationId,
-    );
-    if (envelope.clientId === this.clientId) {
+    const { mutationId } = envelope;
+    if (mutationId !== undefined) {
+      this.authoritative.lastMutationIds[this.clientId] = Math.max(
+        this.authoritative.lastMutationIds[this.clientId] ?? 0,
+        mutationId,
+      );
       this.pending = this.pending.filter(
-        (message) => message.mutationId !== envelope.mutationId,
+        (message) => message.mutationId !== mutationId,
       );
       this.outgoing = this.outgoing.filter(
-        (message) => message.mutationId !== envelope.mutationId,
+        (message) => message.mutationId !== mutationId,
       );
-      this.echoWaitMutationIds.delete(envelope.mutationId);
-      this.pendingCreatedAt.delete(envelope.mutationId);
+      this.echoWaitMutationIds.delete(mutationId);
+      this.pendingCreatedAt.delete(mutationId);
     }
     this.rederiveElement(
       envelope.operation.capability,
@@ -511,7 +512,7 @@ export class V2Store {
       this.outgoingFlushScheduled = false;
       const outgoing = this.outgoing;
       this.outgoing = [];
-      for (const message of outgoing) this.transport.send(message);
+      this.transport.send(outgoing);
     });
   }
 

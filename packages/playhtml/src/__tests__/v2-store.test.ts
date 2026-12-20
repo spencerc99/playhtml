@@ -6,7 +6,9 @@ import type {
   ClientOperationMessage,
   ClientToServerMessage,
   Operation,
+  ReceivedOperation,
   RoomSnapshot,
+  SequencedOperation,
   ServerOperationMessage,
   ServerOperationRejectedMessage,
   ServerToClientMessage,
@@ -147,12 +149,27 @@ class InProcessServer {
   }
 }
 
+const LOCAL_CLIENT_ID = "local-client";
+
+// What the local client's transport hands the store for an accepted
+// operation: the mutation number is there only for the client's own.
+const received = ({
+  sequence,
+  generation,
+  clientId,
+  mutationId,
+  operation,
+}: SequencedOperation): ReceivedOperation =>
+  clientId === LOCAL_CLIENT_ID
+    ? { sequence, generation, mutationId, operation }
+    : { sequence, generation, operation };
+
 class StoreTransport implements V2StoreTransport {
   sent: ClientOperationMessage[] = [];
   snapshotRequests = 0;
 
-  send(message: ClientOperationMessage): void {
-    this.sent.push(message);
+  send(messages: readonly ClientOperationMessage[]): void {
+    this.sent.push(...messages);
   }
 
   requestSnapshot(): void {
@@ -213,10 +230,9 @@ class FakeSocket implements V2Socket {
   }
 
   receive(message: ServerToClientMessage): void {
-    this.dispatch(
-      "message",
-      new MessageEvent("message", { data: encodeServerMessage(message) }),
-    );
+    for (const data of encodeServerMessage(message, LOCAL_CLIENT_ID)) {
+      this.dispatch("message", new MessageEvent("message", { data }));
+    }
   }
 
   receiveRaw(data: string): void {
@@ -290,7 +306,7 @@ describe("V2Store", () => {
     await waitForOutgoingFlush();
     const echo = server.receive(message);
     expect(echo?.type).toBe("operation");
-    store.applyServerOperation((echo as ServerOperationMessage).payload);
+    store.applyServerOperation(received(echo.payload));
 
     expect(store.getPendingOperations()).toHaveLength(0);
     expect(element<{ count: number }>(store.getSnapshot(), "first").count).toBe(
@@ -320,13 +336,13 @@ describe("V2Store", () => {
       arrays: [],
     });
 
-    store.applyServerOperation(remote.payload);
+    store.applyServerOperation(received(remote.payload));
     expect(
       element<{ items: string[] }>(store.getSnapshot(), "first").items,
     ).toEqual(["base", "local", "remote"]);
 
     const localEcho = server.receive(local);
-    store.applyServerOperation((localEcho as ServerOperationMessage).payload);
+    store.applyServerOperation(received(localEcho.payload));
     expect(
       element<{ items: string[] }>(store.getSnapshot(), "first").items,
     ).toEqual(["base", "local", "remote"]);
@@ -448,12 +464,12 @@ describe("V2Store", () => {
       value: 2,
       arrays: [],
     });
-    store.applyServerOperation(remote.payload);
+    store.applyServerOperation(received(remote.payload));
     expect(firstListener).toHaveBeenCalledTimes(1);
     expect(secondListener).toHaveBeenCalledTimes(1);
 
     const echo = server.receive(local) as ServerOperationMessage;
-    store.applyServerOperation(echo.payload);
+    store.applyServerOperation(received(echo.payload));
     expect(firstListener).toHaveBeenCalledTimes(1);
     expect(secondListener).toHaveBeenCalledTimes(1);
   });
@@ -539,6 +555,7 @@ describe("V2Transport", () => {
       host: "example.com",
       room: "room-1",
       party: "v2",
+      id: "local-client",
       maxEnqueuedMessages: 0,
     });
     expect(socketOptions?.minReconnectionDelay).toBeGreaterThanOrEqual(
@@ -586,9 +603,12 @@ describe("V2Transport", () => {
 
     socket.open();
 
-    const resent = socket.sent.map(
+    const resent = socket.sent.flatMap(
       (message) =>
-        expandClientMessage(JSON.parse(message)) as ClientToServerMessage,
+        expandClientMessage(
+          JSON.parse(message),
+          LOCAL_CLIENT_ID,
+        ) as ClientToServerMessage[],
     );
     expect(resent[0]).toEqual({
       type: "snapshot-request",
@@ -647,9 +667,12 @@ describe("V2Transport", () => {
       expect(socket.sent).toEqual([]);
 
       socket.open();
-      const replayed = socket.sent.map(
+      const replayed = socket.sent.flatMap(
         (value) =>
-          expandClientMessage(JSON.parse(value)) as ClientToServerMessage,
+          expandClientMessage(
+            JSON.parse(value),
+            LOCAL_CLIENT_ID,
+          ) as ClientToServerMessage[],
       );
       expect(replayed.at(-1)).toEqual(message);
     } finally {
@@ -683,7 +706,7 @@ describe("V2Store element deletion", () => {
 
     const echo = server.receive(message);
     if (echo?.type !== "operation") throw new Error("Delete was not accepted");
-    store.applyServerOperation(echo.payload);
+    store.applyServerOperation(received(echo.payload));
     expect(store.getPendingOperations()).toEqual([]);
     expect(store.getSnapshot().state).toEqual({
       play: { second: { count: 0 } },
@@ -703,7 +726,7 @@ describe("V2Store element deletion", () => {
       elementId: "first",
       path: [],
     });
-    store.applyServerOperation(remote.payload);
+    store.applyServerOperation(received(remote.payload));
 
     expect(seen).toEqual([undefined]);
     expect(store.getSnapshot().state.play.first).toBeUndefined();
@@ -784,9 +807,9 @@ describe("pending operations past the replay age limit", () => {
       },
     });
 
-    transport.send(operation(1));
+    transport.send([operation(1)]);
     now += PENDING_OPERATION_MAX_AGE_MS + 1;
-    transport.send(operation(2));
+    transport.send([operation(2)]);
     socket.disconnect();
     socket.sent = [];
     // Real reconnect order: the socket opens and pending operations are
@@ -794,9 +817,12 @@ describe("pending operations past the replay age limit", () => {
     socket.open();
 
     const resent = socket.sent
-      .map(
+      .flatMap(
         (message) =>
-          expandClientMessage(JSON.parse(message)) as ClientToServerMessage,
+          expandClientMessage(
+            JSON.parse(message),
+            LOCAL_CLIENT_ID,
+          ) as ClientToServerMessage[],
       )
       .filter((message) => message.type === "operation");
     expect(resent).toEqual([operation(2)]);
@@ -822,7 +848,9 @@ describe("V2Transport play events", () => {
     transport.sendPlayEvent({ type: "confetti", eventPayload: { n: 1 } });
 
     expect(
-      socket.sent.map((message) => expandClientMessage(JSON.parse(message))),
+      socket.sent.flatMap((message) =>
+        expandClientMessage(JSON.parse(message), LOCAL_CLIENT_ID),
+      ),
     ).toEqual([
       {
         type: "play-event",
@@ -840,9 +868,11 @@ describe("V2Transport play events", () => {
 
     expect(
       socket.sent
-        .map(
+        .flatMap(
           (message) =>
-            expandClientMessage(JSON.parse(message)) as { type: string },
+            expandClientMessage(JSON.parse(message), LOCAL_CLIENT_ID) as {
+              type: string;
+            }[],
         )
         .filter((message) => message.type === "play-event"),
     ).toEqual([]);
@@ -903,6 +933,118 @@ describe("V2Transport play events", () => {
     expect(events).toEqual([{ type: "snapshot", eventPayload: "hello" }]);
     expect(messages).toEqual([]);
     expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+});
+
+describe("V2Transport operation frames", () => {
+  const connect = () => {
+    const socket = new FakeSocket();
+    const transport = new V2Transport(() => socket);
+    transport.connect("example.com", "room-1", {
+      clientId: LOCAL_CLIENT_ID,
+      generation: 1,
+    });
+    const store = new V2Store({
+      snapshot: initialSnapshot(),
+      generation: 1,
+      transport,
+      clientId: LOCAL_CLIENT_ID,
+    });
+    transport.subscribeMessage((message) => {
+      if (message.type === "operation") {
+        store.applyServerOperation(message.payload);
+      } else if (message.type === "snapshot") {
+        store.applyServerSnapshot(message);
+      } else {
+        store.handleRejection(message);
+      }
+    });
+    socket.open();
+    socket.sent = [];
+    return { socket, store, transport };
+  };
+
+  it("sends every change of one mutation in one frame and retires them on one acknowledgement", async () => {
+    const { socket, store } = connect();
+
+    store.mutate<{ count: number; label?: string }>(
+      "play",
+      "second",
+      (draft) => {
+        draft.count = 3;
+        draft.label = "a";
+      },
+    );
+    await waitForOutgoingFlush();
+
+    expect(socket.sent).toEqual([
+      '[2,1,1,"play","second",[0,"count",3],[1,[],"label","a"]]',
+    ]);
+    expect(store.getPendingOperations()).toHaveLength(2);
+
+    socket.receiveRaw("[2,1,1,1,2]");
+
+    expect(store.getPendingOperations()).toEqual([]);
+    expect(element(store.getSnapshot(), "second")).toEqual({
+      count: 3,
+      label: "a",
+    });
+  });
+
+  it("sends changes to different elements in separate frames", async () => {
+    const { socket, store } = connect();
+
+    store.mutate<{ count: number }>("play", "second", (draft) => {
+      draft.count = 1;
+    });
+    store.mutate<{ count: number }>("play", "first", (draft) => {
+      draft.count = 2;
+    });
+    await waitForOutgoingFlush();
+
+    expect(socket.sent).toEqual([
+      '[2,1,1,"play","second",[0,"count",1]]',
+      '[2,1,2,"play","first",[0,"count",2]]',
+    ]);
+  });
+
+  it("applies a frame of changes from another client and keeps its own waiting changes", async () => {
+    const { socket, store } = connect();
+    store.mutate<{ count: number }>("play", "first", (draft) => {
+      draft.count = 2;
+    });
+    await waitForOutgoingFlush();
+
+    socket.receiveRaw(
+      '[2,1,1,"play","second",[0,"count",9],[1,[],"label","b"]]',
+    );
+
+    expect(element(store.getSnapshot(), "second")).toEqual({
+      count: 9,
+      label: "b",
+    });
+    expect(store.getPendingOperations()).toHaveLength(1);
+    expect(element<{ count: number }>(store.getSnapshot(), "first").count).toBe(
+      2,
+    );
+  });
+
+  it("asks for the whole room when the server acknowledges a change it does not hold", () => {
+    const { socket, transport } = connect();
+    const messages: unknown[] = [];
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    transport.subscribeMessage((message) => messages.push(message));
+
+    socket.receiveRaw("[2,1,1,7,1]");
+
+    expect(messages).toEqual([]);
+    expect(socket.sent.map((text) => JSON.parse(text))).toEqual([
+      { type: "snapshot-request", protocolVersion: PROTOCOL_VERSION },
+    ]);
+    expect(warn).toHaveBeenCalledWith(
+      "[playhtml] Server acknowledged unknown operation 7; requesting fresh snapshot",
+    );
     warn.mockRestore();
   });
 });

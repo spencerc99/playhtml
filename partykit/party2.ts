@@ -15,15 +15,15 @@ import {
   type PackedSnapshot,
   type RoomSnapshot,
   type SequencedOperation,
-  type ServerOperationMessage,
   type ServerOperationRejectedMessage,
   type ServerPlayEventMessage,
   type ServerSnapshotMessage,
 } from "@playhtml/common";
 import { applyOperationInPlace } from "../packages/common/src/protocol/engine";
 import {
-  decodeClientOperation,
-  encodeServerOperation,
+  decodeClientOperations,
+  encodeServerAcknowledgements,
+  encodeServerOperations,
 } from "../packages/common/src/protocol/wire";
 import {
   packSnapshot,
@@ -85,10 +85,6 @@ type RoomDocument = {
 type PersistedRoomDocument = Omit<RoomDocument, "snapshot"> & {
   snapshot: PackedSnapshot;
 };
-
-// Connection state key holding the client id a connection writes as, so the
-// room still knows who is connected after it wakes from hibernation.
-const V2_CLIENT_ID_STATE_KEY = "v2ClientId";
 
 type DocumentsRow = {
   document: string | null;
@@ -267,10 +263,7 @@ export class PartyServerV2 extends PresenceServer {
     // An operation only ever arrives as a frame; every other message is an
     // object.
     if (Array.isArray(parsed)) {
-      await this.handleOperationMessage(
-        connection,
-        decodeClientOperation(parsed),
-      );
+      await this.handleOperationFrame(connection, parsed);
       return;
     }
 
@@ -593,12 +586,7 @@ export class PartyServerV2 extends PresenceServer {
       mutationId: request.message.mutationId,
       operation: request.message.operation,
     };
-    const response: ServerOperationMessage = {
-      type: "operation",
-      protocolVersion: PROTOCOL_VERSION,
-      payload,
-    };
-    this.broadcast(encodeServerOperation(response));
+    this.announce([payload]);
     this.scheduleAutosave();
     await this.forwardAcceptedBridgeOperation(payload);
     return Response.json({
@@ -671,16 +659,13 @@ export class PartyServerV2 extends PresenceServer {
     reference.sourceGeneration = request.sourceGeneration;
     reference.lastSourceSequence = request.sourceSequence;
     await this.setBridgeReferences(references);
-    const response: ServerOperationMessage = {
-      type: "operation",
-      protocolVersion: PROTOCOL_VERSION,
-      payload: {
+    this.announce([
+      {
         ...request.payload,
         sequence: this.sequence,
         generation: this.generation,
       },
-    };
-    this.broadcast(encodeServerOperation(response));
+    ]);
     this.scheduleAutosave();
     return Response.json({
       ok: true,
@@ -1061,160 +1046,178 @@ export class PartyServerV2 extends PresenceServer {
     this.broadcast(JSON.stringify(relay));
   }
 
-  private rememberConnectionClient(
-    connection: Connection,
-    clientId: string,
-  ): void {
-    const state = connection.state as Record<string, unknown> | null;
-    if (state?.[V2_CLIENT_ID_STATE_KEY] === clientId) return;
-    try {
-      connection.setState((previous: unknown) => ({
-        ...((previous as Record<string, unknown> | null) ?? {}),
-        [V2_CLIENT_ID_STATE_KEY]: clientId,
-      }));
-    } catch (error) {
-      // Connection state has a size limit shared with presence. Failing to
-      // record the client must not cost the write that is being handled.
-      console.warn(
-        `[PartyServerV2] Could not record client id on connection for room=${this.name}: ${getErrorMessage(error)}`,
-      );
-    }
-  }
-
   private getConnectedClientIds(): Set<string> {
     const clientIds = new Set<string>();
     for (const connection of this.getConnections()) {
-      const clientId = (connection.state as Record<string, unknown> | null)?.[
-        V2_CLIENT_ID_STATE_KEY
-      ];
-      if (typeof clientId === "string") clientIds.add(clientId);
+      clientIds.add(connection.id);
     }
     return clientIds;
   }
 
-  private async handleOperationMessage(
-    connection: Connection,
-    parsed: Record<string, unknown>,
-  ): Promise<void> {
-    const clientId =
-      typeof parsed.clientId === "string" ? parsed.clientId : undefined;
-    const mutationId = Number.isSafeInteger(parsed.mutationId)
-      ? (parsed.mutationId as number)
-      : undefined;
-
-    if (parsed.protocolVersion !== PROTOCOL_VERSION) {
-      this.reject(
-        connection,
-        "unsupported-protocol",
-        "Protocol version 2 is required",
-        clientId,
-        mutationId,
-      );
-      return;
+  // Tells the room about accepted operations from one client. That client
+  // already holds them, so it is only told they were accepted; everyone else
+  // gets the operations themselves. A client's id is its connection id.
+  private announce(accepted: readonly SequencedOperation[]): void {
+    if (accepted.length === 0) return;
+    const { clientId } = accepted[0];
+    for (const frame of encodeServerOperations(accepted)) {
+      this.broadcast(frame, [clientId]);
     }
-    if (!isOperationMessage(parsed)) {
+    const acknowledgements = encodeServerAcknowledgements(accepted);
+    for (const connection of this.getConnections()) {
+      if (connection.id !== clientId) continue;
+      for (const frame of acknowledgements) connection.send(frame);
+    }
+  }
+
+  // A frame holds one or more operations on one element, all from the
+  // client whose connection delivered it.
+  private async handleOperationFrame(
+    connection: Connection,
+    frame: readonly unknown[],
+  ): Promise<void> {
+    const clientId = connection.id;
+    const decoded = decodeClientOperations(frame, clientId);
+    if (decoded.length === 0) {
       this.reject(
         connection,
         "invalid-message",
         "Operation message is malformed",
-        clientId,
-        mutationId,
-      );
-      return;
-    }
-    if (!this.hydrated || this.transient) {
-      this.reject(
-        connection,
-        "room-unavailable",
-        "Room persistence is unavailable",
-        parsed.clientId,
-        parsed.mutationId,
-      );
-      return;
-    }
-    if (parsed.generation !== this.generation) {
-      this.reject(
-        connection,
-        "stale-generation",
-        `Operation generation ${parsed.generation} does not match room generation ${this.generation}`,
-        parsed.clientId,
-        parsed.mutationId,
       );
       return;
     }
 
-    // The environment variable name was not specified by the contract; this
-    // v2-specific name avoids changing the much larger v1 message limit.
-    const maxOperationBytes = readPositiveNumberEnv(
-      "V2_MAX_OPERATION_BYTES",
-      DEFAULT_V2_MAX_OPERATION_BYTES,
-    );
-    const operationBytes = new TextEncoder().encode(
-      JSON.stringify(parsed.operation),
-    ).byteLength;
-    if (operationBytes > maxOperationBytes) {
-      this.reject(
-        connection,
-        "size-limit",
-        `Operation is ${operationBytes} bytes; limit is ${maxOperationBytes} bytes`,
-        parsed.clientId,
-        parsed.mutationId,
+    const messages: ClientOperationMessage[] = [];
+    for (const parsed of decoded) {
+      const mutationId = Number.isSafeInteger(parsed.mutationId)
+        ? (parsed.mutationId as number)
+        : undefined;
+      if (parsed.protocolVersion !== PROTOCOL_VERSION) {
+        this.reject(
+          connection,
+          "unsupported-protocol",
+          "Protocol version 2 is required",
+          clientId,
+          mutationId,
+        );
+        continue;
+      }
+      if (!isOperationMessage(parsed)) {
+        this.reject(
+          connection,
+          "invalid-message",
+          "Operation message is malformed",
+          clientId,
+          mutationId,
+        );
+        continue;
+      }
+      if (!this.hydrated || this.transient) {
+        this.reject(
+          connection,
+          "room-unavailable",
+          "Room persistence is unavailable",
+          clientId,
+          parsed.mutationId,
+        );
+        continue;
+      }
+      if (parsed.generation !== this.generation) {
+        this.reject(
+          connection,
+          "stale-generation",
+          `Operation generation ${parsed.generation} does not match room generation ${this.generation}`,
+          clientId,
+          parsed.mutationId,
+        );
+        continue;
+      }
+
+      // The environment variable name was not specified by the contract; this
+      // v2-specific name avoids changing the much larger v1 message limit.
+      const maxOperationBytes = readPositiveNumberEnv(
+        "V2_MAX_OPERATION_BYTES",
+        DEFAULT_V2_MAX_OPERATION_BYTES,
       );
-      return;
+      const operationBytes = new TextEncoder().encode(
+        JSON.stringify(parsed.operation),
+      ).byteLength;
+      if (operationBytes > maxOperationBytes) {
+        this.reject(
+          connection,
+          "size-limit",
+          `Operation is ${operationBytes} bytes; limit is ${maxOperationBytes} bytes`,
+          clientId,
+          parsed.mutationId,
+        );
+        continue;
+      }
+      messages.push(parsed);
     }
+    if (messages.length === 0) return;
 
-    this.rememberConnectionClient(connection, parsed.clientId);
-
+    // Every operation in a frame is on the same element.
     const sharedReference = await this.findBridgeReference(
-      parsed.operation.elementId,
+      messages[0].operation.elementId,
     );
-    if (sharedReference && parsed.operation.type === "delete-element") {
-      this.reject(
-        connection,
-        "permission-denied",
-        "A shared element can only be deleted from the page that owns it",
-        parsed.clientId,
-        parsed.mutationId,
-      );
-      return;
-    }
     if (sharedReference) {
-      await this.forwardConsumerOperation(connection, sharedReference, parsed);
+      for (const message of messages) {
+        if (message.operation.type === "delete-element") {
+          this.reject(
+            connection,
+            "permission-denied",
+            "A shared element can only be deleted from the page that owns it",
+            clientId,
+            message.mutationId,
+          );
+          continue;
+        }
+        await this.forwardConsumerOperation(
+          connection,
+          sharedReference,
+          message,
+        );
+      }
       return;
     }
 
-    const lastMutationId = this.snapshot.lastMutationIds[parsed.clientId] ?? 0;
-    if (parsed.mutationId <= lastMutationId) return;
+    // Nothing is awaited while the operations are applied, so no other
+    // client's operation can land between two operations of one frame.
+    const accepted: SequencedOperation[] = [];
+    for (const message of messages) {
+      const lastMutationId = this.snapshot.lastMutationIds[clientId] ?? 0;
+      if (message.mutationId <= lastMutationId) continue;
 
-    const result = applyOperationInPlace(this.snapshot, parsed.operation);
-    if (!result.ok) {
-      this.reject(
-        connection,
-        result.code,
-        result.message,
-        parsed.clientId,
-        parsed.mutationId,
-      );
-      return;
-    }
+      const result = applyOperationInPlace(this.snapshot, message.operation);
+      if (!result.ok) {
+        this.reject(
+          connection,
+          result.code,
+          result.message,
+          clientId,
+          message.mutationId,
+        );
+        continue;
+      }
 
-    this.sequence += 1;
-    this.snapshot.lastMutationIds[parsed.clientId] = parsed.mutationId;
-    this.clientLastSeen[parsed.clientId] = Date.now();
-    const response: ServerOperationMessage = {
-      type: "operation",
-      protocolVersion: PROTOCOL_VERSION,
-      payload: {
+      this.sequence += 1;
+      this.snapshot.lastMutationIds[clientId] = message.mutationId;
+      this.clientLastSeen[clientId] = Date.now();
+      accepted.push({
         sequence: this.sequence,
         generation: this.generation,
-        clientId: parsed.clientId,
-        mutationId: parsed.mutationId,
-        operation: parsed.operation,
-      },
-    };
-    this.broadcast(encodeServerOperation(response));
+        clientId,
+        mutationId: message.mutationId,
+        operation: message.operation,
+      });
+    }
+    if (accepted.length === 0) return;
+
+    this.announce(accepted);
     this.scheduleAutosave();
-    await this.forwardAcceptedBridgeOperation(response.payload);
+    for (const payload of accepted) {
+      await this.forwardAcceptedBridgeOperation(payload);
+    }
   }
 
   private createSnapshotMessage(): ServerSnapshotMessage {

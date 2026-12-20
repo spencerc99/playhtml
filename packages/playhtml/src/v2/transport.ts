@@ -11,16 +11,16 @@ import type {
   RelayedPlayEvent,
   ProtocolPath,
   PackedSnapshot,
+  ReceivedOperation,
   RoomSnapshot,
-  ServerOperationMessage,
   ServerOperationRejectedMessage,
   ServerSnapshotMessage,
 } from "@playhtml/common";
 import {
   PENDING_OPERATION_MAX_AGE_MS,
   PROTOCOL_VERSION,
-  decodeServerOperation,
-  encodeClientMessage,
+  decodeServerFrame,
+  encodeClientOperations,
   unpackSnapshot,
 } from "@playhtml/common";
 import { pickReconnectionDelay } from "../presence-transport";
@@ -60,9 +60,16 @@ export type ReceivedSnapshotMessage = Omit<
   readonly snapshot: RoomSnapshot;
 };
 
+/** One accepted operation, as handed to listeners. */
+export type ReceivedOperationMessage = {
+  readonly type: "operation";
+  readonly protocolVersion: typeof PROTOCOL_VERSION;
+  readonly payload: ReceivedOperation;
+};
+
 /** A valid server message, as handed to listeners. */
 export type ReceivedServerMessage =
-  | ServerOperationMessage
+  | ReceivedOperationMessage
   | ReceivedSnapshotMessage
   | ServerOperationRejectedMessage;
 
@@ -188,6 +195,16 @@ const isPresenceMessage = (input: unknown): boolean => {
   }
 };
 
+const parseFrameText = (input: unknown): readonly unknown[] | undefined => {
+  if (typeof input !== "string") return undefined;
+  try {
+    const value = JSON.parse(input) as unknown;
+    return Array.isArray(value) ? value : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 /**
  * Reads a relayed application event. Events are not part of the ordered
  * operation stream, so they are parsed and delivered apart from it.
@@ -214,9 +231,63 @@ export const parsePlayEventMessage = (
   return value.event as unknown as RelayedPlayEvent;
 };
 
+/** A server frame whose fields have been checked. */
+export type ParsedServerFrame =
+  | {
+      readonly kind: "operations";
+      readonly operations: readonly ReceivedOperation[];
+    }
+  | {
+      readonly kind: "acknowledgement";
+      readonly sequence: number;
+      readonly generation: number;
+      readonly mutationId: number;
+      readonly count: number;
+    };
+
+/**
+ * Reads a frame: operations from other clients, or the server's word that
+ * some of this client's own operations were accepted.
+ */
+export const parseServerFrame = (
+  frame: readonly unknown[],
+): ParsedServerFrame | undefined => {
+  const decoded = decodeServerFrame(frame);
+  if (decoded.protocolVersion !== PROTOCOL_VERSION) return undefined;
+  if (decoded.kind === "acknowledgement") {
+    const { sequence, generation, mutationId, count } = decoded;
+    if (
+      !isNonNegativeInteger(sequence) ||
+      !isNonNegativeInteger(generation) ||
+      !isPositiveInteger(mutationId) ||
+      !isPositiveInteger(count)
+    ) {
+      return undefined;
+    }
+    return { kind: "acknowledgement", sequence, generation, mutationId, count };
+  }
+  const operations: ReceivedOperation[] = [];
+  for (const { sequence, generation, operation } of decoded.operations) {
+    if (
+      !isNonNegativeInteger(sequence) ||
+      !isNonNegativeInteger(generation) ||
+      !isOperation(operation)
+    ) {
+      return undefined;
+    }
+    operations.push({ sequence, generation, operation });
+  }
+  if (operations.length === 0) return undefined;
+  return { kind: "operations", operations };
+};
+
+/**
+ * Reads a snapshot or a rejection. Operations never arrive this way: they
+ * come as frames, which `parseServerFrame` reads.
+ */
 export const parseServerMessage = (
   input: unknown,
-): ReceivedServerMessage | undefined => {
+): ReceivedSnapshotMessage | ServerOperationRejectedMessage | undefined => {
   let value: unknown = input;
   if (typeof input === "string") {
     try {
@@ -225,32 +296,12 @@ export const parseServerMessage = (
       return undefined;
     }
   }
-  // An operation only ever arrives as a frame; every other message is an
-  // object.
-  const isOperationFrame = Array.isArray(value);
-  if (isOperationFrame) value = decodeServerOperation(value as unknown[]);
   if (
     !isRecord(value) ||
     value.protocolVersion !== PROTOCOL_VERSION ||
     typeof value.type !== "string"
   ) {
     return undefined;
-  }
-
-  if (value.type === "operation") {
-    const payload = value.payload;
-    if (
-      !isOperationFrame ||
-      !isRecord(payload) ||
-      !isNonNegativeInteger(payload.sequence) ||
-      !isNonNegativeInteger(payload.generation) ||
-      typeof payload.clientId !== "string" ||
-      !isPositiveInteger(payload.mutationId) ||
-      !isOperation(payload.operation)
-    ) {
-      return undefined;
-    }
-    return value as ServerOperationMessage;
   }
 
   if (value.type === "snapshot") {
@@ -332,6 +383,8 @@ export class V2Transport {
       host,
       room,
       party: "v2",
+      // The server reads the sender of an operation from the connection id.
+      id: options.clientId,
       maxEnqueuedMessages: 0,
       // Spread reconnects after a room restart instead of every client
       // retrying at PartySocket's fixed first delay.
@@ -348,9 +401,10 @@ export class V2Transport {
     this.attachSocket();
   }
 
-  send(message: ClientToServerMessage): void {
-    if (message.type === "operation") this.rememberPending(message);
-    this.sendIfOpen(message);
+  /** Sends operations in order, and resends them after a reconnect. */
+  send(messages: readonly ClientOperationMessage[]): void {
+    for (const message of messages) this.rememberPending(message);
+    this.sendOperationsIfOpen(messages);
   }
 
   /**
@@ -406,18 +460,64 @@ export class V2Transport {
       for (const listener of this.playEventListeners) listener(playEvent);
       return;
     }
-    const message = parseServerMessage(event.data);
-    if (!message) {
-      // Presence rides the same room socket and has its own consumer; it is
-      // not part of the v2 op protocol, so it is not an invalid message.
-      if (isPresenceMessage(event.data)) return;
-      console.warn("[playhtml] Ignored invalid version 2 server message");
-      return;
+    const frame = parseFrameText(event.data);
+    const messages = frame
+      ? this.readFrame(frame)
+      : [parseServerMessage(event.data)];
+    for (const message of messages) {
+      if (!message) {
+        // Presence rides the same room socket and has its own consumer; it
+        // is not part of the v2 op protocol, so it is not an invalid message.
+        if (isPresenceMessage(event.data)) return;
+        console.warn("[playhtml] Ignored invalid version 2 server message");
+        return;
+      }
+      this.reconcilePending(message);
+      for (const listener of this.messageListeners) listener(message);
     }
-
-    this.reconcilePending(message);
-    for (const listener of this.messageListeners) listener(message);
   };
+
+  // Turns a frame into one message per operation. An acknowledgement names
+  // this client's own operations by number, so they are read back from the
+  // operations still waiting for the server.
+  private readFrame(
+    frame: readonly unknown[],
+  ): readonly (ReceivedOperationMessage | undefined)[] {
+    const parsed = parseServerFrame(frame);
+    if (!parsed) return [undefined];
+    const toMessage = (payload: ReceivedOperation): ReceivedOperationMessage => ({
+      type: "operation",
+      protocolVersion: PROTOCOL_VERSION,
+      payload,
+    });
+    if (parsed.kind === "operations") return parsed.operations.map(toMessage);
+
+    const messages: ReceivedOperationMessage[] = [];
+    for (let position = 0; position < parsed.count; position += 1) {
+      const mutationId = parsed.mutationId + position;
+      const pending = this.pending.find(
+        (candidate) => candidate.mutationId === mutationId,
+      );
+      if (!pending) {
+        // The server accepted an operation this client no longer holds, so
+        // the client cannot tell what changed. Ask for the whole room.
+        console.warn(
+          `[playhtml] Server acknowledged unknown operation ${mutationId}; requesting fresh snapshot`,
+        );
+        this.requestSnapshot();
+        return [];
+      }
+      messages.push(
+        toMessage({
+          sequence: parsed.sequence + position,
+          generation: parsed.generation,
+          mutationId,
+          operation: pending.operation,
+        }),
+      );
+    }
+    return messages;
+  }
 
   private onOpen = (): void => {
     const reconnecting = this.hasConnected;
@@ -425,7 +525,7 @@ export class V2Transport {
     this.isConnected = true;
     if (reconnecting) this.requestSnapshot();
     this.dropExpiredPending();
-    for (const pending of this.pending) this.sendIfOpen(pending);
+    this.sendOperationsIfOpen(this.pending);
     this.emitStatus({ type: "connected" });
   };
 
@@ -449,7 +549,7 @@ export class V2Transport {
 
   private reconcilePending(message: ReceivedServerMessage): void {
     if (message.type === "operation") {
-      if (message.payload.clientId === this.clientId) {
+      if (message.payload.mutationId !== undefined) {
         this.dropPending(message.payload.mutationId);
       }
       return;
@@ -509,9 +609,20 @@ export class V2Transport {
     this.pendingCreatedAt.delete(mutationId);
   }
 
-  private sendIfOpen(message: ClientToServerMessage): void {
+  private sendIfOpen(
+    message: Exclude<ClientToServerMessage, ClientOperationMessage>,
+  ): void {
     if (this.socket?.readyState !== SOCKET_OPEN_STATE) return;
-    this.socket.send(encodeClientMessage(message));
+    this.socket.send(JSON.stringify(message));
+  }
+
+  private sendOperationsIfOpen(
+    messages: readonly ClientOperationMessage[],
+  ): void {
+    if (this.socket?.readyState !== SOCKET_OPEN_STATE) return;
+    for (const frame of encodeClientOperations(messages)) {
+      this.socket.send(frame);
+    }
   }
 
   private emitStatus(event: V2TransportStatusEvent): void {

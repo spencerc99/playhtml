@@ -247,7 +247,7 @@ function setMessage(
 function parsedMessages(
   connection: FakeConnection,
 ): Array<Record<string, unknown>> {
-  return connection.sent.map((message) => readServerText(message));
+  return connection.sent.flatMap((message) => readServerText(message));
 }
 
 async function setupBridge(permission: "read-only" | "read-write") {
@@ -260,7 +260,7 @@ async function setupBridge(permission: "read-only" | "read-write") {
   });
   await source.room.onMessage(
     sourceConnection as never,
-    clientText(setMessage("counter", 1)),
+    clientText(sourceConnection, setMessage("counter", 1)),
   );
   const consumerConnection = await connectRoom(consumer, "consumer-client", {
     sharedReferences: [
@@ -287,7 +287,7 @@ describe("PartyServerV2 shared-element bridge", () => {
       },
       generation: 0,
       sequence: 0,
-      clientId: "consumer-writer",
+      clientId: "consumer-client",
       echoWaitElementIds: ["counter"],
       transport: {
         send() {},
@@ -303,7 +303,7 @@ describe("PartyServerV2 shared-element bridge", () => {
     store.applyServerOperation({
       sequence: 1,
       generation: 0,
-      clientId: "consumer-writer",
+      clientId: "consumer-client",
       mutationId: 1,
       operation: message.operation,
     });
@@ -324,7 +324,7 @@ describe("PartyServerV2 shared-element bridge", () => {
 
     await bridge.source.room.onMessage(
       bridge.sourceConnection as never,
-      clientText(setMessage("counter", 2)),
+      clientText(bridge.sourceConnection, setMessage("counter", 2)),
     );
 
     expect(parsedMessages(bridge.consumerConnection)).toEqual([
@@ -346,28 +346,31 @@ describe("PartyServerV2 shared-element bridge", () => {
     bridge.consumerConnection.sent = [];
     bridge.sourceConnection.sent = [];
     const write = setMessage("counter", 3, {
-      clientId: "consumer-writer",
+      clientId: "consumer-client",
       mutationId: 1,
     });
 
     await bridge.consumer.room.onMessage(
       bridge.consumerConnection as never,
-      clientText(write),
+      clientText(bridge.consumerConnection, write),
     );
 
+    // The writer is connected to the consumer room, so the source room's
+    // own connection receives the operation in full, and the writer is told
+    // its operation was accepted once the source room has echoed it back.
     expect(parsedMessages(bridge.sourceConnection)).toEqual([
       expect.objectContaining({
         type: "operation",
-        payload: expect.objectContaining({ clientId: "consumer-writer" }),
+        payload: expect.objectContaining({
+          operation: expect.objectContaining({ value: { count: 3 } }),
+        }),
       }),
     ]);
     expect(parsedMessages(bridge.consumerConnection)).toEqual([
       expect.objectContaining({
-        type: "operation",
-        payload: expect.objectContaining({
-          clientId: "consumer-writer",
-          operation: expect.objectContaining({ value: { count: 3 } }),
-        }),
+        type: "acknowledgement",
+        mutationId: 1,
+        count: 1,
       }),
     ]);
   });
@@ -378,9 +381,9 @@ describe("PartyServerV2 shared-element bridge", () => {
 
     await bridge.consumer.room.onMessage(
       bridge.consumerConnection as never,
-      clientText(
+      clientText(bridge.consumerConnection, 
         setMessage("counter", 2, {
-          clientId: "consumer-writer",
+          clientId: "consumer-client",
           mutationId: 1,
         }),
       ),
@@ -436,9 +439,9 @@ describe("PartyServerV2 shared-element bridge", () => {
 
     await consumer.room.onMessage(
       connection as never,
-      clientText(
+      clientText(connection, 
         setMessage("counter", 2, {
-          clientId: "consumer-writer",
+          clientId: "consumer-client",
           mutationId: 1,
         }),
       ),
@@ -457,7 +460,7 @@ describe("PartyServerV2 shared-element bridge", () => {
     bridge.consumerConnection.sent = [];
     await bridge.source.room.onMessage(
       bridge.sourceConnection as never,
-      clientText(setMessage("counter", 2)),
+      clientText(bridge.sourceConnection, setMessage("counter", 2)),
     );
     const delivery = deliveredRequests.findLast(
       ({ roomName, body }) =>
@@ -482,7 +485,7 @@ describe("PartyServerV2 shared-element bridge", () => {
   test("rejects bridge requests without the deployment credential", async () => {
     const bridge = await setupBridge("read-write");
     bridge.consumerConnection.sent = [];
-    const forged = clientText({
+    const forged = JSON.stringify({
       action: "bridge2-forward-operation",
       sourceRoomId: SOURCE_ROOM_ID,
       sourceSequence: 1_000,

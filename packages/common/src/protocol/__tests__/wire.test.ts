@@ -6,17 +6,16 @@ import {
   PROTOCOL_VERSION,
   type ClientOperationMessage,
   type Operation,
-  type ServerOperationMessage,
+  type SequencedOperation,
 } from "../index";
 import {
-  decodeClientOperation,
-  decodeServerOperation,
-  encodeClientMessage,
-  encodeClientOperation,
+  decodeClientOperations,
+  decodeServerFrame,
+  encodeClientOperations,
+  encodeServerAcknowledgements,
   encodeServerMessage,
-  encodeServerOperation,
+  encodeServerOperations,
   expandClientMessage,
-  expandServerMessage,
 } from "../wire";
 
 const address = { capability: "can-play", elementId: "board" };
@@ -85,60 +84,158 @@ const operations: Record<string, Operation> = {
   "delete an element": { type: "delete-element", ...address, path: [] },
 };
 
-const clientMessage = (operation: Operation): ClientOperationMessage => ({
+const clientMessage = (
+  operation: Operation,
+  mutationId = 41,
+): ClientOperationMessage => ({
   type: "operation",
   protocolVersion: PROTOCOL_VERSION,
   generation: 3,
   clientId: "client-a",
-  mutationId: 41,
+  mutationId,
   operation,
 });
 
-const serverMessage = (operation: Operation): ServerOperationMessage => ({
-  type: "operation",
-  protocolVersion: PROTOCOL_VERSION,
-  payload: {
-    sequence: 900,
-    generation: 3,
-    clientId: "client-a",
-    mutationId: 41,
-    operation,
-  },
+const accepted = (
+  operation: Operation,
+  sequence = 900,
+  mutationId = 41,
+): SequencedOperation => ({
+  sequence,
+  generation: 3,
+  clientId: "client-a",
+  mutationId,
+  operation,
 });
+
+const setX: Operation = operations["set a field"];
+const setY: Operation = { ...setX, path: ["y"], value: 7 } as Operation;
+const elsewhere: Operation = { ...setX, elementId: "other" } as Operation;
 
 describe("operation frames", () => {
   for (const [name, operation] of Object.entries(operations)) {
     it(`carries a client operation unchanged: ${name}`, () => {
       const message = clientMessage(operation);
-      const frame = JSON.parse(encodeClientOperation(message));
-      expect(Array.isArray(frame)).toBe(true);
-      expect(decodeClientOperation(frame)).toEqual(message);
+      const frames = encodeClientOperations([message]);
+      expect(frames).toHaveLength(1);
+      expect(decodeClientOperations(JSON.parse(frames[0]), "client-a")).toEqual(
+        [message],
+      );
     });
 
     it(`carries a server operation unchanged: ${name}`, () => {
-      const message = serverMessage(operation);
-      const frame = JSON.parse(encodeServerOperation(message));
-      expect(Array.isArray(frame)).toBe(true);
-      expect(decodeServerOperation(frame)).toEqual(message);
+      const frames = encodeServerOperations([accepted(operation)]);
+      expect(frames).toHaveLength(1);
+      expect(decodeServerFrame(JSON.parse(frames[0]))).toEqual({
+        kind: "operations",
+        protocolVersion: PROTOCOL_VERSION,
+        operations: [{ sequence: 900, generation: 3, operation }],
+      });
     });
   }
 
-  it("sends no field names with a small edit", () => {
-    const text = encodeClientOperation(
-      clientMessage(operations["set a field"]),
-    );
-    expect(text).toBe('[2,3,"client-a",41,0,"can-play","board",["x"],123]');
+  it("sends no field names and no client id with a small edit", () => {
+    expect(encodeClientOperations([clientMessage(setX)])).toEqual([
+      '[2,3,41,"can-play","board",[0,"x",123]]',
+    ]);
   });
 
-  it("decodes a frame that is too short to a message with missing fields", () => {
-    expect(decodeClientOperation([2, 0, "client-a"])).toEqual({
-      type: "operation",
-      protocolVersion: 2,
-      generation: 0,
-      clientId: "client-a",
-      mutationId: undefined,
-      operation: undefined,
+  it("puts neighbouring edits to one element in one client frame", () => {
+    const messages = [clientMessage(setX, 41), clientMessage(setY, 42)];
+    const frames = encodeClientOperations(messages);
+    expect(frames).toEqual([
+      '[2,3,41,"can-play","board",[0,"x",123],[0,"y",7]]',
+    ]);
+    expect(decodeClientOperations(JSON.parse(frames[0]), "client-a")).toEqual(
+      messages,
+    );
+  });
+
+  it("starts a new client frame at another element or a gap in mutation numbers", () => {
+    const messages = [
+      clientMessage(setX, 41),
+      clientMessage(elsewhere, 42),
+      clientMessage(setX, 43),
+      clientMessage(setY, 45),
+    ];
+    const frames = encodeClientOperations(messages);
+    expect(frames).toHaveLength(4);
+    expect(
+      frames.flatMap((frame) =>
+        decodeClientOperations(JSON.parse(frame), "client-a"),
+      ),
+    ).toEqual(messages);
+  });
+
+  it("puts neighbouring accepted edits to one element in one server frame", () => {
+    const frames = encodeServerOperations([
+      accepted(setX, 900, 41),
+      accepted(setY, 901, 42),
+    ]);
+    expect(frames).toEqual([
+      '[2,900,3,"can-play","board",[0,"x",123],[0,"y",7]]',
+    ]);
+    expect(decodeServerFrame(JSON.parse(frames[0]))).toEqual({
+      kind: "operations",
+      protocolVersion: PROTOCOL_VERSION,
+      operations: [
+        { sequence: 900, generation: 3, operation: setX },
+        { sequence: 901, generation: 3, operation: setY },
+      ],
     });
+  });
+
+  it("starts a new server frame at another element or a gap in sequence numbers", () => {
+    expect(
+      encodeServerOperations([
+        accepted(setX, 900),
+        accepted(elsewhere, 901),
+        accepted(setX, 902),
+        accepted(setY, 904),
+      ]),
+    ).toHaveLength(4);
+  });
+
+  it("tells the sender which of its edits were accepted without repeating them", () => {
+    const frames = encodeServerAcknowledgements([
+      accepted(setX, 900, 41),
+      accepted(setY, 901, 42),
+    ]);
+    expect(frames).toEqual(["[2,900,3,41,2]"]);
+    expect(decodeServerFrame(JSON.parse(frames[0]))).toEqual({
+      kind: "acknowledgement",
+      protocolVersion: PROTOCOL_VERSION,
+      sequence: 900,
+      generation: 3,
+      mutationId: 41,
+      count: 2,
+    });
+  });
+
+  it("starts a new acknowledgement at a gap in sequence or mutation numbers", () => {
+    expect(
+      encodeServerAcknowledgements([
+        accepted(setX, 900, 41),
+        accepted(setY, 902, 42),
+        accepted(setX, 903, 44),
+      ]),
+    ).toEqual(["[2,900,3,41,1]", "[2,902,3,42,1]", "[2,903,3,44,1]"]);
+  });
+
+  it("decodes a frame that is too short to messages with missing fields", () => {
+    expect(decodeClientOperations([2, 0], "client-a")).toEqual([]);
+    expect(decodeClientOperations([2, 0, 1, "can-play", "board", 5], "c")).toEqual(
+      [
+        {
+          type: "operation",
+          protocolVersion: 2,
+          generation: 0,
+          clientId: "c",
+          mutationId: 1,
+          operation: undefined,
+        },
+      ],
+    );
   });
 
   it("leaves every other message as a JSON object", () => {
@@ -146,8 +243,7 @@ describe("operation frames", () => {
       type: "snapshot-request",
       protocolVersion: PROTOCOL_VERSION,
     } as const;
-    expect(JSON.parse(encodeClientMessage(request))).toEqual(request);
-    expect(expandClientMessage(request)).toBe(request);
+    expect(expandClientMessage(request, "client-a")).toEqual([request]);
 
     const rejection = {
       type: "operation-rejected",
@@ -156,18 +252,22 @@ describe("operation frames", () => {
       code: "size-limit",
       message: "too big",
     } as const;
-    expect(JSON.parse(encodeServerMessage(rejection))).toEqual(rejection);
-    expect(expandServerMessage(rejection)).toBe(rejection);
+    expect(
+      encodeServerMessage(rejection, "client-a").map((text) =>
+        JSON.parse(text),
+      ),
+    ).toEqual([rejection]);
   });
 
-  it("expands whole messages that are frames", () => {
-    const client = clientMessage(operations.increment);
-    expect(
-      expandClientMessage(JSON.parse(encodeClientMessage(client))),
-    ).toEqual(client);
-    const server = serverMessage(operations.increment);
-    expect(
-      expandServerMessage(JSON.parse(encodeServerMessage(server))),
-    ).toEqual(server);
+  it("sends an accepted edit to its sender as an acknowledgement and to others in full", () => {
+    const message = {
+      type: "operation",
+      protocolVersion: PROTOCOL_VERSION,
+      payload: accepted(setX),
+    } as const;
+    expect(encodeServerMessage(message, "client-a")).toEqual(["[2,900,3,41,1]"]);
+    expect(encodeServerMessage(message, "client-b")).toEqual([
+      '[2,900,3,"can-play","board",[0,"x",123]]',
+    ]);
   });
 });

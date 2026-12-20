@@ -231,7 +231,7 @@ function insertMessage(
 function parsedMessages(
   connection: FakeConnection,
 ): Array<Record<string, unknown>> {
-  return connection.sent.map((message) => readServerText(message));
+  return connection.sent.flatMap((message) => readServerText(message));
 }
 
 function copyPersistedRow(): PersistedRow {
@@ -264,11 +264,11 @@ describe("PartyServerV2 persistence soak", () => {
     const baselineConnection = await connectRoom(
       baseline.room,
       baseline.connections,
-      createConnection("baseline-connection"),
+      createConnection("writer"),
     );
     await baseline.room.onMessage(
       baselineConnection as never,
-      clientText(rootSetMessage("writer", 1, { text: "seed" })),
+      clientText(baselineConnection, rootSetMessage("writer", 1, { text: "seed" })),
     );
     await closeRoom(baseline.room, baseline.connections, baselineConnection);
     const before = copyPersistedRow();
@@ -279,7 +279,7 @@ describe("PartyServerV2 persistence soak", () => {
     const writer = await connectRoom(
       room.room,
       room.connections,
-      createConnection("writer-connection"),
+      createConnection("writer"),
     );
     const peer = await connectRoom(
       room.room,
@@ -293,7 +293,7 @@ describe("PartyServerV2 persistence soak", () => {
     for (let index = 0; index < writeCount; index += 1) {
       await room.room.onMessage(
         writer as never,
-        clientText(
+        clientText(writer, 
           nestedSetMessage(
             "writer",
             index + 2,
@@ -333,7 +333,7 @@ describe("PartyServerV2 persistence soak", () => {
     const healthyPeer = await connectRoom(
       healthyRoom.room,
       healthyRoom.connections,
-      createConnection("healthy-peer"),
+      createConnection("peer"),
     );
     healthyWriter.sent = [];
     healthyPeer.sent = [];
@@ -341,22 +341,30 @@ describe("PartyServerV2 persistence soak", () => {
     const peerOperation = nestedSetMessage("peer", 1, "peer-value");
     await healthyRoom.room.onMessage(
       healthyPeer as never,
-      clientText(peerOperation),
+      clientText(healthyPeer, peerOperation),
     );
 
-    const peerBroadcast = {
-      type: "operation",
-      protocolVersion: 2,
-      payload: {
+    expect(parsedMessages(healthyWriter)).toEqual([
+      {
+        type: "operation",
+        protocolVersion: 2,
+        payload: {
+          sequence: writeCount + 2,
+          generation: 0,
+          operation: peerOperation.operation,
+        },
+      },
+    ]);
+    expect(parsedMessages(healthyPeer)).toEqual([
+      {
+        type: "acknowledgement",
+        protocolVersion: 2,
         sequence: writeCount + 2,
         generation: 0,
-        clientId: "peer",
         mutationId: 1,
-        operation: peerOperation.operation,
+        count: 1,
       },
-    };
-    expect(parsedMessages(healthyWriter)).toEqual([peerBroadcast]);
-    expect(parsedMessages(healthyPeer)).toEqual([peerBroadcast]);
+    ]);
     await closeRoom(healthyRoom.room, healthyRoom.connections, healthyWriter);
     await closeRoom(healthyRoom.room, healthyRoom.connections, healthyPeer);
   });
@@ -367,11 +375,11 @@ describe("PartyServerV2 persistence soak", () => {
     const baselineConnection = await connectRoom(
       baseline.room,
       baseline.connections,
-      createConnection("baseline-connection"),
+      createConnection("writer"),
     );
     await baseline.room.onMessage(
       baselineConnection as never,
-      clientText(rootSetMessage("writer", 1, { items: [] })),
+      clientText(baselineConnection, rootSetMessage("writer", 1, { items: [] })),
     );
     await closeRoom(baseline.room, baseline.connections, baselineConnection);
     const baselineBytes = documentBytes();
@@ -381,13 +389,13 @@ describe("PartyServerV2 persistence soak", () => {
     const firstConnection = await connectRoom(
       firstRoom.room,
       firstRoom.connections,
-      createConnection("first-connection"),
+      createConnection("writer"),
     );
     const firstBurstCount = 1000;
     for (let index = 0; index < firstBurstCount; index += 1) {
       await firstRoom.room.onMessage(
         firstConnection as never,
-        clientText(insertMessage("writer", index + 2, index)),
+        clientText(firstConnection, insertMessage("writer", index + 2, index)),
       );
     }
     await closeRoom(firstRoom.room, firstRoom.connections, firstConnection);
@@ -398,7 +406,7 @@ describe("PartyServerV2 persistence soak", () => {
     const secondConnection = await connectRoom(
       secondRoom.room,
       secondRoom.connections,
-      createConnection("second-connection"),
+      createConnection("writer"),
     );
     const secondBurstCount = 2000;
     for (
@@ -408,7 +416,7 @@ describe("PartyServerV2 persistence soak", () => {
     ) {
       await secondRoom.room.onMessage(
         secondConnection as never,
-        clientText(insertMessage("writer", index + 2, index)),
+        clientText(secondConnection, insertMessage("writer", index + 2, index)),
       );
     }
     await closeRoom(secondRoom.room, secondRoom.connections, secondConnection);

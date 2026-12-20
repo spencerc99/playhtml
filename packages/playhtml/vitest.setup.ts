@@ -170,8 +170,13 @@ vi.mock("partysocket", () => {
     options: Record<string, unknown>;
     private listeners = new Map<string, Set<(event: unknown) => void>>();
 
+    readonly id: string;
+
     constructor(options: Record<string, unknown>) {
       this.options = options;
+      // PartySocket makes up a connection id when it is given none.
+      this.id =
+        typeof options.id === "string" ? options.id : crypto.randomUUID();
       ((globalThis as any).PLAYHTML_TEST_PRESENCE_SOCKETS ??= []).push(this);
       if (!(globalThis as any).PLAYHTML_TEST_PRESENCE_MANUAL_OPEN) {
         queueMicrotask(() => this.open());
@@ -208,9 +213,12 @@ vi.mock("partysocket", () => {
     }
 
     receive(data: unknown): void {
-      this.dispatch("message", {
-        data: encodeServerMessage(data as ServerToClientMessage),
-      });
+      for (const text of encodeServerMessage(
+        data as ServerToClientMessage,
+        this.id,
+      )) {
+        this.dispatch("message", { data: text });
+      }
     }
 
     private dispatch(type: string, event: unknown): void {

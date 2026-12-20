@@ -208,7 +208,7 @@ function nestedSetMessage(
 function parsedMessages(
   connection: FakeConnection,
 ): Array<Record<string, unknown>> {
-  return connection.sent.map((message) => readServerText(message));
+  return connection.sent.flatMap((message) => readServerText(message));
 }
 
 function copyPersistedRow(): PersistedRow {
@@ -253,10 +253,14 @@ describe("PartyServerV2 crash recovery", () => {
   test("recovers the last persisted prefix and deduplicates pending replay after a debounce crash", async () => {
     const seed = createRoom();
     await startRoom(seed.room);
-    const seedConnection = await connectRoom(seed.room, seed.connections);
+    const seedConnection = await connectRoom(
+      seed.room,
+      seed.connections,
+      createConnection("writer"),
+    );
     await seed.room.onMessage(
       seedConnection as never,
-      clientText(rootSetMessage("writer", 1, "persisted")),
+      clientText(seedConnection, rootSetMessage("writer", 1, "persisted")),
     );
     await closeRoom(seed.room, seed.connections, seedConnection);
     const persistedPrefix = copyPersistedRow();
@@ -283,7 +287,7 @@ describe("PartyServerV2 crash recovery", () => {
           const liveConnection = await connectRoom(
             live.room,
             live.connections,
-            createConnection("writer-connection"),
+            createConnection("writer"),
           );
           liveConnection.sent = [];
           const pending = acceptedValues.map((value, index) =>
@@ -293,7 +297,7 @@ describe("PartyServerV2 crash recovery", () => {
           for (const message of pending) {
             await live.room.onMessage(
               liveConnection as never,
-              clientText(message),
+              clientText(liveConnection, message),
             );
           }
 
@@ -309,7 +313,7 @@ describe("PartyServerV2 crash recovery", () => {
           const recoveredConnection = await connectRoom(
             recovered.room,
             recovered.connections,
-            createConnection("recovered-connection"),
+            createConnection("writer"),
           );
           const recoveredSnapshot = parsedMessages(recoveredConnection).find(
             (message) => message.type === "snapshot",
@@ -330,7 +334,7 @@ describe("PartyServerV2 crash recovery", () => {
           for (const message of replay) {
             await recovered.room.onMessage(
               recoveredConnection as never,
-              clientText(message),
+              clientText(recoveredConnection, message),
             );
           }
 
@@ -338,15 +342,15 @@ describe("PartyServerV2 crash recovery", () => {
           expect(replayedOperations).toHaveLength(acceptedValues.length);
           let previousSequence = 1;
           for (const message of replayedOperations) {
-            expect(message.type).toBe("operation");
-            const sequence = (message.payload as { sequence: number }).sequence;
+            expect(message.type).toBe("acknowledgement");
+            const sequence = (message as { sequence: number }).sequence;
             expect(sequence).toBeGreaterThan(previousSequence);
             previousSequence = sequence;
           }
 
           await recovered.room.onMessage(
             recoveredConnection as never,
-            clientText({ type: "snapshot-request", protocolVersion: 2 }),
+            clientText(recoveredConnection, { type: "snapshot-request", protocolVersion: 2 }),
           );
           const finalSnapshot = parsedMessages(recoveredConnection).at(-1) as {
             snapshot: PackedSnapshot;

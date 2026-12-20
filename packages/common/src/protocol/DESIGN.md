@@ -139,9 +139,14 @@ it, and prunes when it saves. A client with an open connection is never
 pruned. Once a client is forgotten the server can no longer tell which of its
 operations it already applied, so a client drops any pending operation older
 than `PENDING_OPERATION_MAX_AGE_MS` (half the retention window) on reconnect
-instead of replaying it. The broadcast echo carries the same
-`clientId` and `mutationId` so the sender can retire the matching optimistic
+instead of replaying it. The server tells the sender the `mutationId` of
+each operation it accepted so the sender can retire the matching optimistic
 operation.
+
+A client's `clientId` is also the id of its websocket connection. The server
+reads the sender of an operation from the connection it arrived on, so no
+operation names its client. The connection id is kept by the platform with
+the socket and is still there after the room wakes from hibernation.
 
 On reconnect the client rebases, also per the Replicache model: it replaces
 its authoritative copy with the server snapshot, discards pending operations
@@ -178,9 +183,10 @@ Rejected alternatives:
 
 ## Messages and reconnects
 
-Every wire message carries the protocol version. A client submits one operation
-per `operation` message. Keeping operations separate makes each acceptance,
-sequence assignment, rejection, echo, and retry independently observable.
+Every wire message carries the protocol version. Each operation keeps its own
+mutation number and gets its own sequence number, so each acceptance,
+rejection, and retry is independently observable. Operations travel in
+frames, described below, and one frame can hold several of them.
 
 The server sends a full `snapshot` on initial connection and in response to a
 `snapshot-request`. The snapshot includes visible state, array identities,
@@ -197,36 +203,60 @@ should branch on `code`.
 
 ### Operation frames
 
-An `operation` message is the one message sent for every edit, so it is the
-one message with a short wire form. It travels as a JSON array read by
-position, called a frame, instead of an object with field names:
+Operations are the messages sent for every edit, so they are the ones with a
+short wire form. They travel as a JSON array read by position, called a
+frame, instead of an object with field names. A frame holds one or more
+operations on one element:
 
 ```
-client to server  [protocolVersion, generation, clientId, mutationId, ...operation]
-server to client  [protocolVersion, sequence, generation, clientId, mutationId, ...operation]
+client to server           [protocolVersion, generation, firstMutationId, capability, elementId, ...operations]
+server to other clients    [protocolVersion, firstSequence, generation, capability, elementId, ...operations]
+server to the sender       [protocolVersion, firstSequence, generation, firstMutationId, count]
 
-set               [0, capability, elementId, path, value, arrays?]
-insert (object)   [1, capability, elementId, path, key, value, arrays?]
-insert (array)    [2, capability, elementId, path, index, itemId, value, arrays?]
-remove (object)   [3, capability, elementId, path, key]
-remove (array)    [4, capability, elementId, path, itemId]
-increment         [5, capability, elementId, path, delta]
-delete-element    [6, capability, elementId]
+set               [0, path, value, arrays?]
+insert (object)   [1, path, key, value, arrays?]
+insert (array)    [2, path, index, itemId, value, arrays?]
+remove (object)   [3, path, key]
+remove (array)    [4, path, itemId]
+increment         [5, path, delta]
+delete-element    [6]
 ```
 
-In a path an object key stays a string and an array item is written
+A path of one object key is written as that key alone. Any other path is a
+list in which an object key stays a string and an array item is written
 `[itemId]`. `arrays` is `[[path, itemIds], ...]` and is left out when the
-value holds no array. A drag step that sets one number is about 60 bytes as a
-frame against about 240 as an object. Client ids are 12 random characters for
-the same reason: the id rides on every frame in both directions.
+value holds no array.
+
+One `setData` call can change several fields, and each changed field is its
+own operation. The client sends all the operations it has waiting for one
+element in one frame, so a drag step that moves `x` and `y` is one message,
+not two. The operations in a frame have consecutive mutation numbers, and
+the server gives them consecutive sequence numbers, so a frame carries only
+the first of each. The server applies a frame's operations one after another
+without waiting on anything in between, which is what keeps the sequence
+numbers consecutive. Each operation is still accepted, skipped as a repeat,
+or rejected by itself: a rejected operation gets its own `operation-rejected`
+and the others in the frame still apply.
+
+The sender of an operation already holds it, so the server does not send it
+back. The sender gets an acknowledgement frame naming which of its mutation
+numbers were accepted and the sequence numbers they were given, and applies
+its own waiting operations at those points. Everyone else gets the
+operations without the sender's client id or mutation numbers, which only
+the sender and the server need. The fourth entry tells the two server frames
+apart: a capability is a string, a mutation number is a number. If a client
+is told about a mutation number it no longer holds, it asks for a snapshot.
+
+A client frame does not name its client either: the server uses the id of
+the connection the frame arrived on (see "Ordering, retries, and resets").
 
 Every other message (`snapshot`, `snapshot-request`, `operation-rejected`,
-`play-event`, and presence) stays a JSON object, so "is it an array" tells an
-operation apart from everything else on the socket. `wire.ts` only moves
-values between positions and field names. The receiver validates the decoded
-message exactly as it would validate an object, so a short or malformed frame
-is rejected the same way. An `operation` sent as an object is refused: there
-is one wire form per message. Requests between room servers for shared
+`play-event`, and presence) stays a JSON object, so "is it an array" tells a
+frame apart from everything else on the socket. `wire.ts` only moves values
+between positions and field names. The receiver validates what a frame
+decodes to exactly as it would validate an object, so a short or malformed
+frame is rejected the same way. An `operation` sent as an object is refused:
+there is one wire form per message. Requests between room servers for shared
 elements are not browser traffic and keep the object form.
 
 Rejected alternatives:
@@ -235,10 +265,13 @@ Rejected alternatives:
   message on names and punctuation.
 - A binary format would be smaller again but cannot be read in the network
   panel or in server logs, and operation values are arbitrary JSON anyway.
-- Sending `clientId` once per connection instead of on every frame was not
-  done. The server dedupes retries by `clientId`, the room hibernates, and a
-  connection's stored state can fail to save, so an id that lives only on the
-  connection could be lost and a retry applied twice.
+- Keeping the client id in connection state that the server writes was not
+  done: that state has a size limit shared with presence and a write to it
+  can fail, which would lose track of who is sending. The connection id is
+  set when the socket opens and cannot fail that way.
+- A table of short numbers standing in for capability and element names
+  would shave a few more bytes, but both ends would have to keep the table
+  in step across reconnects and hibernation.
 
 Application events travel in a `play-event` message that wraps the
 application's own `{ type, eventPayload }`. The wrapper keeps an event named

@@ -119,7 +119,7 @@ type FakeConnection = {
   ): Record<string, unknown> | null;
 };
 
-function createConnection(id = "connection-1"): FakeConnection {
+function createConnection(id = "client-1"): FakeConnection {
   return {
     id,
     readyState: 1,
@@ -212,7 +212,7 @@ function operationMessage(
 function parsedMessages(
   connection: FakeConnection,
 ): Array<Record<string, unknown>> {
-  return connection.sent.map((message) => readServerText(message));
+  return connection.sent.flatMap((message) => readServerText(message));
 }
 
 async function closeRoom(
@@ -264,33 +264,42 @@ describe("PartyServerV2 protocol", () => {
     });
   });
 
-  test("accepts an operation and broadcasts its ordered echo to every connection", async () => {
+  test("accepts an operation, sends it to the other connections and acknowledges it to the sender", async () => {
     const { room, connections } = createRoom();
     await startRoom(room);
     const sender = await connectRoom(
       room,
       connections,
-      createConnection("sender"),
+      createConnection("client-1"),
     );
     const peer = await connectRoom(room, connections, createConnection("peer"));
     sender.sent = [];
     peer.sent = [];
 
-    await room.onMessage(sender as never, clientText(operationMessage()));
+    await room.onMessage(sender as never, clientText(sender, operationMessage()));
 
-    const expected = {
-      type: "operation",
-      protocolVersion: 2,
-      payload: {
+    expect(sender.sent).toEqual(["[2,1,0,1,1]"]);
+    expect(parsedMessages(sender)).toEqual([
+      {
+        type: "acknowledgement",
+        protocolVersion: 2,
         sequence: 1,
         generation: 0,
-        clientId: "client-1",
         mutationId: 1,
-        operation: operationMessage().operation,
+        count: 1,
       },
-    };
-    expect(parsedMessages(sender)).toEqual([expected]);
-    expect(parsedMessages(peer)).toEqual([expected]);
+    ]);
+    expect(parsedMessages(peer)).toEqual([
+      {
+        type: "operation",
+        protocolVersion: 2,
+        payload: {
+          sequence: 1,
+          generation: 0,
+          operation: operationMessage().operation,
+        },
+      },
+    ]);
     await closeRoom(room, connections, sender);
     await closeRoom(room, connections, peer);
   });
@@ -300,7 +309,7 @@ describe("PartyServerV2 protocol", () => {
     await startRoom(room);
     const connection = await connectRoom(room, connections);
     connection.sent = [];
-    const message = clientText(operationMessage());
+    const message = clientText(connection, operationMessage());
 
     await room.onMessage(connection as never, message);
     await room.onMessage(connection as never, message);
@@ -318,7 +327,7 @@ describe("PartyServerV2 protocol", () => {
 
     await room.onMessage(
       connection as never,
-      clientText(operationMessage({ generation: 1 })),
+      clientText(connection, operationMessage({ generation: 1 })),
     );
 
     expect(parsedMessages(connection)).toEqual([
@@ -336,7 +345,7 @@ describe("PartyServerV2 protocol", () => {
     const sender = await connectRoom(
       room,
       connections,
-      createConnection("sender"),
+      createConnection("client-1"),
     );
     const peer = await connectRoom(room, connections, createConnection("peer"));
     sender.sent = [];
@@ -351,7 +360,7 @@ describe("PartyServerV2 protocol", () => {
       },
     });
 
-    await room.onMessage(sender as never, clientText(invalid));
+    await room.onMessage(sender as never, clientText(sender, invalid));
 
     expect(parsedMessages(sender)).toEqual([
       expect.objectContaining({ code: "invalid-operation", sequence: 0 }),
@@ -365,7 +374,7 @@ describe("PartyServerV2 protocol", () => {
     const sender = await connectRoom(
       room,
       connections,
-      createConnection("sender"),
+      createConnection("client-1"),
     );
     const peer = await connectRoom(room, connections, createConnection("peer"));
     sender.sent = [];
@@ -385,19 +394,145 @@ describe("PartyServerV2 protocol", () => {
     const sender = await connectRoom(
       room,
       connections,
-      createConnection("sender"),
+      createConnection("client-1"),
     );
     sender.sent = [];
 
-    await room.onMessage(sender as never, JSON.stringify([2, 0, "client-a"]));
+    await room.onMessage(sender as never, JSON.stringify([2, 0, 1]));
+
+    expect(parsedMessages(sender)).toEqual([
+      expect.objectContaining({ code: "invalid-message", sequence: 0 }),
+    ]);
+  });
+
+  test("refuses a frame whose operation is not a list and names it in the rejection", async () => {
+    const { room, connections } = createRoom();
+    await startRoom(room);
+    const sender = await connectRoom(room, connections);
+    sender.sent = [];
+
+    await room.onMessage(
+      sender as never,
+      JSON.stringify([2, 0, 7, "can-play", "counter", "set"]),
+    );
 
     expect(parsedMessages(sender)).toEqual([
       expect.objectContaining({
         code: "invalid-message",
-        clientId: "client-a",
+        clientId: "client-1",
+        mutationId: 7,
         sequence: 0,
       }),
     ]);
+  });
+
+  test("applies every operation of a frame in order and announces them together", async () => {
+    const { room, connections } = createRoom();
+    await startRoom(room);
+    const sender = await connectRoom(room, connections);
+    const peer = await connectRoom(room, connections, createConnection("peer"));
+    await room.onMessage(
+      sender as never,
+      clientText(
+        sender,
+        operationMessage({
+          operation: {
+            type: "set",
+            capability: "can-move",
+            elementId: "piece",
+            path: [],
+            value: { x: 0, y: 0 },
+            arrays: [],
+          },
+        }),
+      ),
+    );
+    sender.sent = [];
+    peer.sent = [];
+
+    await room.onMessage(
+      sender as never,
+      '[2,0,2,"can-move","piece",[0,"x",30],[0,"y",20]]',
+    );
+
+    expect(sender.sent).toEqual(["[2,2,0,2,2]"]);
+    expect(peer.sent).toEqual([
+      '[2,2,0,"can-move","piece",[0,"x",30],[0,"y",20]]',
+    ]);
+    await closeRoom(room, connections, sender);
+    await closeRoom(room, connections, peer);
+    expect(persistedSnapshot().state["can-move"].piece).toEqual({
+      x: 30,
+      y: 20,
+    });
+    expect(persistedSnapshot().lastMutationIds).toEqual({ "client-1": 3 });
+  });
+
+  test("skips the operations of a frame it already applied and applies the rest", async () => {
+    const { room, connections } = createRoom();
+    await startRoom(room);
+    const sender = await connectRoom(room, connections);
+    const peer = await connectRoom(room, connections, createConnection("peer"));
+    await room.onMessage(sender as never, clientText(sender, operationMessage()));
+    sender.sent = [];
+    peer.sent = [];
+
+    await room.onMessage(
+      sender as never,
+      '[2,0,1,"can-play","counter",[0,[],{"count":1}],[5,"count",4]]',
+    );
+
+    expect(sender.sent).toEqual(["[2,2,0,2,1]"]);
+    expect(peer.sent).toEqual(['[2,2,0,"can-play","counter",[5,"count",4]]']);
+    await closeRoom(room, connections, sender);
+    await closeRoom(room, connections, peer);
+    expect(persistedSnapshot().state["can-play"].counter).toEqual({ count: 5 });
+  });
+
+  test("rejects one operation of a frame and still applies the others", async () => {
+    const { room, connections } = createRoom();
+    await startRoom(room);
+    const sender = await connectRoom(room, connections);
+    const peer = await connectRoom(room, connections, createConnection("peer"));
+    await room.onMessage(sender as never, clientText(sender, operationMessage()));
+    sender.sent = [];
+    peer.sent = [];
+
+    await room.onMessage(
+      sender as never,
+      '[2,0,2,"can-play","counter",[5,"count",1],[5,"missing",1],[5,"count",1]]',
+    );
+
+    expect(parsedMessages(sender)).toEqual([
+      expect.objectContaining({
+        type: "operation-rejected",
+        code: "invalid-operation",
+        clientId: "client-1",
+        mutationId: 3,
+      }),
+      {
+        type: "acknowledgement",
+        protocolVersion: 2,
+        sequence: 2,
+        generation: 0,
+        mutationId: 2,
+        count: 1,
+      },
+      {
+        type: "acknowledgement",
+        protocolVersion: 2,
+        sequence: 3,
+        generation: 0,
+        mutationId: 4,
+        count: 1,
+      },
+    ]);
+    expect(peer.sent).toEqual([
+      '[2,2,0,"can-play","counter",[5,"count",1],[5,"count",1]]',
+    ]);
+    await closeRoom(room, connections, sender);
+    await closeRoom(room, connections, peer);
+    expect(persistedSnapshot().state["can-play"].counter).toEqual({ count: 3 });
   });
 
   test("rejects an operation over the configured size limit", async () => {
@@ -417,7 +552,7 @@ describe("PartyServerV2 protocol", () => {
       },
     });
 
-    await room.onMessage(connection as never, clientText(message));
+    await room.onMessage(connection as never, clientText(connection, message));
 
     expect(parsedMessages(connection)).toEqual([
       expect.objectContaining({ code: "size-limit", sequence: 0 }),
@@ -428,7 +563,7 @@ describe("PartyServerV2 protocol", () => {
     const { room } = createRoom();
     const connection = createConnection();
 
-    await room.onMessage(connection as never, clientText(operationMessage()));
+    await room.onMessage(connection as never, clientText(connection, operationMessage()));
 
     expect(parsedMessages(connection)).toEqual([
       expect.objectContaining({ code: "room-unavailable", sequence: 0 }),
@@ -471,13 +606,13 @@ describe("PartyServerV2 protocol", () => {
 
     await room.onMessage(
       connection as never,
-      clientText({
+      clientText(connection, {
         type: "presence-update",
         channel: "status",
         value: "here",
       }),
     );
-    await room.onMessage(connection as never, clientText(operationMessage()));
+    await room.onMessage(connection as never, clientText(connection, operationMessage()));
     await closeRoom(room, connections, connection);
 
     expect(parsedMessages(connection)).toContainEqual(
@@ -503,7 +638,7 @@ describe("PartyServerV2 protocol", () => {
     try {
       await startRoom(room);
       const connection = await connectRoom(room, connections);
-      await room.onMessage(connection as never, clientText(operationMessage()));
+      await room.onMessage(connection as never, clientText(connection, operationMessage()));
       expect(parsedMessages(connection)).toContainEqual(
         expect.objectContaining({ code: "room-unavailable" }),
       );
@@ -537,12 +672,13 @@ describe("PartyServerV2 protocol", () => {
       connection.sent = [];
       await room.onMessage(
         connection as never,
-        clientText(operationMessage({ mutationId: 2 })),
+        clientText(connection, operationMessage({ mutationId: 2 })),
       );
       expect(parsedMessages(connection)).toContainEqual(
         expect.objectContaining({
-          type: "operation",
-          payload: expect.objectContaining({ sequence: 5, mutationId: 2 }),
+          type: "acknowledgement",
+          sequence: 5,
+          mutationId: 2,
         }),
       );
       await closeRoom(room, connections, connection);
@@ -562,7 +698,7 @@ describe("PartyServerV2 protocol", () => {
     const { room, connections } = createRoom();
     await startRoom(room);
     const connection = await connectRoom(room, connections);
-    await room.onMessage(connection as never, clientText(operationMessage()));
+    await room.onMessage(connection as never, clientText(connection, operationMessage()));
 
     await closeRoom(room, connections, connection);
 
@@ -623,7 +759,7 @@ describe("PartyServerV2 protocol", () => {
     await startRoom(room);
     upsertCalls = [];
     const connection = await connectRoom(room, connections);
-    await room.onMessage(connection as never, clientText(operationMessage()));
+    await room.onMessage(connection as never, clientText(connection, operationMessage()));
 
     await closeRoom(room, connections, connection);
 
@@ -641,7 +777,7 @@ describe("PartyServerV2 protocol", () => {
     const firstConnection = await connectRoom(first.room, first.connections);
     await first.room.onMessage(
       firstConnection as never,
-      clientText(operationMessage()),
+      clientText(firstConnection, operationMessage()),
     );
     await closeRoom(first.room, first.connections, firstConnection);
 
@@ -655,7 +791,7 @@ describe("PartyServerV2 protocol", () => {
     replayConnection.sent = [];
     await restarted.room.onMessage(
       replayConnection as never,
-      clientText(operationMessage()),
+      clientText(replayConnection, operationMessage()),
     );
     await closeRoom(restarted.room, restarted.connections, replayConnection);
 
@@ -674,7 +810,7 @@ describe("PartyServerV2 play events", () => {
     const sender = await connectRoom(
       room,
       connections,
-      createConnection("sender"),
+      createConnection("client-1"),
     );
     const peer = await connectRoom(room, connections, createConnection("peer"));
     sender.sent = [];
@@ -682,7 +818,7 @@ describe("PartyServerV2 play events", () => {
 
     await room.onMessage(
       sender as never,
-      clientText({
+      clientText(sender, {
         type: "play-event",
         protocolVersion: 2,
         event: { type: "confetti", eventPayload: { color: "red" } },
@@ -710,7 +846,7 @@ describe("PartyServerV2 play events", () => {
 
     await room.onMessage(
       connection as never,
-      clientText({
+      clientText(connection, {
         type: "play-event",
         protocolVersion: 2,
         event: { type: "operation" },
@@ -729,7 +865,7 @@ describe("PartyServerV2 play events", () => {
     const sender = await connectRoom(
       room,
       connections,
-      createConnection("sender"),
+      createConnection("client-1"),
     );
     const peer = await connectRoom(room, connections, createConnection("peer"));
     sender.sent = [];
@@ -737,7 +873,7 @@ describe("PartyServerV2 play events", () => {
 
     await room.onMessage(
       sender as never,
-      clientText({ type: "play-event", protocolVersion: 2, event: {} }),
+      clientText(sender, { type: "play-event", protocolVersion: 2, event: {} }),
     );
 
     expect(parsedMessages(sender)).toEqual([
@@ -759,7 +895,7 @@ describe("PartyServerV2 play events", () => {
       const sender = await connectRoom(
         room,
         connections,
-        createConnection("sender"),
+        createConnection("client-1"),
       );
       const peer = await connectRoom(
         room,
@@ -771,7 +907,7 @@ describe("PartyServerV2 play events", () => {
 
       await room.onMessage(
         sender as never,
-        clientText({
+        clientText(sender, {
           type: "play-event",
           protocolVersion: 2,
           event: { type: "confetti", eventPayload: "x".repeat(500) },
@@ -814,7 +950,7 @@ describe("PartyServerV2 saved array identities", () => {
     const connection = await connectRoom(room, connections);
     await room.onMessage(
       connection as never,
-      clientText(
+      clientText(connection, 
         operationMessage({
           operation: {
             type: "set",
@@ -866,7 +1002,7 @@ describe("PartyServerV2 saved array identities", () => {
     reloadedConnection.sent = [];
     await reloaded.room.onMessage(
       reloadedConnection as never,
-      clientText(
+      clientText(reloadedConnection, 
         operationMessage({
           mutationId: 2,
           operation: {
@@ -882,7 +1018,7 @@ describe("PartyServerV2 saved array identities", () => {
     );
     await reloaded.room.onMessage(
       reloadedConnection as never,
-      clientText(
+      clientText(reloadedConnection, 
         operationMessage({
           mutationId: 3,
           operation: {
@@ -898,7 +1034,7 @@ describe("PartyServerV2 saved array identities", () => {
 
     expect(
       parsedMessages(reloadedConnection).map((message) => message.type),
-    ).toEqual(["operation", "operation"]);
+    ).toEqual(["acknowledgement", "acknowledgement"]);
     await closeRoom(reloaded.room, reloaded.connections, reloadedConnection);
     expect(persistedSnapshot().state).toEqual({
       "can-play": {
@@ -926,7 +1062,7 @@ describe("PartyServerV2 element deletion", () => {
     const connection = await connectRoom(room, connections);
     await room.onMessage(
       connection as never,
-      clientText(
+      clientText(connection, 
         operationMessage({
           operation: {
             type: "set",
@@ -943,7 +1079,7 @@ describe("PartyServerV2 element deletion", () => {
 
     await room.onMessage(
       connection as never,
-      clientText(
+      clientText(connection, 
         operationMessage({
           mutationId: 2,
           operation: {
@@ -958,11 +1094,9 @@ describe("PartyServerV2 element deletion", () => {
 
     expect(parsedMessages(connection)).toEqual([
       expect.objectContaining({
-        type: "operation",
-        payload: expect.objectContaining({
-          sequence: 2,
-          operation: expect.objectContaining({ type: "delete-element" }),
-        }),
+        type: "acknowledgement",
+        sequence: 2,
+        mutationId: 2,
       }),
     ]);
     await closeRoom(room, connections, connection);
@@ -993,7 +1127,7 @@ describe("PartyServerV2 element deletion", () => {
 
     await room.onMessage(
       connection as never,
-      clientText(
+      clientText(connection, 
         operationMessage({
           operation: {
             type: "delete-element",
@@ -1006,7 +1140,7 @@ describe("PartyServerV2 element deletion", () => {
     );
 
     expect(parsedMessages(connection)).toEqual([
-      expect.objectContaining({ type: "operation" }),
+      expect.objectContaining({ type: "acknowledgement" }),
     ]);
     await closeRoom(room, connections, connection);
   });
@@ -1040,10 +1174,14 @@ describe("PartyServerV2 forgotten clients", () => {
     try {
       const { room, connections } = createRoom();
       await startRoom(room);
-      const connection = await connectRoom(room, connections);
+      const connection = await connectRoom(
+        room,
+        connections,
+        createConnection("new-client"),
+      );
       await room.onMessage(
         connection as never,
-        clientText(operationMessage({ clientId: "new-client" })),
+        clientText(connection, operationMessage({ clientId: "new-client" })),
       );
       await closeRoom(room, connections, connection);
     } finally {
@@ -1060,10 +1198,14 @@ describe("PartyServerV2 forgotten clients", () => {
     try {
       const { room, connections } = createRoom();
       await startRoom(room);
-      const connection = await connectRoom(room, connections);
+      const connection = await connectRoom(
+        room,
+        connections,
+        createConnection("new-client"),
+      );
       await room.onMessage(
         connection as never,
-        clientText(operationMessage({ clientId: "new-client" })),
+        clientText(connection, operationMessage({ clientId: "new-client" })),
       );
       await closeRoom(room, connections, connection);
     } finally {
@@ -1085,7 +1227,7 @@ describe("PartyServerV2 forgotten clients", () => {
       const idle = await connectRoom(
         room,
         connections,
-        createConnection("idle"),
+        createConnection("idle-client"),
       );
       const active = await connectRoom(
         room,
@@ -1094,7 +1236,7 @@ describe("PartyServerV2 forgotten clients", () => {
       );
       await room.onMessage(
         idle as never,
-        clientText(operationMessage({ clientId: "idle-client" })),
+        clientText(idle, operationMessage({ clientId: "idle-client" })),
       );
       await closeRoom(room, connections, active);
 
@@ -1102,11 +1244,11 @@ describe("PartyServerV2 forgotten clients", () => {
       const returning = await connectRoom(
         room,
         connections,
-        createConnection("returning"),
+        createConnection("returning-client"),
       );
       await room.onMessage(
         returning as never,
-        clientText(
+        clientText(returning, 
           operationMessage({
             clientId: "returning-client",
             operation: {
@@ -1143,7 +1285,11 @@ describe("PartyServerV2 forgotten clients", () => {
     try {
       const { room, connections } = createRoom();
       await startRoom(room);
-      const connection = await connectRoom(room, connections);
+      const connection = await connectRoom(
+        room,
+        connections,
+        createConnection("new-client"),
+      );
       expect(parsedMessages(connection)).toContainEqual(
         expect.objectContaining({
           type: "snapshot",
@@ -1155,7 +1301,7 @@ describe("PartyServerV2 forgotten clients", () => {
       );
       await room.onMessage(
         connection as never,
-        clientText(operationMessage({ clientId: "new-client" })),
+        clientText(connection, operationMessage({ clientId: "new-client" })),
       );
       await closeRoom(room, connections, connection);
     } finally {

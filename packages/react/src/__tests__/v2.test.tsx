@@ -40,10 +40,15 @@ class FakeWebSocket extends EventTarget {
   binaryType = "blob";
   options: Record<string, unknown>;
   readonly url: string;
+  readonly id: string;
 
   constructor(url: string) {
     super();
     this.url = url;
+    // PartySocket puts the connection id in the `_pk` query parameter.
+    const id = new URL(url).searchParams.get("_pk");
+    if (id === null) throw new Error(`Socket URL has no connection id: ${url}`);
+    this.id = id;
     this.options = {
       host: new URL(url).host,
       party: url.includes("/parties/v2/") ? "v2" : "unknown",
@@ -72,11 +77,12 @@ class FakeWebSocket extends EventTarget {
   }
 
   receive(data: unknown): void {
-    this.dispatchEvent(
-      new MessageEvent("message", {
-        data: encodeServerMessage(data as ServerToClientMessage),
-      }),
-    );
+    for (const text of encodeServerMessage(
+      data as ServerToClientMessage,
+      this.id,
+    )) {
+      this.dispatchEvent(new MessageEvent("message", { data: text }));
+    }
   }
 }
 
@@ -93,6 +99,7 @@ const { resetPlayHTML } = await import("playhtml");
 const originalWebSocket = globalThis.WebSocket;
 
 type TestSocket = {
+  id: string;
   options: Record<string, unknown>;
   sent: string[];
   receive(message: ServerToClientMessage): void;
@@ -190,9 +197,12 @@ function flushClientMessages(
 ): number {
   const messages = socket.sent
     .slice(offset)
-    .map(
+    .flatMap(
       (message) =>
-        expandClientMessage(JSON.parse(message)) as ClientToServerMessage,
+        expandClientMessage(
+          JSON.parse(message),
+          socket.id,
+        ) as ClientToServerMessage[],
     );
   for (const message of messages) {
     const response = server.receive(message);

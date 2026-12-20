@@ -17,8 +17,9 @@ function randomUrlSafeId(length: number): string {
 
 /**
  * Returns a random id for one client: 12 URL-safe characters, 72 random
- * bits. A client id is sent with every operation, so it is kept short. It
- * only has to be unique among the clients a room has heard from recently.
+ * bits. A client id names the client's connection and is saved with the
+ * room, so it is kept short. It only has to be unique among the clients a
+ * room has heard from recently.
  */
 export function randomClientId(): string {
   return randomUrlSafeId(CLIENT_ID_LENGTH);
