@@ -1,13 +1,11 @@
 // ABOUTME: Covers Worker event ingestion against the Supabase write boundary.
-// ABOUTME: Verifies event validation, upserts that avoid returning rows, and deferred metadata history writes.
+// ABOUTME: Verifies event validation, the ingest_collection_events write, and deferred metadata history writes.
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../lib/supabase';
 
-const collectionEvents = {
-  upsert: vi.fn(),
-  select: vi.fn(),
-};
+/** Receives each batch passed to ingest_collection_events. */
+const ingestRpc = vi.fn();
 
 const metadataHistoryRpc = vi.fn();
 
@@ -21,15 +19,15 @@ const participants = {
 vi.mock('../lib/supabase', () => ({
   createSupabaseClient: vi.fn(() => ({
     from: vi.fn((table: string) => {
-      if (table === 'collection_events') {
-        return collectionEvents;
-      }
       if (table === 'participants') {
         return participants;
       }
       throw new Error(`Unexpected table: ${table}`);
     }),
-    rpc: metadataHistoryRpc,
+    rpc: (name: string, args: Record<string, unknown>) =>
+      name === 'ingest_collection_events'
+        ? ingestRpc(args.p_events)
+        : metadataHistoryRpc(name, args),
   })),
 }));
 
@@ -121,20 +119,14 @@ function makeNavigationEvent(
 
 describe('handleIngest', () => {
   beforeEach(() => {
-    collectionEvents.upsert.mockReset();
-    collectionEvents.select.mockReset();
+    ingestRpc.mockReset();
     metadataHistoryRpc.mockReset();
     participants.select.mockReset();
     participants.in.mockReset();
     waitUntil.mockClear();
     backgroundWork.length = 0;
 
-    collectionEvents.upsert.mockReturnValue({
-      data: null,
-      error: null,
-      select: collectionEvents.select,
-    });
-    collectionEvents.select.mockResolvedValue({ data: [{ id: 'event-1' }], error: null });
+    ingestRpc.mockResolvedValue({ data: 1, error: null });
 
     metadataHistoryRpc.mockResolvedValue({ data: true, error: null });
     participants.select.mockReturnValue(participants);
@@ -143,26 +135,19 @@ describe('handleIngest', () => {
     ingestRateLimit.mockResolvedValue({ success: true });
   });
 
-  it('accepts event upserts without selecting inserted row ids', async () => {
+  it('stores the batch through ingest_collection_events', async () => {
     const event = makeNavigationEvent('event-1');
 
     const res = await handleIngest(makeRequest([event]), ENV, CTX);
 
     expect(res.status).toBe(200);
-    expect(collectionEvents.upsert).toHaveBeenCalledWith(
-      [
-        expect.objectContaining({
-          id: 'event-1',
-          participant_id: 'pid',
-          session_id: 'sid',
-        }),
-      ],
-      {
-        onConflict: 'id',
-        ignoreDuplicates: true,
-      },
-    );
-    expect(collectionEvents.select).not.toHaveBeenCalled();
+    expect(ingestRpc).toHaveBeenCalledWith([
+      expect.objectContaining({
+        id: 'event-1',
+        participant_id: 'pid',
+        session_id: 'sid',
+      }),
+    ]);
     // One deferred write for page metadata, one for the live broadcast.
     expect(waitUntil).toHaveBeenCalledTimes(2);
     await expect(res.json()).resolves.toEqual({
@@ -293,7 +278,7 @@ describe('handleIngest', () => {
     await expect(res.json()).resolves.toEqual({
       error: 'Invalid meta.url at index 1: expected an http(s) or file URL',
     });
-    expect(collectionEvents.upsert).not.toHaveBeenCalled();
+    expect(ingestRpc).not.toHaveBeenCalled();
   });
 
   it('accepts http, https, and file page URLs', async () => {
@@ -318,7 +303,7 @@ describe('handleIngest', () => {
     await expect(res.json()).resolves.toEqual({
       error: 'Invalid ts at index 0: expected epoch milliseconds',
     });
-    expect(collectionEvents.upsert).not.toHaveBeenCalled();
+    expect(ingestRpc).not.toHaveBeenCalled();
   });
 
   it('rejects a null entry with a 400 instead of a 500', async () => {
@@ -355,7 +340,7 @@ describe('handleIngest', () => {
     expect(res.status).toBe(429);
     expect(res.headers.get('Retry-After')).toBe('60');
     expect(res.headers.get('Access-Control-Allow-Origin')).toBe('*');
-    expect(collectionEvents.upsert).not.toHaveBeenCalled();
+    expect(ingestRpc).not.toHaveBeenCalled();
   });
 
   it('accepts the batch when the rate limiter itself fails', async () => {
@@ -365,7 +350,7 @@ describe('handleIngest', () => {
     const res = await handleIngest(makeRequest([makeNavigationEvent('event-1')]), ENV, CTX);
 
     expect(res.status).toBe(200);
-    expect(collectionEvents.upsert).toHaveBeenCalledTimes(1);
+    expect(ingestRpc).toHaveBeenCalledTimes(1);
     warn.mockRestore();
   });
 
@@ -382,7 +367,7 @@ describe('handleIngest', () => {
     const res = await handleIngest(request, ENV, CTX);
 
     expect(res.status).toBe(413);
-    expect(collectionEvents.upsert).not.toHaveBeenCalled();
+    expect(ingestRpc).not.toHaveBeenCalled();
   });
 
   it('refuses a streamed body without a length once it passes the byte cap', async () => {
@@ -408,7 +393,7 @@ describe('handleIngest', () => {
     const res = await handleIngest(request, ENV, CTX);
 
     expect(res.status).toBe(413);
-    expect(collectionEvents.upsert).not.toHaveBeenCalled();
+    expect(ingestRpc).not.toHaveBeenCalled();
   });
 
   it('accepts a full 500-event batch on long URLs well under the byte cap', async () => {
@@ -438,7 +423,7 @@ describe('handleIngest', () => {
     const res = await handleIngest(makeRequest([event]), ENV, CTX);
 
     expect(res.status).toBe(200);
-    const [rows] = collectionEvents.upsert.mock.calls[0];
+    const [rows] = ingestRpc.mock.calls[0];
     expect(rows[0].data).toEqual({
       sequence: [{ action: 'type', text: 'hi \u2588\uFFFD there', timestamp: 0 }],
     });
@@ -461,7 +446,7 @@ describe('handleIngest', () => {
     await expect(res.json()).resolves.toEqual({
       error: `Invalid event at index 0: nested deeper than ${MAX_EVENT_DEPTH} levels`,
     });
-    expect(collectionEvents.upsert).not.toHaveBeenCalled();
+    expect(ingestRpc).not.toHaveBeenCalled();
   });
 
   it('answers 400, not 500, for a body that is not JSON', async () => {
