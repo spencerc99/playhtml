@@ -165,6 +165,19 @@ describe("packField", () => {
     expect(more.height).toBeGreaterThan(first.height);
   });
 
+  it("keeps a group's placed scraps still when more of it is packed", () => {
+    // One group that runs across the join between two blocks.
+    const grouped = { ...field, visitOf: () => 0, sizeBlock: 120 };
+    const items = mixed(240);
+    const first = packField(items.slice(0, 120), grouped);
+    const more = packField(items, grouped);
+    const placed = (scraps: PackedScrap[]) =>
+      new Map(scraps.map((scrap) => [scrap.item.key, scrap]));
+    const before = placed(first.scraps);
+    const after = placed(more.scraps);
+    for (const [key, scrap] of before) expect(after.get(key)).toEqual(scrap);
+  });
+
   it("keeps words at the size the page gives them", () => {
     const items = [heading(0, 1), ...mixed(30).slice(1)];
     const { scraps } = packField(items, {

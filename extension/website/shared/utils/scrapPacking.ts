@@ -49,6 +49,13 @@ export interface PackOptions {
    * other in the list. Defaults to the page they came from.
    */
   visitOf?: (item: ScrapItem) => string | number;
+  /**
+   * Placing scraps one at a time, a visit takes its biggest first. With
+   * `sizeBlock`, only scraps within the same run of that many in the list
+   * are reordered, so a visit that spans the end of one block keeps the
+   * spots it already has when the next block is packed onto it.
+   */
+  sizeBlock?: number;
 }
 
 export const DEFAULT_PACK_OPTIONS: Omit<
@@ -467,12 +474,22 @@ function packPieces(
   let height = 0;
   const halfGap = options.gap / 2;
 
+  const block = options.sizeBlock ?? Infinity;
+  let start = 0;
   for (const visitItems of groupVisits(items, options.visitOf)) {
     const visit = visits.length;
     const tag = visit + 1;
+    const first = start;
+    start += visitItems.length;
     const sized = visitItems
-      .map((item) => ({ item, ...drawnSize(item, options) }))
-      .sort((a, b) => b.width * b.height - a.width * a.height);
+      .map((item, index) => ({
+        item,
+        block: Math.floor((first + index) / block),
+        ...drawnSize(item, options),
+      }))
+      .sort(
+        (a, b) => a.block - b.block || b.width * b.height - a.width * a.height,
+      );
     let bounds: {
       left: number;
       top: number;
@@ -715,6 +732,12 @@ export interface FieldOptions {
   visitOf?: PackOptions["visitOf"];
   /** Space between one visit and the next, when groups need room to show. */
   visitGap?: number;
+  /**
+   * How many scraps the caller adds at a time. Packing a longer list then
+   * leaves every scrap of the shorter one where it was, even inside a visit
+   * that runs across the join.
+   */
+  sizeBlock?: number;
   wordSize?: PackOptions["wordSize"];
   measureText?: PackOptions["measureText"];
 }
@@ -751,6 +774,7 @@ export function packField(
     gap: FIELD_GAP,
     visitGap: options.visitGap ?? FIELD_VISIT_GAP,
     visitOf: options.visitOf,
+    sizeBlock: options.sizeBlock,
     wordSize: options.wordSize,
     measureText: options.measureText,
   });
