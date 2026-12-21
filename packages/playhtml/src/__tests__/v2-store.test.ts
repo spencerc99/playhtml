@@ -24,6 +24,7 @@ import {
   packSnapshot,
 } from "@playhtml/common";
 import { V2Store, type V2StoreTransport } from "../v2/store";
+import { UPDATE_SEND_INTERVAL_MS } from "../updateCoalescer";
 import {
   V2Transport,
   type ReceivedSnapshotMessage,
@@ -194,7 +195,7 @@ const element = <Value>(snapshot: RoomSnapshot, elementId: string): Value =>
   snapshot.state.play[elementId] as Value;
 
 const waitForOutgoingFlush = (): Promise<void> =>
-  new Promise((resolve) => setTimeout(resolve, 20));
+  new Promise((resolve) => setTimeout(resolve, UPDATE_SEND_INTERVAL_MS + 20));
 
 class FakeSocket implements V2Socket {
   readyState = WebSocket.CONNECTING;
@@ -474,7 +475,7 @@ describe("V2Store", () => {
     expect(secondListener).toHaveBeenCalledTimes(1);
   });
 
-  it("replaces only consecutive unsent sets to the same path", async () => {
+  it("replaces a waiting set to the same path when no later write depends on it", async () => {
     vi.useFakeTimers();
     try {
       const { store, transport } = createStore();
@@ -511,12 +512,14 @@ describe("V2Store", () => {
           draft.count = 4;
         },
       );
-      expect(afterOtherPath.mutationId).not.toBe(first.mutationId);
+      // A write to another element does not depend on this one's order.
+      expect(afterOtherPath.mutationId).toBe(first.mutationId);
 
       store.mutate<{ count: number }>("play", "second", (draft) => {
         draft.count += 1;
       });
-      expect(store.getPendingOperations()).toHaveLength(4);
+      // The increment is not a set, so it waits as its own operation.
+      expect(store.getPendingOperations()).toHaveLength(3);
 
       // The queue flushes on a microtask (one send per synchronous burst).
       await Promise.resolve();
@@ -532,6 +535,81 @@ describe("V2Store", () => {
       expect(afterFlush.mutationId).toBeGreaterThan(
         transport.sent.at(-1)?.mutationId ?? 0,
       );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps one waiting set per field when writes to two fields alternate", () => {
+    type Point = { x: number; y: number };
+    const snapshot = initialSnapshot();
+    snapshot.state.play.second = { x: 0, y: 0 };
+    const { store } = createStore(new StoreTransport(), snapshot);
+    for (const step of [1, 2, 3]) {
+      store.mutate<Point>("play", "second", (draft) => {
+        draft.x = step;
+      });
+      store.mutate<Point>("play", "second", (draft) => {
+        draft.y = step * 10;
+      });
+    }
+
+    expect(
+      store.getPendingOperations().map(({ operation }) => operation),
+    ).toEqual([
+      expect.objectContaining({ type: "set", path: ["x"], value: 3 }),
+      expect.objectContaining({ type: "set", path: ["y"], value: 30 }),
+    ]);
+  });
+
+  it("does not replace a waiting set when a later write is inside it", () => {
+    type Nested = { nested: { a: number } };
+    const snapshot = initialSnapshot();
+    snapshot.state.play.second = { nested: { a: 0 } };
+    const { store } = createStore(new StoreTransport(), snapshot);
+    store.mutate<Nested>("play", "second", (draft) => {
+      draft.nested = { a: 1 };
+    });
+    store.mutate<Nested>("play", "second", (draft) => {
+      draft.nested.a = 2;
+    });
+    store.mutate<Nested>("play", "second", (draft) => {
+      draft.nested = { a: 3 };
+    });
+
+    expect(store.getPendingOperations()).toHaveLength(3);
+  });
+
+  it("sends the first write right away, then one message per send interval", async () => {
+    vi.useFakeTimers();
+    try {
+      const { store, transport } = createStore();
+      const write = (count: number) =>
+        store.mutate<{ count: number }>("play", "second", (draft) => {
+          draft.count = count;
+        });
+
+      write(1);
+      await Promise.resolve();
+      expect(transport.sent).toHaveLength(1);
+
+      write(2);
+      write(3);
+      await Promise.resolve();
+      vi.advanceTimersByTime(UPDATE_SEND_INTERVAL_MS - 1);
+      expect(transport.sent).toHaveLength(1);
+
+      vi.advanceTimersByTime(1);
+      expect(transport.sent).toHaveLength(2);
+      expect(transport.sent[1].operation).toEqual(
+        expect.objectContaining({ type: "set", value: 3 }),
+      );
+
+      write(4);
+      store.flushOutgoing();
+      expect(transport.sent).toHaveLength(3);
+      vi.advanceTimersByTime(UPDATE_SEND_INTERVAL_MS);
+      expect(transport.sent).toHaveLength(3);
     } finally {
       vi.useRealTimers();
     }

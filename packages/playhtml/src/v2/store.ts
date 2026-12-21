@@ -23,6 +23,7 @@ import {
   type MutationCallback,
 } from "@playhtml/common";
 import type { ReceivedSnapshotMessage } from "./transport";
+import { UPDATE_SEND_INTERVAL_MS } from "../updateCoalescer";
 
 export type V2StoreTransport = {
   send(messages: readonly ClientOperationMessage[]): void;
@@ -85,6 +86,14 @@ const valuesEqual = (left: unknown, right: unknown): boolean => {
   return true;
 };
 
+const pathsOverlap = (
+  left: ClientOperationMessage["operation"]["path"],
+  right: ClientOperationMessage["operation"]["path"],
+): boolean => {
+  const shared = Math.min(left.length, right.length);
+  return pathsEqual(left.slice(0, shared), right.slice(0, shared));
+};
+
 const pathsEqual = (
   left: ClientOperationMessage["operation"]["path"],
   right: ClientOperationMessage["operation"]["path"],
@@ -143,6 +152,8 @@ export class V2Store {
   private pending: ClientOperationMessage[] = [];
   private outgoing: ClientOperationMessage[] = [];
   private outgoingFlushScheduled = false;
+  private outgoingTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastSentAt = -Infinity;
   private readonly echoWaitElementIds: Set<string>;
   private readonly echoWaitMutationIds = new Set<number>();
   private readonly transport: V2StoreTransport;
@@ -469,21 +480,18 @@ export class V2Store {
   private queueOperation(
     operation: ClientOperationMessage["operation"],
   ): ClientOperationMessage {
-    const queued = this.outgoing.at(-1);
-    if (
-      operation.type === "set" &&
-      queued?.operation.type === "set" &&
-      queued.operation.capability === operation.capability &&
-      queued.operation.elementId === operation.elementId &&
-      pathsEqual(queued.operation.path, operation.path)
-    ) {
-      const replacement = { ...queued, operation };
-      this.outgoing[this.outgoing.length - 1] = replacement;
-      const pendingIndex = this.pending.findIndex(
-        (message) => message.mutationId === queued.mutationId,
-      );
-      if (pendingIndex !== -1) this.pending[pendingIndex] = replacement;
-      return replacement;
+    if (operation.type === "set") {
+      const queuedIndex = this.findQueuedSetToReplace(operation);
+      if (queuedIndex !== -1) {
+        const queued = this.outgoing[queuedIndex];
+        const replacement = { ...queued, operation };
+        this.outgoing[queuedIndex] = replacement;
+        const pendingIndex = this.pending.findIndex(
+          (message) => message.mutationId === queued.mutationId,
+        );
+        if (pendingIndex !== -1) this.pending[pendingIndex] = replacement;
+        return replacement;
+      }
     }
 
     const message = {
@@ -500,20 +508,60 @@ export class V2Store {
     return message;
   }
 
-  // Flushes on a microtask rather than a timer: a timer quantizes a drag to
-  // the timer's real cadence (setTimeout(16) fires at 20-30ms with jitter),
-  // which viewers perceive as coarser motion than the input. A microtask
-  // still coalesces the writes of one synchronous burst (one send per input
-  // event), matching how v1 shipped updates.
+  // Finds a waiting set of the same value that this one can take the place
+  // of. Walking back from the newest waiting operation, sets on other parts of
+  // the element are skipped because their order does not matter; anything
+  // else on the element (a set on an overlapping path, an insert, a remove, a
+  // delete) depends on order, so the search stops there.
+  private findQueuedSetToReplace(
+    operation: Extract<ClientOperationMessage["operation"], { type: "set" }>,
+  ): number {
+    for (let index = this.outgoing.length - 1; index >= 0; index -= 1) {
+      const queued = this.outgoing[index].operation;
+      if (
+        queued.capability !== operation.capability ||
+        queued.elementId !== operation.elementId
+      ) {
+        continue;
+      }
+      if (queued.type !== "set") return -1;
+      if (pathsEqual(queued.path, operation.path)) return index;
+      if (pathsOverlap(queued.path, operation.path)) return -1;
+    }
+    return -1;
+  }
+
+  // Sends the first change of a burst on a microtask, so the writes of one
+  // input event share a message, then at most one message per
+  // UPDATE_SEND_INTERVAL_MS. A set that is still waiting is replaced by a
+  // newer set of the same value, so a drag sends its latest position each
+  // interval rather than every step.
   private scheduleOutgoingFlush(): void {
     if (this.outgoing.length === 0 || this.outgoingFlushScheduled) return;
     this.outgoingFlushScheduled = true;
+    const wait = this.lastSentAt + UPDATE_SEND_INTERVAL_MS - this.now();
+    if (wait > 0) {
+      this.outgoingTimer = setTimeout(() => this.flushOutgoing(), wait);
+      return;
+    }
     queueMicrotask(() => {
-      this.outgoingFlushScheduled = false;
-      const outgoing = this.outgoing;
-      this.outgoing = [];
-      this.transport.send(outgoing);
+      if (!this.outgoingFlushScheduled || this.outgoingTimer !== null) return;
+      this.flushOutgoing();
     });
+  }
+
+  /** Sends every waiting operation now. */
+  flushOutgoing(): void {
+    if (this.outgoingTimer !== null) {
+      clearTimeout(this.outgoingTimer);
+      this.outgoingTimer = null;
+    }
+    this.outgoingFlushScheduled = false;
+    if (this.outgoing.length === 0) return;
+    const outgoing = this.outgoing;
+    this.outgoing = [];
+    this.lastSentAt = this.now();
+    this.transport.send(outgoing);
   }
 
   // With a changedKeys set (single-op paths), only those elements' listeners

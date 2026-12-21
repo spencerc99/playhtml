@@ -263,6 +263,21 @@ const v2ElementLocalCopy = new Map<
 const v2PageDataChannels = new Set<V2PageDataChannel<unknown>>();
 let mainUpdateCoalescer: UpdateCoalescer | null = null;
 let flushesUpdatesOnPageHide = false;
+
+// Sends changes still waiting for the next batch before the page goes away
+// or is hidden; hidden tabs throttle the batch timer for up to a minute.
+function flushUpdatesOnPageHide(): void {
+  if (flushesUpdatesOnPageHide || typeof window === "undefined") return;
+  flushesUpdatesOnPageHide = true;
+  const flush = () => {
+    mainUpdateCoalescer?.flush();
+    v2Store?.flushOutgoing();
+  };
+  window.addEventListener("pagehide", flush);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") flush();
+  });
+}
 let cursorClient: CursorClientAwareness | null = null;
 // Pages without cursors never download the cursor client. Callers load it
 // before changing any state, so building cursors stays synchronous and a
@@ -1186,16 +1201,7 @@ function buildMainProvider(args: {
 
   yprovider = new YProvider(partykitHost, room, doc, { params });
   mainUpdateCoalescer = coalesceProviderUpdates(yprovider as any);
-  if (!flushesUpdatesOnPageHide && typeof window !== "undefined") {
-    flushesUpdatesOnPageHide = true;
-    // Send changes still waiting for the next batch before the page goes
-    // away or is hidden; hidden tabs throttle the batch timer for up to a
-    // minute.
-    window.addEventListener("pagehide", () => mainUpdateCoalescer?.flush());
-    document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "hidden") mainUpdateCoalescer?.flush();
-    });
-  }
+  flushUpdatesOnPageHide();
   yprovider.on("error", () => {
     onError?.();
   });
@@ -1281,6 +1287,7 @@ function teardownV2Connection(): void {
   v2TransportStatusUnsubscribe = null;
   v2TransportPlayEventUnsubscribe?.();
   v2TransportPlayEventUnsubscribe = null;
+  v2Store?.flushOutgoing();
   v2Transport?.close();
   v2Transport = null;
   v2Store = null;
@@ -1328,6 +1335,7 @@ async function buildV2Connection(args: {
           });
           transport.setGeneration(message.generation);
           v2StoreStatusUnsubscribe = v2Store.subscribeStatus(reportV2Status);
+          flushUpdatesOnPageHide();
           transition({ type: "providerSynced" });
           resolve();
         } else {

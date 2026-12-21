@@ -1,6 +1,7 @@
 // ABOUTME: Verifies opt-in version 2 initialization through real element handlers.
 // ABOUTME: Uses an in-process operation server behind the test PartySocket.
 
+import { UPDATE_SEND_INTERVAL_MS } from "../updateCoalescer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ClientToServerMessage,
@@ -134,7 +135,7 @@ function flushClientMessages(
 }
 
 const waitForOutgoingFlush = (): Promise<void> =>
-  new Promise((resolve) => setTimeout(resolve, 20));
+  new Promise((resolve) => setTimeout(resolve, UPDATE_SEND_INTERVAL_MS + 20));
 
 const waitForAnimationFrame = (): Promise<void> =>
   new Promise((resolve) => requestAnimationFrame(() => resolve()));

@@ -229,8 +229,13 @@ value holds no array.
 
 One `setData` call can change several fields, and each changed field is its
 own operation. The client sends all the operations it has waiting for one
-element in one frame, so a drag step that moves `x` and `y` is one message,
-not two. The operations in a frame have consecutive mutation numbers, and
+element in one frame, so a write that changes `x` and `y` is one message,
+not two. The client sends its first waiting change right away and then at
+most one batch every 50 ms, the same pace as version 1. A `set` that is
+still waiting is replaced by a newer `set` to the same path, unless a later
+waiting operation on that element depends on its order, so a drag sends its
+latest position each interval instead of every step. Waiting changes are
+sent at once when the page is hidden or closed. The operations in a frame have consecutive mutation numbers, and
 the server gives them consecutive sequence numbers, so a frame carries only
 the first of each. The server applies a frame's operations one after another
 without waiting on anything in between, which is what keeps the sequence
