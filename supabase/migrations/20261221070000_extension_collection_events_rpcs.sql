@@ -11,6 +11,23 @@
 -- is planned with its real filter values: an optional filter that is absent adds
 -- no condition, and the planner picks the index that fits the filters present.
 
+-- collection_events' AFTER INSERT trigger names daily_counts without a schema, so
+-- it fails inside any function that runs with an empty search_path, as these do.
+-- It now names the schema and sets its own search_path, and counts the same way.
+CREATE OR REPLACE FUNCTION public.increment_daily_count()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = ''
+AS $$
+BEGIN
+  INSERT INTO public.daily_counts (day, type, count)
+  VALUES (date_trunc('day', NEW.ts)::date, NEW.type, 1)
+  ON CONFLICT (day, type)
+  DO UPDATE SET count = public.daily_counts.count + 1;
+  RETURN NEW;
+END;
+$$;
+
 -- Stores one ingest batch. Duplicate ids, including repeats inside the batch, are
 -- skipped as the upsert with ignoreDuplicates skipped them. Missing keys are stored
 -- as NULL. Returns how many rows were new.

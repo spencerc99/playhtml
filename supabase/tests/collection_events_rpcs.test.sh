@@ -36,7 +36,7 @@ assert_equals() {
   fi
 }
 
-run_sql "create role anon nologin; create role authenticated nologin; create role service_role nologin" >/dev/null
+run_sql "do \$\$ begin if not exists (select 1 from pg_roles where rolname = 'anon') then create role anon nologin; end if; if not exists (select 1 from pg_roles where rolname = 'authenticated') then create role authenticated nologin; end if; if not exists (select 1 from pg_roles where rolname = 'service_role') then create role service_role nologin; end if; end \$\$" >/dev/null
 # The production shape, including the generated domain column and the indexes the reads use.
 run_sql "create table public.collection_events (
   id text primary key, type text not null, ts timestamptz not null,
@@ -46,6 +46,17 @@ run_sql "create table public.collection_events (
 run_sql "create index idx_events_ts on public.collection_events (ts desc);
   create index idx_events_type_ts_desc on public.collection_events (type, ts desc);
   create index idx_events_domain_type_ts on public.collection_events (domain, type, ts desc)" >/dev/null
+
+# daily_counts and its trigger as production defines them: the trigger function
+# names the table without a schema.
+run_sql "create table public.daily_counts (day date not null, type text not null, count integer not null default 0, primary key (day, type));
+  create function public.increment_daily_count() returns trigger language plpgsql as \$\$
+  begin
+    insert into daily_counts (day, type, count) values (date_trunc('day', new.ts)::date, new.type, 1)
+    on conflict (day, type) do update set count = daily_counts.count + 1;
+    return new;
+  end; \$\$;
+  create trigger trg_daily_count after insert on public.collection_events for each row execute function public.increment_daily_count()" >/dev/null
 
 apply_migration
 
@@ -61,6 +72,8 @@ assert_equals "2" "$(run_sql "select public.ingest_collection_events('$batch'::j
 # A retried batch stores nothing new.
 assert_equals "0" "$(run_sql "select public.ingest_collection_events('$batch'::jsonb)")"
 assert_equals "2" "$(run_sql "select count(*) from public.collection_events")"
+# Each new row is counted once, through the trigger, under the function's empty search_path.
+assert_equals "cursor:1,navigation:1" "$(run_sql "select string_agg(type || ':' || count, ',' order by type) from public.daily_counts")"
 # Fields arrive as given, the domain is derived, and missing keys are NULL.
 assert_equals "example.com|1024|768|UTC|0.5" "$(run_sql "select domain || '|' || viewport_width || '|' || viewport_height || '|' || timezone || '|' || (data->>'x') from public.collection_events where id = 'a'")"
 assert_equals "t" "$(run_sql "select url is null and viewport_width is null and timezone is null from public.collection_events where id = 'b'")"
