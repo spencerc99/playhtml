@@ -310,6 +310,10 @@ describe("React version 2 integration", () => {
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "1" })).toBeInTheDocument();
     });
+    // The second edit waits for the next send interval.
+    await waitFor(() => {
+      expect(socket.sent.length).toBeGreaterThan(sentCount);
+    });
     sentCount = flushClientMessages(server, socket, sentCount);
     expect(server.snapshot.state["can-play"]?.["react-v2-counter"]).toEqual({
       count: 1,
