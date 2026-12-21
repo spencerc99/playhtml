@@ -44,6 +44,11 @@ export interface PackOptions {
    * `pieces` places every scrap on its own, near the rest of its visit.
    */
   placement: "visits" | "pieces";
+  /**
+   * What a visit gathers: scraps with the same answer that sit next to each
+   * other in the list. Defaults to the page they came from.
+   */
+  visitOf?: (item: ScrapItem) => string | number;
 }
 
 export const DEFAULT_PACK_OPTIONS: Omit<
@@ -119,14 +124,21 @@ function clamp(minimum: number, maximum: number, value: number): number {
 
 /**
  * Splits a newest-first list into visits: each run of consecutive scraps from
- * the same page. Coming back to a page after going elsewhere starts a new one.
+ * the same page, or with the same `visitOf` answer. Coming back to a page
+ * after going elsewhere starts a new one.
  */
-export function groupVisits(items: readonly ScrapItem[]): ScrapItem[][] {
+export function groupVisits(
+  items: readonly ScrapItem[],
+  visitOf: (item: ScrapItem) => string | number = (item) => item.pageUrl,
+): ScrapItem[][] {
   const visits: ScrapItem[][] = [];
+  let currentKey: string | number | undefined;
   for (const item of items) {
+    const key = visitOf(item);
     const current = visits[visits.length - 1];
-    if (current && current[0].pageUrl === item.pageUrl) current.push(item);
+    if (current && currentKey === key) current.push(item);
     else visits.push([item]);
+    currentKey = key;
   }
   return visits;
 }
@@ -455,7 +467,7 @@ function packPieces(
   let height = 0;
   const halfGap = options.gap / 2;
 
-  for (const visitItems of groupVisits(items)) {
+  for (const visitItems of groupVisits(items, options.visitOf)) {
     const visit = visits.length;
     const tag = visit + 1;
     const sized = visitItems
@@ -626,7 +638,7 @@ export function packScraps(
   let floor = 0;
   let height = 0;
 
-  for (const visitItems of groupVisits(items)) {
+  for (const visitItems of groupVisits(items, options.visitOf)) {
     const cluster = packVisit(visitItems, options);
     const boxes = cluster.pieces.map((piece) =>
       toCells(piece.x, piece.y, piece.width, piece.height, 0),
@@ -699,6 +711,10 @@ export function packScraps(
 export interface FieldOptions {
   width: number;
   seed: number;
+  /** Gathers visits by something other than the page, such as a site or day. */
+  visitOf?: PackOptions["visitOf"];
+  /** Space between one visit and the next, when groups need room to show. */
+  visitGap?: number;
   wordSize?: PackOptions["wordSize"];
   measureText?: PackOptions["measureText"];
 }
@@ -733,7 +749,8 @@ export function packField(
     width: options.width,
     seed: options.seed,
     gap: FIELD_GAP,
-    visitGap: FIELD_VISIT_GAP,
+    visitGap: options.visitGap ?? FIELD_VISIT_GAP,
+    visitOf: options.visitOf,
     wordSize: options.wordSize,
     measureText: options.measureText,
   });

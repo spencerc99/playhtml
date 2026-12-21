@@ -37,7 +37,10 @@ import {
 import type { ScreenTimeSession } from "../../storage/LocalEventStore";
 import { getPublicPlayerIdentity } from "../../storage/playerIdentity";
 import { NEWTAB_TAKEOVER_KEY } from "../../features/newtab/takeover";
-import { isSafariExtensionPageUrl } from "../../utils/extensionPage";
+import {
+  isFirefoxExtensionPageUrl,
+  isSafariExtensionPageUrl,
+} from "../../utils/extensionPage";
 import { usePhoneLayout } from "../scraps/phoneLayout";
 import {
   createMovementLoadingPreview,
@@ -242,10 +245,7 @@ function WalkingRecordEntryPage() {
 
   useEffect(() => {
     const refreshCurrentPeriod = () => {
-      if (
-        document.visibilityState === "visible" &&
-        range.endTs > Date.now()
-      ) {
+      if (document.visibilityState === "visible" && range.endTs > Date.now()) {
         setRefreshSequence((current) => current + 1);
       }
     };
@@ -380,15 +380,17 @@ function NewTabTakeoverToggle() {
   const [enabled, setEnabled] = useState(false);
   // Safari has no new tab override, so there is no preference to offer.
   const isSafari = isSafariExtensionPageUrl(window.location.href);
+  // Firefox shows this page as its real new tab and owns that choice.
+  const isFirefox = isFirefoxExtensionPageUrl(window.location.href);
   const phone = usePhoneLayout();
 
   useEffect(() => {
-    if (isSafari) return;
+    if (isSafari || isFirefox) return;
     browser.storage.local
       .get([NEWTAB_TAKEOVER_KEY])
       .then((result) => setEnabled(Boolean(result[NEWTAB_TAKEOVER_KEY])))
       .catch(() => setEnabled(false));
-  }, [isSafari]);
+  }, [isSafari, isFirefox]);
 
   const toggle = (next: boolean) => {
     setEnabled(next);
@@ -397,7 +399,7 @@ function NewTabTakeoverToggle() {
 
   // A phone browser has no new tab page to take over, and a floating note
   // would sit on top of the record.
-  if (phone) return null;
+  if (phone || isFirefox) return null;
 
   if (isSafari) {
     return (

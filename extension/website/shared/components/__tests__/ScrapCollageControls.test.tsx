@@ -421,6 +421,38 @@ describe("ScrapCollage controls", () => {
     ).toBe(false);
   });
 
+  it("cycles grouping with one pill in the archive and in packed, with no sort", () => {
+    render();
+    const view = container.querySelector('[aria-label="Scrap view"]');
+    const pick = (label: string) =>
+      Array.from(
+        view?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+      ).find((button) => button.textContent === label);
+    const groupPill = () =>
+      container.querySelector<HTMLButtonElement>(
+        'button[aria-label^="Group scraps"]',
+      );
+
+    expect(groupPill()).toBeNull();
+    act(() => pick("archive")?.click());
+    expect(container.querySelector('[aria-label="Sort scraps"]')).toBeNull();
+    expect(container.querySelector("select")).toBeNull();
+    expect(groupPill()?.textContent).toBe("no groups");
+
+    act(() => groupPill()?.click());
+    expect(groupPill()?.textContent).toBe("by site");
+    expect(localStorage.getItem("scraps-archive-group")).toBe("site");
+    act(() => groupPill()?.click());
+    expect(groupPill()?.textContent).toBe("by day");
+    act(() => groupPill()?.click());
+    expect(groupPill()?.textContent).toBe("no groups");
+
+    act(() => pick("packed")?.click());
+    expect(groupPill()?.textContent).toBe("no groups");
+    act(() => pick("drift")?.click());
+    expect(groupPill()).toBeNull();
+  });
+
   const typeInto = (input: HTMLInputElement, value: string) =>
     act(() => {
       Object.getOwnPropertyDescriptor(

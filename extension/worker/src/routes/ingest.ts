@@ -188,6 +188,56 @@ async function persistPageMetadataHistory(
   return insertedCount;
 }
 
+/** An unpaired UTF-16 surrogate: half of an emoji or other character outside the BMP. */
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+/** Postgres refuses NUL in text and jsonb values. */
+const NUL_CHAR = /\u0000/g;
+
+/**
+ * A copy of `value` that Postgres will store. JSON.stringify writes an
+ * unpaired surrogate as an escape like "\ude04", which Postgres rejects with
+ * "Unicode low surrogate must follow a high surrogate", and it rejects
+ * "\u0000" outright. Either fails the whole batch, and the extension retries a
+ * failed batch forever. Unpaired surrogates become U+FFFD and NUL characters
+ * are dropped, in keys and values alike.
+ */
+export function toPostgresSafe(value: unknown): unknown {
+  if (typeof value === 'string') {
+    return value.replace(LONE_SURROGATE, '\uFFFD').replace(NUL_CHAR, '');
+  }
+  if (Array.isArray(value)) return value.map(toPostgresSafe);
+  if (isObject(value)) {
+    // fromEntries defines own properties, so a "__proto__" key stays a key.
+    return Object.fromEntries(
+      Object.entries(value).map(([key, entry]) => [
+        toPostgresSafe(key) as string,
+        toPostgresSafe(entry),
+      ]),
+    );
+  }
+  return value;
+}
+
+/** Deepest nesting of arrays and objects an event may have; real events stay under 10. */
+export const MAX_EVENT_DEPTH = 32;
+
+/**
+ * Whether `value` nests arrays and objects deeper than `maxDepth`. Walks with
+ * an explicit stack, so a hostile payload cannot overflow the call stack here,
+ * and events that pass it are shallow enough for toPostgresSafe's recursion.
+ */
+export function nestsDeeperThan(value: unknown, maxDepth: number): boolean {
+  const stack: Array<[unknown, number]> = [[value, 0]];
+  while (stack.length > 0) {
+    const [current, depth] = stack.pop()!;
+    if (!isObject(current)) continue;
+    if (depth >= maxDepth) return true;
+    for (const child of Object.values(current)) stack.push([child, depth + 1]);
+  }
+  return false;
+}
+
 /** Page URL schemes the content script runs on: web pages, and local files when the user allows it. */
 const INGEST_URL_PROTOCOLS = new Set(['http:', 'https:', 'file:']);
 
@@ -203,6 +253,9 @@ export function ingestEventProblem(event: unknown, index: number, validTypes: st
   }
   if (!validTypes.includes(type as string)) {
     return `Invalid event type at index ${index}: ${String(type)}`;
+  }
+  if (nestsDeeperThan(event, MAX_EVENT_DEPTH)) {
+    return `Invalid event at index ${index}: nested deeper than ${MAX_EVENT_DEPTH} levels`;
   }
   if (typeof ts !== 'number' || !Number.isFinite(ts) || Math.abs(ts) > MAX_DATE_MS) {
     return `Invalid ts at index ${index}: expected epoch milliseconds`;
@@ -325,7 +378,7 @@ export async function handleIngest(
       }
     }
 
-    const typedEvents = events as IngestEvent[];
+    const typedEvents = events.map(toPostgresSafe) as IngestEvent[];
     const metadataSnapshots: PageMetadataSnapshot[] = [];
     for (const event of typedEvents) {
       const snapshot = extractPageMetadataSnapshot(event);

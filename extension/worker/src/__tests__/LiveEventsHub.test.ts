@@ -25,6 +25,11 @@ class FakeWebSocket {
   listeners: Record<string, ((ev: unknown) => void)[]> = {};
   readyState = 1; // OPEN
   accept = vi.fn();
+  attachment: unknown = null;
+  serializeAttachment = (value: unknown) => {
+    this.attachment = structuredClone(value);
+  };
+  deserializeAttachment = () => structuredClone(this.attachment);
   send = (data: string) => {
     this.sent.push(data);
   };
@@ -64,8 +69,19 @@ function ev(
   } as CollectionEvent;
 }
 
-function makeHub(): LiveEventsHub {
-  return new LiveEventsHub({} as DurableObjectState, {} as never);
+// Fake of the hibernation API surface the hub uses. The runtime keeps accepted
+// sockets on the state, not the object, so a new hub built on the same state
+// stands in for the object waking from hibernation.
+class FakeState {
+  sockets: FakeWebSocket[] = [];
+  acceptWebSocket = vi.fn((ws: FakeWebSocket) => {
+    this.sockets.push(ws);
+  });
+  getWebSockets = () => this.sockets.filter((ws) => ws.readyState === 1);
+}
+
+function makeHub(state: FakeState = new FakeState()): LiveEventsHub {
+  return new LiveEventsHub(state as unknown as DurableObjectState, {} as never);
 }
 
 describe('LiveEventsHub', () => {
@@ -119,7 +135,8 @@ describe('LiveEventsHub', () => {
     expect(res.status).toBe(101);
 
     const server = hub.socketsForTest()[0] as unknown as FakeWebSocket;
-    expect(server.accept).toHaveBeenCalled();
+    // Hibernatable accept, never the plain accept() that bills for the whole connection.
+    expect(server.accept).not.toHaveBeenCalled();
     const replay = JSON.parse(server.sent[0]);
     expect(replay.events.map((e: CollectionEvent) => e.id)).toEqual(['a', 'b']);
   });
@@ -211,5 +228,47 @@ describe('LiveEventsHub', () => {
       .flatMap((s) => JSON.parse(s).events)
       .map((e: CollectionEvent) => e.id);
     expect(ids).toEqual(['c1', 'v1']);
+  });
+
+  it('keeps each socket\'s type selection after the object wakes from hibernation', async () => {
+    const state = new FakeState();
+    const before = makeHub(state);
+    await before.fetch(
+      new Request('https://do/ws?types=navigation', { headers: { Upgrade: 'websocket' } }),
+    );
+    expect(state.acceptWebSocket).toHaveBeenCalledTimes(1);
+
+    // A fresh instance on the same state: in-memory fields are gone, sockets remain.
+    const woken = makeHub(state);
+    await woken.fetch(
+      new Request('https://do/broadcast', {
+        method: 'POST',
+        body: JSON.stringify({
+          events: [ev('c1'), ev('n1', Date.now(), 'navigation')],
+        }),
+      }),
+    );
+
+    const ids = state.sockets[0].sent
+      .flatMap((s) => JSON.parse(s).events)
+      .map((e: CollectionEvent) => e.id);
+    expect(ids).toEqual(['n1']);
+  });
+
+  it('stops sending to a socket once it has closed', async () => {
+    const state = new FakeState();
+    const hub = makeHub(state);
+    await hub.fetch(new Request('https://do/ws', { headers: { Upgrade: 'websocket' } }));
+    const server = state.sockets[0];
+    hub.webSocketClose(server as unknown as WebSocket, 1000, 'bye');
+    expect(server.close).toHaveBeenCalledWith(1000, 'bye');
+
+    await hub.fetch(
+      new Request('https://do/broadcast', {
+        method: 'POST',
+        body: JSON.stringify({ events: [ev('after-close')] }),
+      }),
+    );
+    expect(server.sent).toEqual([]);
   });
 });

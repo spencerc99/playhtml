@@ -743,6 +743,45 @@ describe("playhtml.handleNavigation", () => {
     }
   });
 
+  it("ignores a reset epoch another tab stores after this page connected", async () => {
+    const origPath = window.location.pathname + window.location.search;
+    const providers = ((globalThis as any).PLAYHTML_TEST_PROVIDERS = []);
+    try {
+      history.replaceState(null, "", "/server-epoch-other-tab");
+      await playhtml.init({
+        host: "http://localhost:1999",
+        room: "/server-epoch-other-tab",
+      } as any);
+
+      const room = playhtml.roomId;
+      const page = playhtml.createPageData("p", { v: 0 });
+      page.setData({ v: 3 });
+      await new Promise((r) => queueMicrotask(r));
+
+      // Another tab handled a room-reset this page missed. This page still
+      // holds pre-reset history, so it must reconnect with the epoch it had,
+      // letting the server hold it and send room-reset.
+      localStorage.setItem(`playhtml_resetEpoch_${room}`, "999");
+
+      const provider = providers[providers.length - 1];
+      expect(provider.options.params().clientResetEpoch).toBeNull();
+
+      provider.emit(
+        "custom-message",
+        JSON.stringify({ type: "room-reset", resetEpoch: 999 }),
+      );
+      await new Promise((r) => queueMicrotask(r));
+      await new Promise((r) => queueMicrotask(r));
+
+      const providerAfter = providers[providers.length - 1];
+      expect(providerAfter).not.toBe(provider);
+      expect(providerAfter.options.params().clientResetEpoch).toBe("999");
+    } finally {
+      history.replaceState(null, "", origPath);
+      localStorage.clear();
+    }
+  });
+
   it("reconnects with the reset epoch when localStorage writes fail", async () => {
     const origPath = window.location.pathname + window.location.search;
     const providers = ((globalThis as any).PLAYHTML_TEST_PROVIDERS = []);

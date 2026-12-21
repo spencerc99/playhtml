@@ -99,6 +99,17 @@ describe("groupVisits", () => {
       ["scrap_3"],
     ]);
   });
+
+  it("gathers by whatever visitOf answers, such as a group number", () => {
+    const visits = groupVisits(
+      [image(0, 1), image(1, 2), image(2, 3), image(3, 1)],
+      (item) => (item.id === "scrap_3" ? 1 : 0),
+    );
+    expect(visits.map((visit) => visit.map((item) => item.id))).toEqual([
+      ["scrap_0", "scrap_1", "scrap_2"],
+      ["scrap_3"],
+    ]);
+  });
 });
 
 describe("packScraps", () => {
