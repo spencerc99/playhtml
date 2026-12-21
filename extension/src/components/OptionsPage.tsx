@@ -25,7 +25,10 @@ import {
   PLAYER_IDENTITY_STORAGE_KEY,
 } from "../storage/playerIdentity";
 import { cssColorToHex, hslToHex } from "../utils/color";
-import { isSafariExtensionPageUrl } from "../utils/extensionPage";
+import {
+  isFirefoxExtensionPageUrl,
+  isSafariExtensionPageUrl,
+} from "../utils/extensionPage";
 import { NEWTAB_TAKEOVER_KEY } from "../features/newtab/takeover";
 import { MILESTONE_TOASTS_ENABLED_KEY } from "../milestones/state";
 import {
@@ -190,6 +193,7 @@ export function OptionsPage() {
   const internalAccess = useInternalAccess();
   const bagSettingsEnabled = useFeatureState("BAG_SETTINGS").enabled;
   const isSafari = isSafariExtensionPageUrl(window.location.href);
+  const isFirefox = isFirefoxExtensionPageUrl(window.location.href);
 
   // Experiment rollout is managed from the WWO admin, so only internal
   // cohort members see the experiments controls.
@@ -432,8 +436,14 @@ export function OptionsPage() {
                     or pin the history page to keep it a click away.
                   </p>
                 )}
+                {isFirefox && (
+                  <p className="options-page__mono-note">
+                    On in Firefox. To change it, go to Firefox Settings → Home →
+                    New tabs.
+                  </p>
+                )}
               </div>
-              {!isSafari && (
+              {!isSafari && !isFirefox && (
                 <label className="options-page__checkbox">
                   <input
                     type="checkbox"

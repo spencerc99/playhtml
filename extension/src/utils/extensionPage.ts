@@ -15,6 +15,14 @@ export function isExtensionPageUrl(url: string): boolean {
   }
 }
 
+export function isFirefoxExtensionPageUrl(url: string): boolean {
+  try {
+    return new URL(url).protocol === "moz-extension:";
+  } catch {
+    return false;
+  }
+}
+
 export function isSafariExtensionPageUrl(url: string): boolean {
   try {
     return new URL(url).protocol === "safari-web-extension:";
