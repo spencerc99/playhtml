@@ -178,6 +178,19 @@ describe("packField", () => {
     for (const [key, scrap] of before) expect(after.get(key)).toEqual(scrap);
   });
 
+  it("keeps blocks lined up with the caller's chunks when a scrap has no size", () => {
+    const grouped = { ...field, visitOf: () => 0, sizeBlock: 120 };
+    const items = mixed(240);
+    items[5] = image(5, 1, [0, 0]);
+    const first = packField(items.slice(0, 120), grouped);
+    const more = packField(items, grouped);
+    expect(first.scraps).toHaveLength(119);
+    const after = new Map(more.scraps.map((scrap) => [scrap.item.key, scrap]));
+    for (const scrap of first.scraps) {
+      expect(after.get(scrap.item.key)).toEqual(scrap);
+    }
+  });
+
   it("keeps words at the size the page gives them", () => {
     const items = [heading(0, 1), ...mixed(30).slice(1)];
     const { scraps } = packField(items, {

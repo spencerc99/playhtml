@@ -51,11 +51,11 @@ export interface PackOptions {
   visitOf?: (item: ScrapItem) => string | number;
   /**
    * Placing scraps one at a time, a visit takes its biggest first. With
-   * `sizeBlock`, only scraps within the same run of that many in the list
-   * are reordered, so a visit that spans the end of one block keeps the
-   * spots it already has when the next block is packed onto it.
+   * `sizeBlockOf`, only scraps in the same block are reordered, so a visit
+   * that spans the end of one block keeps the spots it already has when the
+   * next block is packed onto it.
    */
-  sizeBlock?: number;
+  sizeBlockOf?: (item: ScrapItem) => number;
 }
 
 export const DEFAULT_PACK_OPTIONS: Omit<
@@ -474,17 +474,13 @@ function packPieces(
   let height = 0;
   const halfGap = options.gap / 2;
 
-  const block = options.sizeBlock ?? Infinity;
-  let start = 0;
   for (const visitItems of groupVisits(items, options.visitOf)) {
     const visit = visits.length;
     const tag = visit + 1;
-    const first = start;
-    start += visitItems.length;
     const sized = visitItems
-      .map((item, index) => ({
+      .map((item) => ({
         item,
-        block: Math.floor((first + index) / block),
+        block: options.sizeBlockOf?.(item) ?? 0,
         ...drawnSize(item, options),
       }))
       .sort(
@@ -767,6 +763,7 @@ export function packField(
   if (placeable.length === 0 || options.width <= 0) {
     return { scraps: [], visits: [], height: 0 };
   }
+  const blockIndex = new Map(items.map((item, index) => [item, index]));
   return packScraps(placeable, {
     ...DEFAULT_PACK_OPTIONS,
     width: options.width,
@@ -774,7 +771,11 @@ export function packField(
     gap: FIELD_GAP,
     visitGap: options.visitGap ?? FIELD_VISIT_GAP,
     visitOf: options.visitOf,
-    sizeBlock: options.sizeBlock,
+    // Blocks count from the caller's list, before unsized scraps drop out,
+    // so they line up with the chunks the caller adds.
+    sizeBlockOf: options.sizeBlock
+      ? (item) => Math.floor(blockIndex.get(item)! / options.sizeBlock!)
+      : undefined,
     wordSize: options.wordSize,
     measureText: options.measureText,
   });
