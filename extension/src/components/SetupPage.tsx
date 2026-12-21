@@ -19,7 +19,10 @@ import { LEGIBILITY_KEY } from "../utils/keyboardRedaction";
 import "./SetupPage.scss";
 import { cssColorToHex, hslToHex } from "../utils/color";
 import { MilestoneToastPreview } from "./MilestoneToastPreview";
-import { isSafariExtensionPageUrl } from "../utils/extensionPage";
+import {
+  isFirefoxExtensionPageUrl,
+  isSafariExtensionPageUrl,
+} from "../utils/extensionPage";
 import { WORKER_URL } from "@movement/config";
 import {
   hasSafariWebsiteAccess,
@@ -129,6 +132,7 @@ export default function SetupPage() {
   const heroRef = useRef<HTMLDivElement>(null);
   const [heroSize, setHeroSize] = useState({ width: 0, height: 0 });
   const isSafari = isSafariExtensionPageUrl(window.location.href);
+  const isFirefox = isFirefoxExtensionPageUrl(window.location.href);
   const [websiteAccess, setWebsiteAccess] = useState<WebsiteAccess>(
     isSafari ? "checking" : "granted",
   );
@@ -389,8 +393,8 @@ export default function SetupPage() {
                 className="setup-step__input"
               />
               <span id="updates-email-help" className="setup-step__field-help">
-                Get occasional updates about we were online and opportunities
-                to help shape new features
+                Get occasional updates about we were online and opportunities to
+                help shape new features
               </span>
             </div>
             <div className="setup-step__welcome-actions">
@@ -569,6 +573,11 @@ export default function SetupPage() {
                       Open History ↗
                     </a>
                   </>
+                ) : isFirefox ? (
+                  <p className="setup-step__newtab-note">
+                    This is your new tab in Firefox. To change it, go to Firefox
+                    Settings → Home → New tabs.
+                  </p>
                 ) : (
                   <label className="setup-step__newtab-optin">
                     <input
@@ -633,9 +642,7 @@ export default function SetupPage() {
               </div>
 
               <div className="setup-step__tip">
-                <h3 className="setup-step__subheading">
-                  See your progress
-                </h3>
+                <h3 className="setup-step__subheading">See your progress</h3>
                 <MilestoneToastPreview />
                 <p className="setup-step__desc">
                   We'll share some of your progress as you browse.
