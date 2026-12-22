@@ -139,7 +139,12 @@ try {
   const { playerIdentity: oldYou } = await stored(settings, "playerIdentity");
   assert.equal(oldYou.public.playerStyle.colorPalette[0], "#aa3366");
   await settings.getByRole("button", { name: "Export data" }).click();
+  const movingHint = settings.getByText("Tick this to stay you there");
+  await expect(movingHint).toBeVisible();
+  await movingHint.scrollIntoViewIfNeeded();
+  await shot(settings, "7-export-picker");
   await settings.getByRole("checkbox", { name: /^You/ }).check();
+  await expect(movingHint).toHaveCount(0);
   const exportButton = settings.getByRole("button", { name: "Export 4 of 4" });
   await expect(exportButton).toBeEnabled();
   const download = settings.waitForEvent("download");

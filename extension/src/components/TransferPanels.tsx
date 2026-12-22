@@ -135,6 +135,11 @@ export function ExportPicker({
               ) : (
                 <span className="transfer-card__row-detail">{row.detail}</span>
               )}
+              {row.key === "you" && !choices.you && (
+                <span className="transfer-card__row-detail">
+                  Moving to a new browser? Tick this to stay you there.
+                </span>
+              )}
               {row.key === "you" && choices.you && (
                 <span className="transfer-card__warn">
                   Anyone with this file can show up as you. Keep it to yourself
