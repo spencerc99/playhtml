@@ -1,5 +1,5 @@
 // ABOUTME: Full-page setup wizard for first-time extension configuration
-// ABOUTME: Handles consent, cursor color, new tab choice, product tour, and update signup
+// ABOUTME: Handles importing earlier data, consent, cursor color, new tab choice, product tour, and update signup
 import React, { useEffect, useRef, useState } from "react";
 import browser from "webextension-polyfill";
 import { getValidEventTypes } from "@playhtml/extension-types";
@@ -13,6 +13,7 @@ import {
 } from "../collectors/modes";
 import { useVisibleCollectorTypes } from "./useVisibleCollectorTypes";
 import { TrailsHero } from "./TrailsHero";
+import { DataImport, useDataImport } from "./DataImport";
 import { savePlayerColor } from "../storage/playerColor";
 import { getPublicPlayerIdentity } from "../storage/playerIdentity";
 import { LEGIBILITY_KEY } from "../utils/keyboardRedaction";
@@ -128,6 +129,11 @@ export default function SetupPage() {
   const [completionWarning, setCompletionWarning] = useState<string | null>(
     null,
   );
+  const [importStatus, setImportStatus] = useState<{
+    type: "success" | "error";
+    message: string;
+  } | null>(null);
+  const welcomeFormRef = useRef<HTMLFormElement>(null);
   const colorInputRef = useRef<HTMLInputElement>(null);
   const heroRef = useRef<HTMLDivElement>(null);
   const [heroSize, setHeroSize] = useState({ width: 0, height: 0 });
@@ -148,22 +154,43 @@ export default function SetupPage() {
     return () => ro.disconnect();
   }, []);
 
+  const loadIdentityColor = async () => {
+    try {
+      const playerIdentity = await getPublicPlayerIdentity();
+      const existing = playerIdentity?.playerStyle.colorPalette[0];
+      setColor(
+        existing && typeof existing === "string"
+          ? existing
+          : randomPrimaryColor(),
+      );
+    } catch {
+      setColor(randomPrimaryColor());
+    }
+  };
+
   useEffect(() => {
-    (async () => {
-      try {
-        const playerIdentity = await getPublicPlayerIdentity();
-        if (playerIdentity) {
-          const existing = playerIdentity.playerStyle.colorPalette[0];
-          if (existing && typeof existing === "string") setColor(existing);
-          else setColor(randomPrimaryColor());
-        } else {
-          setColor(randomPrimaryColor());
-        }
-      } catch {
-        setColor(randomPrimaryColor());
-      }
-    })();
+    void loadIdentityColor();
   }, []);
+
+  const dataImport = useDataImport({
+    onStart: () => setImportStatus(null),
+    onError: (message) => setImportStatus({ type: "error", message }),
+    onImported: (message) => {
+      setImportStatus({ type: "success", message });
+      setStep("configure");
+    },
+    // The next step saves the color it shows, so it has to show the imported
+    // person's color rather than the one picked for a new install.
+    onBecameYou: loadIdentityColor,
+  });
+
+  // Read the field directly: browser autofill can fill it without an input
+  // event, which a React-controlled value would discard.
+  const keepWelcomeEmail = () => {
+    if (!welcomeFormRef.current) return;
+    const submitted = new FormData(welcomeFormRef.current).get("email");
+    setEmail(typeof submitted === "string" ? submitted : "");
+  };
 
   useEffect(() => {
     if (!isSafari) return;
@@ -302,14 +329,19 @@ export default function SetupPage() {
         }
       >
         {step === "welcome" && (
+          <section className="setup-step" hidden={!dataImport.open}>
+            <h1 className="setup-step__title">we were online</h1>
+            <DataImport dataImport={dataImport} />
+          </section>
+        )}
+
+        {step === "welcome" && !dataImport.open && (
           <form
+            ref={welcomeFormRef}
             className="setup-step"
             onSubmit={(event) => {
               event.preventDefault();
-              // Read the field directly: browser autofill can fill it without
-              // an input event, which a React-controlled value would discard.
-              const submitted = new FormData(event.currentTarget).get("email");
-              setEmail(typeof submitted === "string" ? submitted : "");
+              keepWelcomeEmail();
               setStep("configure");
             }}
           >
@@ -403,11 +435,34 @@ export default function SetupPage() {
               </button>
               <span>takes about a minute</span>
             </div>
+            <p className="setup-step__import">
+              Used we were online in another browser?{" "}
+              <button
+                type="button"
+                className="setup-step__text-link"
+                onClick={() => {
+                  keepWelcomeEmail();
+                  dataImport.pickFiles();
+                }}
+              >
+                Import your data
+              </button>
+            </p>
+            {importStatus?.type === "error" && (
+              <p className="setup-step__save-error" role="alert">
+                {importStatus.message}
+              </p>
+            )}
           </form>
         )}
 
         {step === "configure" && (
           <section className="setup-step">
+            {importStatus?.type === "success" && (
+              <p className="setup-step__import-done" role="status">
+                {importStatus.message}
+              </p>
+            )}
             <h2 className="setup-step__heading">Personalize your portrait</h2>
 
             <div className="setup-step__color-section">

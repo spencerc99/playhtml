@@ -254,8 +254,8 @@ export function ExportReady({
         {fileName} · {formatBytes(bytes)}
       </div>
       <div className="transfer-card__sub">
-        {summary} Over in your new browser, install we were online, go to
-        Settings › Your data › Import data, and pick this file.
+        {summary} In your new browser, install we were online and import this
+        file during setup, or later in Settings › Your data.
       </div>
       <div className="transfer-card__actions">
         <button className="transfer-card__quiet" onClick={onDone}>

@@ -1,0 +1,285 @@
+// ABOUTME: Moves a person between two fresh browsers: export in Settings, import during first-time setup.
+// ABOUTME: Runs the built extension against a loopback Worker and checks who and what arrives in the new browser.
+
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { chromium, expect } from "@playwright/test";
+
+// `bun run smoke:setup-import` builds the extension against the loopback Worker first.
+const workspace = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const extension = resolve(workspace, "extension/dist/chrome-mv3");
+const evidence = process.env.SETUP_IMPORT_EVIDENCE_DIR;
+const scratch = await mkdtemp(resolve(tmpdir(), "wwo-setup-import-"));
+if (evidence) await mkdir(evidence, { recursive: true });
+
+const requests = [];
+const server = createServer((request, response) => {
+  let body = "";
+  request.on("data", (chunk) => (body += chunk));
+  request.on("end", () => {
+    requests.push({ method: request.method, url: request.url, body });
+    response.writeHead(200, {
+      "content-type": "application/json",
+      "access-control-allow-origin": "*",
+      "access-control-allow-headers": "*",
+      "access-control-allow-methods": "*",
+    });
+    response.end('{"inserted":0,"duplicates":0}');
+  });
+});
+await new Promise((done, fail) => {
+  server.once("error", fail);
+  server.listen(18787, "127.0.0.1", done);
+});
+
+/** A new browser with the extension just installed, on the setup tab it opens. */
+async function freshBrowser(name) {
+  const context = await chromium.launchPersistentContext(
+    resolve(scratch, name),
+    {
+      ...(process.env.PLAYWRIGHT_CHROMIUM_PATH
+        ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_PATH }
+        : { channel: "chromium" }),
+      headless: true,
+      viewport: { width: 1100, height: 860 },
+      deviceScaleFactor: evidence ? 2 : 1,
+      args: [
+        `--disable-extensions-except=${extension}`,
+        `--load-extension=${extension}`,
+        "--host-resolver-rules=MAP * 127.0.0.1, EXCLUDE localhost, EXCLUDE 127.0.0.1",
+      ],
+    },
+  );
+  await expect
+    .poll(() => context.pages().some((p) => p.url().endsWith("/setup.html")), {
+      timeout: 15_000,
+    })
+    .toBe(true);
+  const setup = context.pages().find((p) => p.url().endsWith("/setup.html"));
+  const errors = [];
+  setup.on("pageerror", (error) => errors.push(error.message));
+  const origin = setup.url().replace(/\/setup\.html$/, "");
+  return { context, setup, origin, errors };
+}
+
+const stored = (page, keys) =>
+  page.evaluate((k) => chrome.storage.local.get(k), keys);
+const shot = async (page, name) => {
+  if (evidence)
+    await page.screenshot({ path: resolve(evidence, `${name}.png`) });
+};
+
+function events(count) {
+  const now = Date.now();
+  return Array.from({ length: count }, (_, i) => ({
+    id: `seed-${i}`,
+    type: i % 50 === 0 ? "element" : "cursor",
+    ts: now - (count - i) * 60_000,
+    data:
+      i % 50 === 0
+        ? {
+            kind: "image",
+            src: `https://cdn.example.com/${i}.jpg`,
+            naturalWidth: 640,
+            naturalHeight: 480,
+            pageTitle: "A page",
+          }
+        : { x: 0.5, y: 0.5, event: "move" },
+    meta: {
+      pid: "pk_seed",
+      sid: "sid_seed",
+      url: "https://example.com/page",
+      vw: 1100,
+      vh: 860,
+      tz: "UTC",
+    },
+    domain: "example.com",
+  }));
+}
+
+const importLink = (page) =>
+  page.getByRole("button", { name: "Import your data" });
+async function chooseFile(page, file) {
+  const chooser = page.waitForEvent("filechooser");
+  await importLink(page).click();
+  await (await chooser).setFiles(file);
+}
+const eventCount = async (page) =>
+  (
+    await page.evaluate(() =>
+      chrome.runtime.sendMessage({ type: "GET_STORAGE_STATS" }),
+    )
+  ).stats.countsByType;
+
+const open = [];
+try {
+  // ── The old browser: set up, collect, export with "You" ──
+  const old = await freshBrowser("old");
+  open.push(old.context);
+  await old.setup.getByRole("button", { name: "Get started" }).click();
+  await old.setup.locator('input[type="color"]').fill("#aa3366");
+  await old.setup.getByRole("button", { name: "Continue" }).click();
+  await old.setup.getByText("All set!").waitFor();
+  const settings = await old.context.newPage();
+  await settings.goto(`${old.origin}/options.html#your-data`);
+  const seeded = await settings.evaluate(async (batch) => {
+    const r = await chrome.runtime.sendMessage({
+      type: "IMPORT_EVENT_BATCH",
+      events: batch,
+    });
+    await chrome.runtime.sendMessage({ type: "FINISH_IMPORT" });
+    return r;
+  }, events(3000));
+  assert.equal(seeded.imported, 3000);
+  await settings.reload();
+  const { playerIdentity: oldYou } = await stored(settings, "playerIdentity");
+  assert.equal(oldYou.public.playerStyle.colorPalette[0], "#aa3366");
+  await settings.getByRole("button", { name: "Export data" }).click();
+  await settings.getByRole("checkbox", { name: /^You/ }).check();
+  const exportButton = settings.getByRole("button", { name: "Export 4 of 4" });
+  await expect(exportButton).toBeEnabled();
+  const download = settings.waitForEvent("download");
+  await exportButton.click();
+  const file = resolve(scratch, "we-were-online-2026-12-22.json.gz");
+  await (await download).saveAs(file);
+  await expect(
+    settings.getByText("import this file during setup"),
+  ).toBeVisible();
+  await settings.getByText("Your file is ready").scrollIntoViewIfNeeded();
+  await shot(settings, "6-export-ready");
+
+  // Settings shares the import: the same file again adds nothing.
+  await settings.getByRole("button", { name: "Done" }).click();
+  const again = settings.waitForEvent("filechooser");
+  await settings.getByRole("button", { name: "Import data" }).click();
+  await (await again).setFiles(file);
+  await settings.getByRole("button", { name: "Import", exact: true }).click();
+  await expect(
+    settings.getByText("Imported 0 events (3,000 already here)"),
+  ).toBeVisible({ timeout: 30_000 });
+
+  // ── A new browser: keep being you ──
+  const next = await freshBrowser("next");
+  open.push(next.context);
+  const page = next.setup;
+  const { playerIdentity: minted } = await stored(page, "playerIdentity");
+  assert.notEqual(minted.public.publicKey, oldYou.public.publicKey);
+  await page.locator("#updates-email").fill("me@example.com");
+  await importLink(page).scrollIntoViewIfNeeded();
+  await shot(page, "1-welcome");
+
+  const notAnExport = resolve(scratch, "holiday.json.gz");
+  await writeFile(notAnExport, "not an export");
+  await chooseFile(page, notAnExport);
+  await expect(page.getByRole("alert")).toContainText(
+    "This file is not a we were online export",
+  );
+  await page.getByRole("alert").scrollIntoViewIfNeeded();
+  await shot(page, "5-wrong-file");
+
+  await chooseFile(page, file);
+  await expect(page.getByText("Keep being you")).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await shot(page, "2-preview");
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.locator("#updates-email")).toHaveValue("me@example.com");
+
+  await chooseFile(page, file);
+  // Hold the background's reply once so the progress card can be seen.
+  if (evidence)
+    await page.evaluate(() => {
+      const send = chrome.runtime.sendMessage.bind(chrome.runtime);
+      chrome.runtime.sendMessage = async (...args) => {
+        const reply = await send(...args);
+        if (args[0]?.type === "IMPORT_EVENT_BATCH")
+          await new Promise((r) => setTimeout(r, 1500));
+        return reply;
+      };
+    });
+  await page.getByRole("button", { name: "Import", exact: true }).click();
+  if (evidence) {
+    await expect(page.getByText(/2,000 of/)).toBeVisible();
+    await shot(page, "3-importing");
+  }
+  await expect(page.getByText("Personalize your portrait")).toBeVisible({
+    timeout: 30_000,
+  });
+  await expect(page.getByRole("status")).toContainText("Imported 3,0");
+  await expect(page.locator('input[type="color"]')).toHaveValue("#aa3366");
+  await page.evaluate(() => scrollTo(0, 0));
+  await shot(page, "4-consent-after-import");
+  // Being someone doesn't carry their sharing choices: consent is asked here.
+  assert.deepEqual(await stored(page, "collection_mode_cursor"), {});
+
+  const before = requests.length;
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByText("All set!").waitFor();
+  const inspector = await next.context.newPage();
+  await inspector.goto(`${next.origin}/options.html#your-data`);
+  await page.getByRole("button", { name: "Finish setup" }).click();
+  await expect
+    .poll(
+      async () =>
+        (await stored(inspector, "onboarding_complete")).onboarding_complete,
+    )
+    .toBe("true");
+  const after = await stored(inspector, [
+    "playerIdentity",
+    "setup_email",
+    "collection_mode_cursor",
+  ]);
+  assert.equal(
+    after.playerIdentity.public.publicKey,
+    oldYou.public.publicKey,
+    "the new browser is the same person",
+  );
+  assert.deepEqual(after.playerIdentity.privateKey, oldYou.privateKey);
+  assert.equal(
+    after.playerIdentity.public.playerStyle.colorPalette[0],
+    "#aa3366",
+    "finishing setup keeps the imported color",
+  );
+  assert.equal(after.setup_email, "me@example.com");
+  assert.equal(after.collection_mode_cursor, "shared");
+  const counts = await eventCount(inspector);
+  assert.equal(counts.element, 60);
+  assert.ok(counts.cursor >= 2940, `cursor events arrived: ${counts.cursor}`);
+  const accessPath = `/feature-access/${encodeURIComponent(oldYou.public.publicKey)}`;
+  assert.ok(
+    requests.slice(0, before).some((r) => r.url.startsWith(accessPath)),
+    "beta features were looked up for the imported person",
+  );
+  assert.deepEqual(next.errors, []);
+
+  // ── Another new browser: history only, as a new person ──
+  const fresh = await freshBrowser("fresh");
+  open.push(fresh.context);
+  const { playerIdentity: freshYou } = await stored(
+    fresh.setup,
+    "playerIdentity",
+  );
+  await chooseFile(fresh.setup, file);
+  await fresh.setup.getByRole("radio", { name: /Start fresh/ }).check();
+  await fresh.setup
+    .getByRole("button", { name: "Import", exact: true })
+    .click();
+  await expect(fresh.setup.getByText("Personalize your portrait")).toBeVisible({
+    timeout: 30_000,
+  });
+  const kept = await stored(fresh.setup, "playerIdentity");
+  assert.equal(kept.playerIdentity.public.publicKey, freshYou.public.publicKey);
+  assert.equal((await eventCount(fresh.setup)).element, 60);
+  assert.deepEqual(fresh.errors, []);
+
+  console.log(
+    "Setup import passed: same person, same history, consent asked again.",
+  );
+} finally {
+  await Promise.all(open.map((context) => context.close()));
+  await new Promise((done) => server.close(done));
+  await rm(scratch, { recursive: true, force: true });
+}

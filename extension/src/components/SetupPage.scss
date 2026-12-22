@@ -195,6 +195,13 @@
     }
   }
 
+  &__import {
+    margin-top: 16px;
+    color: $text-muted;
+    font-size: 14px;
+    line-height: 1.5;
+  }
+
   // ── Preset tabs ─────────────────────────────────────────────────────────────
 
   &__preset-tabs {
@@ -332,6 +339,7 @@
     color: $error-text;
   }
 
+  &__import-done,
   &__website-access-success {
     padding: 12px 14px;
     margin-bottom: 20px;

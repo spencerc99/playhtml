@@ -1,5 +1,5 @@
 // ABOUTME: Verifies first-time setup preserves its completion previews before completion.
-// ABOUTME: Covers History, Wikipedia, milestone, and dev-navigation content.
+// ABOUTME: Covers importing earlier data, History, Wikipedia, milestone, and dev-navigation content.
 
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -7,7 +7,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import browser from "webextension-polyfill";
 import SetupPage from "./SetupPage";
 import { savePlayerColor } from "../storage/playerColor";
+import {
+  getPublicPlayerIdentity,
+  saveStoredPlayerIdentity,
+} from "../storage/playerIdentity";
+import { gzipExport } from "../utils/dataTransfer";
 
+vi.mock("./Collections.scss", () => ({}));
+vi.mock("./TransferPanels.scss", () => ({}));
 vi.mock("./SetupPage.scss", () => ({}));
 vi.mock("./TrailsHero", () => ({
   TrailsHero: () => null,
@@ -28,7 +35,60 @@ vi.mock("../storage/playerIdentity", () => ({
   getPublicPlayerIdentity: vi.fn().mockResolvedValue({
     playerStyle: { colorPalette: ["#4a9a8a"] },
   }),
+  saveStoredPlayerIdentity: vi.fn().mockResolvedValue(undefined),
 }));
+
+const importedPerson = {
+  public: {
+    publicKey: "pk_imported_person",
+    createdAt: 1,
+    playerStyle: { colorPalette: ["#aa3366"] },
+  },
+  privateKey: { kty: "EC" },
+};
+
+async function exportFile(): Promise<File> {
+  const pages = [
+    [
+      { id: "one", type: "cursor" },
+      { id: "two", type: "cursor" },
+    ],
+  ] as any[];
+  const blob = await gzipExport({
+    exportedAt: Date.UTC(2026, 10, 8, 12),
+    packedIn: "Chrome",
+    contents: {
+      history: 2,
+      you: true,
+      youColor: "#aa3366",
+      youId: importedPerson.public.publicKey,
+    },
+    readEventPage: async () => pages.shift() ?? null,
+    identity: importedPerson.public,
+    you: importedPerson,
+  });
+  return new File([await blob.arrayBuffer()], "we-were-online.json.gz");
+}
+
+async function pickFile(container: HTMLElement, file: File) {
+  const input = container.querySelector<HTMLInputElement>('input[type="file"]');
+  if (!input) throw new Error("Missing file input");
+  Object.defineProperty(input, "files", { value: [file], configurable: true });
+  await act(async () => {
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+
+/** Runs the check until it passes, letting React settle between tries. */
+async function eventually(check: () => void) {
+  await vi.waitFor(async () => {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    check();
+  });
+}
+
 async function renderSetup() {
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -97,6 +157,11 @@ describe("SetupPage", () => {
     window.history.replaceState({}, "", "/");
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null)));
     vi.mocked(browser.storage.local.get).mockResolvedValue({});
+    vi.mocked(getPublicPlayerIdentity).mockResolvedValue({
+      publicKey: "pk_new_here",
+      createdAt: 1,
+      playerStyle: { colorPalette: ["#4a9a8a"] },
+    });
     vi.mocked(browser.tabs.getCurrent).mockResolvedValue({
       id: 1,
       index: 0,
@@ -130,9 +195,7 @@ describe("SetupPage", () => {
       );
       expect(container.textContent).toContain("Help shape WWO");
       expect(container.textContent).toContain("takes about a minute");
-      expect(container.textContent).not.toContain(
-        "The Discord is always open",
-      );
+      expect(container.textContent).not.toContain("The Discord is always open");
       expect(
         container.querySelector(".setup-step__discord-card svg"),
       ).toBeNull();
@@ -147,7 +210,9 @@ describe("SetupPage", () => {
       ).not.toBeNull();
       expect(container.querySelector(".setup-step--complete")).not.toBeNull();
       expect(container.textContent).toContain("See your trail, anywhere");
-      expect(container.querySelector(".setup-step__trail-preview")).not.toBeNull();
+      expect(
+        container.querySelector(".setup-step__trail-preview"),
+      ).not.toBeNull();
       expect(
         container
           .querySelector(".setup-step__trail-preview svg")
@@ -165,7 +230,9 @@ describe("SetupPage", () => {
         "we were online extension icon",
       );
       expect(container.textContent).not.toContain("See your current portrait");
-      expect(container.querySelector(".setup-step__portrait-preview")).toBeNull();
+      expect(
+        container.querySelector(".setup-step__portrait-preview"),
+      ).toBeNull();
       expect(container.textContent).toContain("Review your browsing");
       expect(container.textContent).toContain("milestone preview");
       expect(container.textContent).toContain(
@@ -185,6 +252,108 @@ describe("SetupPage", () => {
         expect.objectContaining({ onboarding_complete: "true" }),
       );
       expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      cleanup(root, container);
+    }
+  });
+
+  it("imports a data file and carries that person's color into the next step", async () => {
+    vi.mocked(browser.runtime.sendMessage).mockImplementation(
+      async (message: any) =>
+        message.type === "IMPORT_EVENT_BATCH"
+          ? {
+              success: true,
+              imported: message.events.length,
+              alreadyHeld: 0,
+              scrapsAdded: false,
+            }
+          : { success: true },
+    );
+    vi.mocked(saveStoredPlayerIdentity).mockImplementationOnce(
+      async (identity) => {
+        vi.mocked(getPublicPlayerIdentity).mockResolvedValue(identity.public);
+      },
+    );
+    const { container, root } = await renderSetup();
+
+    try {
+      await fillEmail(container, "person@example.com");
+      await click(container, "Import your data");
+      await pickFile(container, await exportFile());
+      await eventually(() =>
+        expect(container.textContent).toContain("Keep being you"),
+      );
+      expect(container.textContent).not.toContain("Get started");
+
+      await click(container, "Import");
+      await eventually(() =>
+        expect(container.textContent).toContain("Personalize your portrait"),
+      );
+      expect(container.textContent).toContain("Imported 2 events.");
+      expect(saveStoredPlayerIdentity).toHaveBeenCalledWith(importedPerson);
+      expect(browser.runtime.sendMessage).toHaveBeenCalledWith({
+        type: "FINISH_IMPORT",
+        scrapsAdded: false,
+        becameYou: true,
+      });
+
+      await click(container, "Continue");
+      expect(savePlayerColor).toHaveBeenCalledWith("#aa3366");
+
+      await click(container, "Finish setup");
+      await vi.waitFor(() =>
+        expect(browser.storage.local.set).toHaveBeenCalledWith(
+          expect.objectContaining({ setup_email: "person@example.com" }),
+        ),
+      );
+    } finally {
+      cleanup(root, container);
+    }
+  });
+
+  it("keeps the imported person's color when the import fails after becoming them", async () => {
+    vi.mocked(browser.runtime.sendMessage).mockImplementation(
+      async (message: any) =>
+        message.type === "IMPORT_EVENT_BATCH"
+          ? { success: true, imported: 2, alreadyHeld: 0, scrapsAdded: false }
+          : { success: false, error: "stats failed" },
+    );
+    vi.mocked(saveStoredPlayerIdentity).mockImplementationOnce(
+      async (identity) => {
+        vi.mocked(getPublicPlayerIdentity).mockResolvedValue(identity.public);
+      },
+    );
+    const { container, root } = await renderSetup();
+
+    try {
+      await pickFile(container, await exportFile());
+      await eventually(() => button(container, "Import"));
+      await click(container, "Import");
+      await eventually(() =>
+        expect(
+          container.querySelector('[role="alert"]')?.textContent,
+        ).toContain("Import failed: stats failed"),
+      );
+
+      await click(container, "Get started");
+      await click(container, "Continue");
+      expect(savePlayerColor).toHaveBeenCalledWith("#aa3366");
+    } finally {
+      cleanup(root, container);
+    }
+  });
+
+  it("stays on the first step when the file is not an export", async () => {
+    const { container, root } = await renderSetup();
+
+    try {
+      await pickFile(container, new File(["not an export"], "x.json.gz"));
+      await eventually(() =>
+        expect(
+          container.querySelector('[role="alert"]')?.textContent,
+        ).toContain("This file is not a we were online export"),
+      );
+      expect(button(container, "Get started")).toBeDefined();
     } finally {
       cleanup(root, container);
     }
@@ -232,7 +401,9 @@ describe("SetupPage", () => {
       await click(container, "Finish setup");
 
       await vi.waitFor(() => {
-        expect(container.querySelector('[role="status"]')?.textContent).toContain(
+        expect(
+          container.querySelector('[role="status"]')?.textContent,
+        ).toContain(
           "Setup is complete, but we couldn’t sign you up for updates",
         );
       });
