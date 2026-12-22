@@ -20,6 +20,7 @@ import {
   getStoredPlayerIdentity,
 } from "../storage/playerIdentity";
 import type { ExportContents } from "../utils/importStream";
+import { readSetupForExport } from "../utils/exportedSetup";
 import {
   browserName,
   eventSection,
@@ -613,6 +614,7 @@ export function Collections({
       const collageIds = choices.collages ? await readableCollageIds() : [];
       const pictures = await picturesToExport(choices.scraps, choices.collages);
       const you = choices.you ? await getStoredPlayerIdentity() : null;
+      const setup = choices.you ? await readSetupForExport() : null;
       const contents: ExportContents = {
         ...(choices.history ? { history: counts.history } : {}),
         ...(choices.scraps ? { scraps: counts.scraps } : {}),
@@ -626,6 +628,7 @@ export function Collections({
               ...(you.public.name ? { youName: you.public.name } : {}),
             }
           : {}),
+        ...(setup ? { setup: true } : {}),
       };
 
       type RowKey = "events" | "images" | "collages";
@@ -701,6 +704,7 @@ export function Collections({
           : undefined,
         identity: await getPublicPlayerIdentity(),
         you,
+        setup,
         onProgress: (section, count) => {
           written[section] = count;
           advanceTo(section);

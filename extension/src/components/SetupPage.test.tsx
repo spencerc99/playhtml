@@ -12,6 +12,7 @@ import {
   saveStoredPlayerIdentity,
 } from "../storage/playerIdentity";
 import { gzipExport } from "../utils/dataTransfer";
+import type { ExportedSetup } from "../utils/exportedSetup";
 
 vi.mock("./Collections.scss", () => ({}));
 vi.mock("./TransferPanels.scss", () => ({}));
@@ -47,7 +48,15 @@ const importedPerson = {
   privateKey: { kty: "EC" },
 };
 
-async function exportFile(): Promise<File> {
+const carriedSetup: ExportedSetup = {
+  modes: { cursor: "shared", navigation: "local", keyboard: "off" },
+  legibility: 20,
+  filteredWords: ["hush"],
+  sites: { "bank.example": { level: "off", since: 5 } },
+  newTab: true,
+};
+
+async function exportFile(setup?: ExportedSetup): Promise<File> {
   const pages = [
     [
       { id: "one", type: "cursor" },
@@ -62,10 +71,12 @@ async function exportFile(): Promise<File> {
       you: true,
       youColor: "#aa3366",
       youId: importedPerson.public.publicKey,
+      ...(setup ? { setup: true } : {}),
     },
     readEventPage: async () => pages.shift() ?? null,
     identity: importedPerson.public,
     you: importedPerson,
+    setup,
   });
   return new File([await blob.arrayBuffer()], "we-were-online.json.gz");
 }
@@ -284,6 +295,7 @@ describe("SetupPage", () => {
         expect(container.textContent).toContain("Keep being you"),
       );
       expect(container.textContent).not.toContain("Get started");
+      expect(container.textContent).not.toContain("nothing else to set up");
 
       await click(container, "Import");
       await eventually(() =>
@@ -299,12 +311,89 @@ describe("SetupPage", () => {
 
       await click(container, "Continue");
       expect(savePlayerColor).toHaveBeenCalledWith("#aa3366");
-
-      await click(container, "Finish setup");
+      expect(container.textContent).toContain("All set!");
+      expect(container.textContent).not.toContain("Wikipedia feels inhabited");
+      expect(browser.storage.local.set).toHaveBeenCalledWith({
+        onboarding_complete: "true",
+      });
       await vi.waitFor(() =>
         expect(browser.storage.local.set).toHaveBeenCalledWith(
           expect.objectContaining({ setup_email: "person@example.com" }),
         ),
+      );
+    } finally {
+      cleanup(root, container);
+    }
+  });
+
+  it("finishes setup from a file that carries sharing choices", async () => {
+    vi.mocked(browser.runtime.sendMessage).mockResolvedValue({
+      success: true,
+      imported: 2,
+      alreadyHeld: 0,
+      scrapsAdded: false,
+    });
+    const { container, root } = await renderSetup();
+
+    try {
+      await pickFile(container, await exportFile(carriedSetup));
+      await eventually(() =>
+        expect(container.textContent).toContain("nothing else to set up"),
+      );
+      await click(container, "Import");
+      await eventually(() => button(container, "Close setup"));
+
+      expect(browser.storage.local.set).toHaveBeenCalledWith({
+        collection_mode_cursor: "shared",
+        collection_mode_navigation: "local",
+        collection_mode_keyboard: "off",
+        // Not in the file, so it stays on this device.
+        collection_mode_viewport: "local",
+        collection_mode_element: "local",
+        collection_keyboard_privacy_level: 20,
+        collection_keyboard_filter_substrings: ["hush"],
+        site_settings: { "bank.example": { level: "off", since: 5 } },
+        newtab_takeover_enabled: true,
+        onboarding_complete: "true",
+      });
+      expect(container.querySelector("dl")?.textContent).toContain(
+        "cursorshared",
+      );
+      await click(container, "Close setup");
+      await vi.waitFor(() =>
+        expect(browser.tabs.remove).toHaveBeenCalledWith(1),
+      );
+    } finally {
+      cleanup(root, container);
+    }
+  });
+
+  it("still carries private sites when saving the choices needs a second try", async () => {
+    vi.mocked(browser.runtime.sendMessage).mockResolvedValue({
+      success: true,
+      imported: 2,
+      alreadyHeld: 0,
+      scrapsAdded: false,
+    });
+    vi.mocked(browser.storage.local.set).mockRejectedValueOnce(
+      new Error("storage failed"),
+    );
+    const { container, root } = await renderSetup();
+
+    try {
+      await pickFile(container, await exportFile(carriedSetup));
+      await eventually(() => button(container, "Import"));
+      await click(container, "Import");
+      await eventually(() => button(container, "Try again"));
+
+      await click(container, "Try again");
+      await eventually(() => button(container, "Close setup"));
+      expect(browser.storage.local.set).toHaveBeenCalledWith(
+        expect.objectContaining({
+          collection_mode_cursor: "shared",
+          site_settings: carriedSetup.sites,
+          collection_keyboard_filter_substrings: ["hush"],
+        }),
       );
     } finally {
       cleanup(root, container);

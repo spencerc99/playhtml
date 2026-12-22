@@ -202,6 +202,33 @@
     line-height: 1.5;
   }
 
+  &__choices {
+    margin-bottom: 20px;
+    border: 1px solid $border;
+    border-radius: 10px;
+    background: $surface;
+    font-size: 14px;
+
+    div {
+      display: flex;
+      justify-content: space-between;
+      padding: 10px 14px;
+
+      & + div {
+        border-top: 1px solid $border;
+      }
+    }
+
+    dt {
+      text-transform: capitalize;
+    }
+
+    dd {
+      margin: 0;
+      color: $text-muted;
+    }
+  }
+
   // ── Preset tabs ─────────────────────────────────────────────────────────────
 
   &__preset-tabs {

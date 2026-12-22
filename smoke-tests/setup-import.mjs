@@ -2,11 +2,12 @@
 // ABOUTME: Runs the built extension against a loopback Worker and checks who and what arrives in the new browser.
 
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { chromium, expect } from "@playwright/test";
 
 // `bun run smoke:setup-import` builds the extension against the loopback Worker first.
@@ -68,6 +69,18 @@ async function freshBrowser(name) {
 
 const stored = (page, keys) =>
   page.evaluate((k) => chrome.storage.local.get(k), keys);
+const choiceKeys = [
+  "collection_mode_cursor",
+  "collection_mode_navigation",
+  "collection_mode_viewport",
+  "collection_mode_keyboard",
+  "collection_keyboard_privacy_level",
+  "collection_keyboard_filter_substrings",
+  "site_settings",
+  "newtab_takeover_enabled",
+];
+const pick = (from, keys) =>
+  Object.fromEntries(keys.map((key) => [key, from[key]]));
 const shot = async (page, name) => {
   if (evidence)
     await page.screenshot({ path: resolve(evidence, `${name}.png`) });
@@ -124,8 +137,21 @@ try {
   await old.setup.locator('input[type="color"]').fill("#aa3366");
   await old.setup.getByRole("button", { name: "Continue" }).click();
   await old.setup.getByText("All set!").waitFor();
+  await old.setup.getByRole("checkbox", { name: /new tab/ }).uncheck();
+  await old.setup.getByRole("button", { name: "Finish setup" }).click();
   const settings = await old.context.newPage();
   await settings.goto(`${old.origin}/options.html#your-data`);
+  // The page creates an empty word list on first load; change it after that.
+  await expect
+    .poll(() => stored(settings, "collection_keyboard_filter_substrings"))
+    .toEqual({ collection_keyboard_filter_substrings: [] });
+  await settings.evaluate(() =>
+    chrome.storage.local.set({
+      collection_mode_viewport: "local",
+      collection_keyboard_filter_substrings: ["hush"],
+      site_settings: { "bank.example": { level: "off", since: 5 } },
+    }),
+  );
   const seeded = await settings.evaluate(async (batch) => {
     const r = await chrome.runtime.sendMessage({
       type: "IMPORT_EVENT_BATCH",
@@ -139,7 +165,7 @@ try {
   const { playerIdentity: oldYou } = await stored(settings, "playerIdentity");
   assert.equal(oldYou.public.playerStyle.colorPalette[0], "#aa3366");
   await settings.getByRole("button", { name: "Export data" }).click();
-  const movingHint = settings.getByText("Tick this to stay you there");
+  const movingHint = settings.getByText("Tick this to bring your identity");
   await expect(movingHint).toBeVisible();
   await movingHint.scrollIntoViewIfNeeded();
   await shot(settings, "7-export-picker");
@@ -210,33 +236,34 @@ try {
     await expect(page.getByText(/2,000 of/)).toBeVisible();
     await shot(page, "3-importing");
   }
-  await expect(page.getByText("Personalize your portrait")).toBeVisible({
-    timeout: 30_000,
-  });
+  // The file carries sharing choices, so nothing else is asked.
+  await expect(page.getByText("All set!")).toBeVisible({ timeout: 30_000 });
   await expect(page.getByRole("status")).toContainText("Imported 3,0");
-  await expect(page.locator('input[type="color"]')).toHaveValue("#aa3366");
-  await page.evaluate(() => scrollTo(0, 0));
-  await shot(page, "4-consent-after-import");
-  // Being someone doesn't carry their sharing choices: consent is asked here.
-  assert.deepEqual(await stored(page, "collection_mode_cursor"), {});
-
-  const before = requests.length;
-  await page.getByRole("button", { name: "Continue" }).click();
-  await page.getByText("All set!").waitFor();
+  await expect(page.getByText("Personalize your portrait")).toHaveCount(0);
+  await shot(page, "4-finished");
   const inspector = await next.context.newPage();
   await inspector.goto(`${next.origin}/options.html#your-data`);
-  await page.getByRole("button", { name: "Finish setup" }).click();
   await expect
-    .poll(
-      async () =>
-        (await stored(inspector, "onboarding_complete")).onboarding_complete,
-    )
-    .toBe("true");
+    .poll(async () => (await stored(inspector, "setup_email")).setup_email)
+    .toBe("me@example.com");
   const after = await stored(inspector, [
     "playerIdentity",
-    "setup_email",
-    "collection_mode_cursor",
+    "onboarding_complete",
+    ...choiceKeys,
   ]);
+  assert.equal(after.onboarding_complete, "true");
+  assert.equal(after.collection_mode_cursor, "shared");
+  assert.equal(after.collection_mode_viewport, "local");
+  assert.equal(after.newtab_takeover_enabled, false);
+  assert.deepEqual(after.collection_keyboard_filter_substrings, ["hush"]);
+  assert.deepEqual(after.site_settings, {
+    "bank.example": { level: "off", since: 5 },
+  });
+  assert.deepEqual(
+    pick(after, choiceKeys),
+    await stored(settings, choiceKeys),
+    "every choice matches the old browser",
+  );
   assert.equal(
     after.playerIdentity.public.publicKey,
     oldYou.public.publicKey,
@@ -248,16 +275,16 @@ try {
     "#aa3366",
     "finishing setup keeps the imported color",
   );
-  assert.equal(after.setup_email, "me@example.com");
-  assert.equal(after.collection_mode_cursor, "shared");
   const counts = await eventCount(inspector);
   assert.equal(counts.element, 60);
   assert.ok(counts.cursor >= 2940, `cursor events arrived: ${counts.cursor}`);
   const accessPath = `/feature-access/${encodeURIComponent(oldYou.public.publicKey)}`;
   assert.ok(
-    requests.slice(0, before).some((r) => r.url.startsWith(accessPath)),
+    requests.some((r) => r.url.startsWith(accessPath)),
     "beta features were looked up for the imported person",
   );
+  await page.getByRole("button", { name: "Close setup" }).click();
+  await expect.poll(() => page.isClosed()).toBe(true);
   assert.deepEqual(next.errors, []);
 
   // ── Another new browser: history only, as a new person ──
@@ -272,7 +299,7 @@ try {
   await fresh.setup
     .getByRole("button", { name: "Import", exact: true })
     .click();
-  await expect(fresh.setup.getByText("Personalize your portrait")).toBeVisible({
+  await expect(fresh.setup.getByText("All set!")).toBeVisible({
     timeout: 30_000,
   });
   const kept = await stored(fresh.setup, "playerIdentity");
@@ -280,8 +307,53 @@ try {
   assert.equal((await eventCount(fresh.setup)).element, 60);
   assert.deepEqual(fresh.errors, []);
 
+  // ── A file from before exports carried choices: sharing is asked first ──
+  const text = gunzipSync(await readFile(file)).toString();
+  const parsed = JSON.parse(text);
+  delete parsed.setup;
+  delete parsed.contents.setup;
+  const olderFile = resolve(scratch, "older.json.gz");
+  await writeFile(olderFile, gzipSync(JSON.stringify(parsed)));
+  const older = await freshBrowser("older");
+  open.push(older.context);
+  await chooseFile(older.setup, olderFile);
+  await older.setup
+    .getByRole("button", { name: "Import", exact: true })
+    .click();
+  await expect(older.setup.getByText("Personalize your portrait")).toBeVisible({
+    timeout: 30_000,
+  });
+  await expect(older.setup.locator('input[type="color"]')).toHaveValue(
+    "#aa3366",
+  );
+  assert.deepEqual(
+    await stored(older.setup, [
+      "collection_mode_cursor",
+      "onboarding_complete",
+    ]),
+    {},
+    "nothing is shared before the person says so",
+  );
+  await older.setup.evaluate(() => scrollTo(0, 0));
+  await shot(older.setup, "8-older-file-consent");
+  await older.setup.getByRole("button", { name: /Abstain/ }).click();
+  await older.setup.getByRole("button", { name: "Continue" }).click();
+  await expect(older.setup.getByText("All set!")).toBeVisible();
+  const asked = await stored(older.setup, [
+    "collection_mode_cursor",
+    "onboarding_complete",
+    "playerIdentity",
+  ]);
+  assert.equal(asked.collection_mode_cursor, "local");
+  assert.equal(asked.onboarding_complete, "true");
+  assert.equal(
+    asked.playerIdentity.public.playerStyle.colorPalette[0],
+    "#aa3366",
+  );
+  assert.deepEqual(older.errors, []);
+
   console.log(
-    "Setup import passed: same person, same history, consent asked again.",
+    "Setup import passed: same person, history and choices; an older file still asks what to share.",
   );
 } finally {
   await Promise.all(open.map((context) => context.close()));

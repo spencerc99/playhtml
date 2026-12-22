@@ -12,6 +12,7 @@ import {
   readExportHeader,
   type ExportContents,
 } from "../utils/importStream";
+import { parseExportedSetup, type ExportedSetup } from "../utils/exportedSetup";
 import {
   eventSection,
   importCollage,
@@ -150,7 +151,11 @@ export function useDataImport({
   /** A file was picked, or its import began: clear any earlier result. */
   onStart?: () => void;
   onError: (message: string) => void;
-  onImported: (message: string) => void;
+  /** Told the setup choices in the file, if it is a single file that has them. */
+  onImported: (
+    message: string,
+    setup: ExportedSetup | null,
+  ) => void | Promise<void>;
   /** This browser took on the identity in the file, even if a later step fails. */
   onBecameYou?: () => void | Promise<void>;
   /** Events were stored, even if the import stopped partway. */
@@ -213,6 +218,7 @@ export function useDataImport({
               youColor: sum.youColor ?? c.youColor,
               youId: sum.youId ?? c.youId,
               youName: sum.youName ?? c.youName,
+              setup: sum.setup || c.setup,
             };
           }, {})
         : null;
@@ -259,6 +265,7 @@ export function useDataImport({
     let scrapsAdded = false;
     let collagesAdded = 0;
     let becameYou = false;
+    let setup: ExportedSetup | null = null;
     let readAll = false;
 
     // Rows follow the file's order: events, then pictures, then collages.
@@ -386,6 +393,9 @@ export function useDataImport({
               becameYou = true;
               await onBecameYou?.();
             }
+          } else if (item.section === "setup" && files.length === 1) {
+            // Several files could disagree, so then nothing is assumed.
+            setup = parseExportedSetup(item.value);
           }
           setProgress({
             phase: "reading",
@@ -397,7 +407,7 @@ export function useDataImport({
       );
       readAll = true;
       await finishImport();
-      onImported(
+      await onImported(
         `Imported ${imported.toLocaleString()} events` +
           (alreadyHeld > 0
             ? ` (${alreadyHeld.toLocaleString()} already here)`
@@ -409,6 +419,7 @@ export function useDataImport({
           (becameYou
             ? " You're the same you here now. Reload open tabs to see it."
             : ""),
+        setup,
       );
       setProgress(null);
       await onStored?.();
@@ -453,8 +464,11 @@ export function useDataImport({
 /** The file input, the preview card and the progress of one import. */
 export function DataImport({
   dataImport,
+  inSetup = false,
 }: {
   dataImport: ReturnType<typeof useDataImport>;
+  /** Setup takes on the sharing choices in a file; Settings keeps its own. */
+  inSetup?: boolean;
 }) {
   const { pending, setPending, progress } = dataImport;
   return (
@@ -480,6 +494,9 @@ export function DataImport({
           who={pending.who}
           onWhoChange={(who) => setPending({ ...pending, who })}
           here={dataImport.here}
+          finishesSetup={
+            inSetup && pending.files.length === 1 && !!pending.contents?.setup
+          }
           onImport={() => void dataImport.run()}
           onCancel={dataImport.cancel}
         />

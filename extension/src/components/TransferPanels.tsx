@@ -137,7 +137,8 @@ export function ExportPicker({
               )}
               {row.key === "you" && !choices.you && (
                 <span className="transfer-card__row-detail">
-                  Moving to a new browser? Tick this to stay you there.
+                  Moving to a new browser? Tick this to bring your identity and
+                  sharing choices.
                 </span>
               )}
               {row.key === "you" && choices.you && (
@@ -306,6 +307,7 @@ export function ImportPreview({
   who,
   onWhoChange,
   here,
+  finishesSetup = false,
   onImport,
   onCancel,
 }: {
@@ -318,6 +320,8 @@ export function ImportPreview({
   who: ImportWho;
   onWhoChange: (who: ImportWho) => void;
   here: IdentityPreview | null;
+  /** Whether importing also puts the file's sharing choices in place here. */
+  finishesSetup?: boolean;
   onImport: () => void;
   onCancel: () => void;
 }) {
@@ -360,6 +364,12 @@ export function ImportPreview({
           {packedOn ? `Exported ${packedOn}. ` : ""}Imports only add, nothing is
           deleted.
         </div>
+        {finishesSetup && (
+          <div className="transfer-card__sub">
+            Your sharing choices come along too, so there's nothing else to set
+            up.
+          </div>
+        )}
       </div>
       {rows.length > 0 && (
         <div className="transfer-card__rows">
