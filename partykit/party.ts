@@ -18,7 +18,12 @@ import {
   replaceDocFromSnapshot,
   setDocResetEpoch,
   getDocResetEpoch,
+  REPLACE_DOC_ORIGIN,
 } from "./docUtils";
+import {
+  startWithCoalescedBroadcasts,
+  type BroadcastCoalescer,
+} from "./broadcastCoalescer";
 import {
   createAdminSnapshotFromPlayData,
   resolveRoomResetEpoch,
@@ -265,6 +270,7 @@ export class PartyServer extends YServer {
   // Tracks the two startup phases separately because a deferred room hydrates
   // after the platform's one-time onStart hook has already returned.
   private realtimeSyncStarted = false;
+  private broadcastCoalescer: BroadcastCoalescer | null = null;
   private documentLoadCompleted = false;
 
   // Pending bridge flush timer — batches bridge fan-out across rapid updates
@@ -370,8 +376,22 @@ export class PartyServer extends YServer {
 
   private async startRealtimeSync(): Promise<void> {
     if (this.realtimeSyncStarted) return;
-    await super.onStart();
+    this.broadcastCoalescer = await startWithCoalescedBroadcasts(
+      this.document,
+      () => super.onStart(),
+      { replaceOrigin: REPLACE_DOC_ORIGIN }
+    );
     this.realtimeSyncStarted = true;
+  }
+
+  // Edits made before a custom message must reach people before it does. A
+  // room-reset in particular tells them to drop the history those edits are in.
+  override broadcastCustomMessage(
+    message: string,
+    excludeConnection?: Party.Connection
+  ): void {
+    this.broadcastCoalescer?.flush();
+    super.broadcastCustomMessage(message, excludeConnection);
   }
 
   private async completeRoomStartup(): Promise<void> {
