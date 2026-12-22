@@ -30,3 +30,5 @@ extension/website/public/changelog/media/ and reference them here:
 - Collage studio behavior nits. You can now rotate each item individually when rotating within a group by holding down `Alt`.
 - In Firefox, the history page is now your actual new tab, so the address bar starts empty and ready to type. Switch it back anytime in Firefox Settings → Home → New tabs.
 - Moving to a new browser? Import your exported data right at the start of setup, and pick up as the same you. Your sharing choices come along too, so there's nothing else to set up.
+- Importing into a browser you already use now asks whether to keep being you or replace your identity with the imported one, and keeps you unless you say otherwise.
+- Imported history stays on your device. Before, a browser with sharing on would also upload imported history you had kept private.

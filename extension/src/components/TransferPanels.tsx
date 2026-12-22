@@ -307,6 +307,7 @@ export function ImportPreview({
   who,
   onWhoChange,
   here,
+  identityInUse = false,
   finishesSetup = false,
   onImport,
   onCancel,
@@ -320,6 +321,8 @@ export function ImportPreview({
   who: ImportWho;
   onWhoChange: (who: ImportWho) => void;
   here: IdentityPreview | null;
+  /** Whether the identity here has been used, so taking the file's replaces it. */
+  identityInUse?: boolean;
   /** Whether importing also puts the file's sharing choices in place here. */
   finishesSetup?: boolean;
   onImport: () => void;
@@ -353,6 +356,52 @@ export function ImportPreview({
         count: `+${contents.collages.toLocaleString()}`,
       });
   }
+  const fromFile = {
+    id: "file" as const,
+    who: contents?.youId
+      ? {
+          color: contents.youColor ?? "#b5aea5",
+          id: contents.youId,
+          name: contents.youName,
+        }
+      : null,
+    color: contents?.youColor ?? "#b5aea5",
+  };
+  const fromHere = {
+    id: "here" as const,
+    who: here,
+    color: here?.color ?? "#b5aea5",
+  };
+  const identityOptions = identityInUse
+    ? [
+        {
+          ...fromHere,
+          name: "Keep being you",
+          detail:
+            "Your cursor, color and beta features stay. The file's history is added.",
+        },
+        {
+          ...fromFile,
+          name: "Replace identity with import",
+          detail:
+            "Use the cursor, color and beta features from the file. To be able to switch back, export this browser first with You ticked.",
+        },
+      ]
+    : [
+        {
+          ...fromFile,
+          name: "Keep being you",
+          detail: "Same cursor, color and beta features as before.",
+        },
+        {
+          ...fromHere,
+          name: "Start fresh",
+          detail: "A new you. Your history still comes along.",
+        },
+      ];
+  // A file from this same identity leaves nothing to choose.
+  const asksWho =
+    !!contents?.you && !(identityInUse && here?.id === contents.youId);
   const picked =
     rows.some((row) => choices[row.key]) || (contents?.you && who === "file");
 
@@ -402,35 +451,14 @@ export function ImportPreview({
           ))}
         </div>
       )}
-      {contents?.you && (
+      {asksWho && (
         <div className="transfer-card__who" role="radiogroup">
           <div className="transfer-card__question">
-            This file remembers who you were. Who do you want to be here?
+            {identityInUse
+              ? "This file has a different identity. Which one do you want to use in this browser?"
+              : "This file remembers who you were. Who do you want to be here?"}
           </div>
-          {(
-            [
-              {
-                id: "file",
-                name: "Keep being you",
-                detail: "Same cursor, color and beta features as before.",
-                who: contents.youId
-                  ? {
-                      color: contents.youColor ?? "#b5aea5",
-                      id: contents.youId,
-                      name: contents.youName,
-                    }
-                  : null,
-                color: contents.youColor ?? "#b5aea5",
-              },
-              {
-                id: "here",
-                name: "Start fresh",
-                detail: "A new you. Your history still comes along.",
-                who: here,
-                color: here?.color ?? "#b5aea5",
-              },
-            ] as const
-          ).map((option) => (
+          {identityOptions.map((option) => (
             <label
               key={option.id}
               className={`transfer-card__choice${

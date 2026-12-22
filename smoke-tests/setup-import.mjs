@@ -307,6 +307,52 @@ try {
   assert.equal((await eventCount(fresh.setup)).element, 60);
   assert.deepEqual(fresh.errors, []);
 
+  // ── That browser is in use now: its identity stays unless it is replaced ──
+  const inUse = await fresh.context.newPage();
+  await inUse.goto(`${fresh.origin}/options.html#your-data`);
+  const importAgain = async (option) => {
+    const chooser = inUse.waitForEvent("filechooser");
+    await inUse.getByRole("button", { name: "Import data" }).click();
+    await (await chooser).setFiles(file);
+    if (option) await inUse.getByRole("radio", { name: option }).check();
+  };
+  const importButton = inUse.getByRole("button", {
+    name: "Import",
+    exact: true,
+  });
+  const identityId = async () =>
+    (await stored(inUse, "playerIdentity")).playerIdentity.public.publicKey;
+  await importAgain();
+  await expect(
+    inUse.getByRole("radio", { name: /Keep being you/ }),
+  ).toBeChecked();
+  await importButton.scrollIntoViewIfNeeded();
+  await shot(inUse, "9-identity-in-use");
+  await importButton.click();
+  await expect(inUse.getByText("Imported 0 events")).toBeVisible();
+  assert.equal(await identityId(), freshYou.public.publicKey);
+  await importAgain(/Replace identity with import/);
+  await importButton.click();
+  await expect(inUse.getByText("now uses the imported identity")).toBeVisible();
+  assert.equal(await identityId(), oldYou.public.publicKey);
+  await importAgain();
+  await expect(importButton).toBeVisible();
+  await expect(inUse.getByRole("radiogroup")).toHaveCount(0);
+
+  // Sharing is on in this browser, but history from another one stays put.
+  assert.equal(
+    (await stored(inUse, "collection_mode_cursor")).collection_mode_cursor,
+    "shared",
+  );
+  await inUse.evaluate(() =>
+    chrome.runtime.sendMessage({ type: "FLUSH_PENDING_UPLOADS" }),
+  );
+  assert.deepEqual(
+    requests.filter((r) => r.body.includes('"seed-')).map((r) => r.url),
+    [],
+    "imported history is never uploaded",
+  );
+
   // ── A file from before exports carried choices: sharing is asked first ──
   const text = gunzipSync(await readFile(file)).toString();
   const parsed = JSON.parse(text);

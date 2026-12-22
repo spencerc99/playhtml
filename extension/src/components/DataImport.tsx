@@ -142,12 +142,19 @@ interface PendingImport {
 }
 
 export function useDataImport({
+  inSetup = false,
   onStart,
   onError,
   onImported,
   onBecameYou,
   onStored,
 }: {
+  /**
+   * First-time setup: the identity here is brand new, so becoming the person
+   * in the file is the default, and the file's sharing choices are taken on.
+   * Settings keeps the identity and choices already in use.
+   */
+  inSetup?: boolean;
   /** A file was picked, or its import began: clear any earlier result. */
   onStart?: () => void;
   onError: (message: string) => void;
@@ -184,20 +191,15 @@ export function useDataImport({
     return () => browser.runtime.onMessage.removeListener(listener);
   };
 
-  const loadHere = () => {
-    getPublicPlayerIdentity()
-      .then((identity) =>
-        setHere(
-          identity
-            ? {
-                color: identity.playerStyle.colorPalette[0] ?? "#b5aea5",
-                id: identity.publicKey,
-                name: identity.name,
-              }
-            : null,
-        ),
-      )
-      .catch(() => {});
+  const loadHere = async (): Promise<IdentityPreview | null> => {
+    const identity = await getPublicPlayerIdentity().catch(() => null);
+    return identity
+      ? {
+          color: identity.playerStyle.colorPalette[0] ?? "#b5aea5",
+          id: identity.publicKey,
+          name: identity.name,
+        }
+      : null;
   };
 
   const preview = async (files: File[]) => {
@@ -235,14 +237,15 @@ export function useDataImport({
                   : "numeric",
             }) + (first.packedIn ? ` in ${first.packedIn}` : "")
           : null;
-      loadHere();
+      const current = await loadHere();
+      setHere(current);
       setPending({
         files,
         title: files.length === 1 ? files[0].name : `${files.length} files`,
         packedOn,
         contents,
         choices: { history: true, scraps: true, collages: true, you: true },
-        who: "file",
+        who: inSetup || !current ? "file" : "here",
       });
     } catch (e: any) {
       onError(`Import failed: ${e.message}`);
@@ -417,7 +420,9 @@ export function useDataImport({
             : "") +
           "." +
           (becameYou
-            ? " You're the same you here now. Reload open tabs to see it."
+            ? inSetup
+              ? " You're the same you here now. Reload open tabs to see it."
+              : " This browser now uses the imported identity. Reload open tabs to see it."
             : ""),
         setup,
       );
@@ -448,6 +453,7 @@ export function useDataImport({
   return {
     pending,
     setPending,
+    inSetup,
     here,
     isImporting,
     progress,
@@ -464,13 +470,10 @@ export function useDataImport({
 /** The file input, the preview card and the progress of one import. */
 export function DataImport({
   dataImport,
-  inSetup = false,
 }: {
   dataImport: ReturnType<typeof useDataImport>;
-  /** Setup takes on the sharing choices in a file; Settings keeps its own. */
-  inSetup?: boolean;
 }) {
-  const { pending, setPending, progress } = dataImport;
+  const { pending, setPending, progress, inSetup } = dataImport;
   return (
     <>
       <input
@@ -494,6 +497,7 @@ export function DataImport({
           who={pending.who}
           onWhoChange={(who) => setPending({ ...pending, who })}
           here={dataImport.here}
+          identityInUse={!inSetup && !!dataImport.here}
           finishesSetup={
             inSetup && pending.files.length === 1 && !!pending.contents?.setup
           }

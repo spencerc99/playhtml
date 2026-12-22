@@ -199,6 +199,7 @@ export default function SetupPage() {
   }, []);
 
   const dataImport = useDataImport({
+    inSetup: true,
     onStart: () => setImportStatus(null),
     onError: (message) => setImportStatus({ type: "error", message }),
     onImported: async (message, setup) => {
@@ -437,7 +438,7 @@ export default function SetupPage() {
         {step === "welcome" && (
           <section className="setup-step" hidden={!dataImport.open}>
             <h1 className="setup-step__title">we were online</h1>
-            <DataImport dataImport={dataImport} inSetup />
+            <DataImport dataImport={dataImport} />
           </section>
         )}
 
