@@ -1080,6 +1080,9 @@ function buildMainProvider(args: {
       sharedReferences: JSON.stringify(sharedReferences),
       clientResetEpoch:
         clientResetEpoch !== null ? String(clientResetEpoch) : null,
+      // Asks the server to send the document as part of connecting. A
+      // reconnect already has most of it and only asks for what it missed.
+      needsDocument: doc.store.clients.size === 0 ? "1" : null,
     };
   };
 

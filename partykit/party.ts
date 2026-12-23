@@ -24,6 +24,7 @@ import {
   startWithCoalescedBroadcasts,
   type BroadcastCoalescer,
 } from "./broadcastCoalescer";
+import { DOCUMENT_VERSION_COLUMN, RoomDocumentCopy } from "./roomDocumentCopy";
 import {
   createAdminSnapshotFromPlayData,
   resolveRoomResetEpoch,
@@ -103,6 +104,8 @@ import {
   getResetEpochNoticeMessage,
   isResetEpochStale,
   parseClientResetEpoch,
+  createSyncStep2Message,
+  readSyncStep1StateVectorSize,
 } from "./resetEpochPolicy";
 import { BridgeHealth } from "./bridgeHealth";
 import { collectChangedPlayElementIds, touchesAny } from "./bridgeDirty";
@@ -256,6 +259,10 @@ export class PartyServer extends YServer {
   // Request URLs of pending connections, needed to finish admitting them. Lost
   // on hibernation, which only drops the URL-declared sharing parameters.
   private pendingConnectionUrls = new Map<string, string>();
+  // Connections that were sent the whole document as they connected and have
+  // not asked for it yet, with the state vector it was sent at. Lost on
+  // hibernation, which only sends the document once more.
+  private sentDocumentOnConnect = new Map<string, Uint8Array>();
   private lastKnownDocumentBytes = 0;
   private hasWarnedDocumentSize = false;
 
@@ -945,19 +952,64 @@ export class PartyServer extends YServer {
   ): Promise<void> {
     this.assertDocumentSaveAllowed(options);
 
-    const { error } = await supabase.from("documents").upsert(
-      {
-        name: this.name,
-        document: documentBase64,
-      },
-      { onConflict: "name" }
-    );
+    const { data, error } = await supabase
+      .from("documents")
+      .upsert(
+        {
+          name: this.name,
+          document: documentBase64,
+        },
+        { onConflict: "name" }
+      )
+      .select(DOCUMENT_VERSION_COLUMN)
+      .single();
 
     if (error) {
       throw new Error(error.message);
     }
 
     this.markDocumentPersisted(documentBase64);
+    await this.updateDocumentCopy(documentBase64, data.version);
+  }
+
+  // The copy only makes waking faster. The database already has the document,
+  // so a failure here must not turn a finished save or load into a failed one.
+  private async updateDocumentCopy(
+    documentBase64: string,
+    version: string
+  ): Promise<void> {
+    try {
+      await new RoomDocumentCopy(this.ctx.storage).write(
+        documentBase64,
+        version
+      );
+    } catch (error) {
+      console.warn(
+        `[PartyServer] Could not update the stored document copy for room=${this.name}: ${getErrorMessage(error)}`
+      );
+    }
+  }
+
+  // Returns the stored copy when the database still has the version it was made
+  // from, and null when the document has to be downloaded.
+  private async readCurrentDocumentCopy(
+    signal: AbortSignal
+  ): Promise<string | null> {
+    const copy = new RoomDocumentCopy(this.ctx.storage);
+    const version = await copy.getVersion();
+    if (version === null) return null;
+
+    const [row, documentBase64] = await Promise.all([
+      supabase
+        .from("documents")
+        .select(DOCUMENT_VERSION_COLUMN)
+        .eq("name", this.name)
+        .abortSignal(signal)
+        .maybeSingle(),
+      copy.read(),
+    ]);
+    if (row.error) throw new Error(row.error.message);
+    return row.data?.version === version ? documentBase64 : null;
   }
 
   private assertDocumentSaveAllowed(options: SaveDocumentOptions): void {
@@ -1922,6 +1974,7 @@ export class PartyServer extends YServer {
     const clientResetEpoch = parseClientResetEpoch(
       url.searchParams.get("clientResetEpoch")
     );
+    const needsDocument = url.searchParams.get("needsDocument") === "1";
     let serverResetEpoch: number | null;
 
     try {
@@ -1942,10 +1995,49 @@ export class PartyServer extends YServer {
       // admitted or held (see getHeldConnectionMessageDecision).
       this.setConnectionAdmission(connection, "pending");
       this.pendingConnectionUrls.set(connectionId, ctx.request.url);
+      // Still pending even if it says it has nothing: another tab can hand it
+      // old history before its first message.
+      if (needsDocument) this.sendDocumentOnConnect(connection);
       return;
     }
 
     await this.admitConnection(connection, ctx, serverResetEpoch);
+    if (needsDocument) this.sendDocumentOnConnect(connection);
+  }
+
+  // A client that says it has nothing gets the document with the connection,
+  // rather than a round trip later when its request for it arrives.
+  private sendDocumentOnConnect(connection: Party.Connection): void {
+    connection.send(
+      createSyncStep2Message(Y.encodeStateAsUpdate(this.document))
+    );
+    this.sentDocumentOnConnect.set(
+      connection.id,
+      Y.encodeStateVector(this.document)
+    );
+  }
+
+  // Answers a client's request for the document when it was already sent one.
+  // Returns true when the request was answered here.
+  private answerWithChangesSinceConnect(
+    connection: Party.Connection,
+    message: Party.WSMessage,
+    wasPending: boolean
+  ): boolean {
+    const sentAt = this.sentDocumentOnConnect.get(connection.id);
+    if (sentAt === undefined) return false;
+    const stateVectorSize = readSyncStep1StateVectorSize(message);
+    if (stateVectorSize === null) return false;
+
+    this.sentDocumentOnConnect.delete(connection.id);
+    if (stateVectorSize !== 0) return false;
+    // A pending connection was left out of every broadcast since.
+    if (wasPending) {
+      connection.send(
+        createSyncStep2Message(Y.encodeStateAsUpdate(this.document, sentAt))
+      );
+    }
+    return true;
   }
 
   // Resolves a pending connection from its first message. Returns true when
@@ -2081,6 +2173,16 @@ export class PartyServer extends YServer {
       return;
     }
 
+    if (
+      this.answerWithChangesSinceConnect(
+        connection,
+        message,
+        admission === "pending"
+      )
+    ) {
+      return;
+    }
+
     await super.onMessage(connection, message);
   }
 
@@ -2101,6 +2203,8 @@ export class PartyServer extends YServer {
     if (closeDiagnostic) {
       console.warn(closeDiagnostic);
     }
+
+    this.sentDocumentOnConnect.delete(connection.id);
 
     try {
       await super.onClose(connection, code, reason, wasClean);
@@ -2189,13 +2293,23 @@ export class PartyServer extends YServer {
     const loadStartedAt = Date.now();
     let successfulAttempt = 1;
     let successfulAttemptElapsedMs = 0;
+    let downloadedVersion: string | null = null;
     const result = await retryWithinTimeout(
       async (signal, attempt) => {
         const attemptStartedAt = Date.now();
         successfulAttempt = attempt;
+        // A retry skips the copy, in case the copy is what failed.
+        const copiedDocument =
+          attempt === 1 && loadAttempts === 1
+            ? await this.readCurrentDocumentCopy(signal)
+            : null;
+        if (copiedDocument !== null) {
+          successfulAttemptElapsedMs = Date.now() - attemptStartedAt;
+          return { data: { document: copiedDocument } };
+        }
         const queryResult = await supabase
           .from("documents")
-          .select("document")
+          .select(`document, ${DOCUMENT_VERSION_COLUMN}`)
           .eq("name", this.name)
           .abortSignal(signal)
           .maybeSingle();
@@ -2203,7 +2317,10 @@ export class PartyServer extends YServer {
         if (queryResult.error) {
           throw new Error(queryResult.error.message);
         }
-        return queryResult;
+        if (queryResult.data) {
+          downloadedVersion = queryResult.data.version;
+        }
+        return { data: queryResult.data };
       },
       {
         attempts,
@@ -2268,6 +2385,9 @@ export class PartyServer extends YServer {
       }
 
       this.markDocumentPersisted(result.data.document);
+      if (downloadedVersion !== null) {
+        await this.updateDocumentCopy(result.data.document, downloadedVersion);
+      }
     }
 
     const persistenceRecoveryPending =
