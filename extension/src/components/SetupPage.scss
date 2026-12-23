@@ -202,33 +202,6 @@
     line-height: 1.5;
   }
 
-  &__choices {
-    margin-bottom: 20px;
-    border: 1px solid $border;
-    border-radius: 10px;
-    background: $surface;
-    font-size: 14px;
-
-    div {
-      display: flex;
-      justify-content: space-between;
-      padding: 10px 14px;
-
-      & + div {
-        border-top: 1px solid $border;
-      }
-    }
-
-    dt {
-      text-transform: capitalize;
-    }
-
-    dd {
-      margin: 0;
-      color: $text-muted;
-    }
-  }
-
   // ── Preset tabs ─────────────────────────────────────────────────────────────
 
   &__preset-tabs {
@@ -380,6 +353,16 @@
 
   .collections__collector-list {
     margin-bottom: 20px;
+  }
+
+  // The card tints are see-through, so the drifting trails would show behind
+  // the text. An opaque page color under each tint keeps them out.
+  .collector-card--local {
+    background: linear-gradient(rgba(196, 114, 78, 0.06) 0 100%), $bg;
+  }
+
+  .collector-card--shared {
+    background: linear-gradient($active-bg 0 100%), $bg;
   }
 
   // ── Color picker ────────────────────────────────────────────────────────────

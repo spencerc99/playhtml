@@ -156,6 +156,8 @@ export default function SetupPage() {
     type: "success" | "error";
     message: string;
   } | null>(null);
+  /** The file set the sharing choices, so the finished screen shows them. */
+  const [choicesFromFile, setChoicesFromFile] = useState(false);
   /** Choices from an imported file that haven't been stored yet. */
   const unsavedSetup = useRef<ExportedSetup | null>(null);
   const subscribedEmail = useRef("");
@@ -282,7 +284,17 @@ export default function SetupPage() {
     }
   };
 
-  /** Marks setup done after an import and shows what came along. */
+  /** Keeps a choice changed on the finished screen, as Settings does. */
+  const saveChoice = async (entry: Record<string, unknown>) => {
+    setSaveError(null);
+    try {
+      await browser.storage.local.set(entry);
+    } catch {
+      setSaveError(setupStorageError(isSafari));
+    }
+  };
+
+  /** Marks setup done after an import. */
   const completeImportedSetup = async (
     entries: Record<string, unknown> = {},
   ) => {
@@ -330,6 +342,7 @@ export default function SetupPage() {
         [NEWTAB_TAKEOVER_KEY]:
           !isSafari && !isFirefox && (setup.newTab ?? false),
       });
+      setChoicesFromFile(true);
     } catch {
       setSaveError(setupStorageError(isSafari));
       setStep("configure");
@@ -660,23 +673,29 @@ export default function SetupPage() {
               {importStatus?.message}
             </p>
             {websiteAccessPrompt}
-            <h3 className="setup-step__subheading">Your sharing choices</h3>
-            <dl className="setup-step__choices">
-              {visibleTypes.map((type) => (
-                <div key={type}>
-                  <dt>{type}</dt>
-                  <dd>{normalizeCollectionMode(type, collectorModes[type])}</dd>
-                </div>
-              ))}
-            </dl>
+            {choicesFromFile && (
+              <>
+                <h3 className="setup-step__subheading">Your sharing choices</h3>
+                <CollectorList
+                  modes={collectorModes}
+                  onModeChange={(type, mode) => {
+                    handleCollectorModeChange(type, mode);
+                    void saveChoice({ [collectionModeStorageKey(type)]: mode });
+                  }}
+                  keyboardLegibilityPct={legibilityPct}
+                  onKeyboardLegibilityChange={(pct) => {
+                    handleLegibilityChange(pct);
+                    void saveChoice({ [LEGIBILITY_KEY]: pct });
+                  }}
+                />
+                {saveError && (
+                  <p className="setup-step__save-error" role="alert">
+                    {saveError}
+                  </p>
+                )}
+              </>
+            )}
             <div className="setup-step__actions">
-              <button
-                type="button"
-                onClick={() => setStep("configure")}
-                className="setup-step__btn-secondary"
-              >
-                Change
-              </button>
               <button
                 type="button"
                 onClick={() => void closeSetupTab()}

@@ -21,7 +21,20 @@ vi.mock("./TrailsHero", () => ({
   TrailsHero: () => null,
 }));
 vi.mock("./Collections", () => ({
-  CollectorList: () => <div>collector choices</div>,
+  CollectorList: ({
+    modes,
+    onModeChange,
+  }: {
+    modes: Record<string, string>;
+    onModeChange: (type: string, mode: string) => void;
+  }) => (
+    <div>
+      collector choices: cursor {modes.cursor}, keyboard {modes.keyboard}
+      <button onClick={() => onModeChange("cursor", "local")}>
+        Keep cursor local
+      </button>
+    </div>
+  ),
 }));
 vi.mock("./MilestoneToastPreview", () => ({
   MilestoneToastPreview: () => <div>milestone preview</div>,
@@ -356,9 +369,11 @@ describe("SetupPage", () => {
         newtab_takeover_enabled: true,
         onboarding_complete: "true",
       });
-      expect(container.querySelector("dl")?.textContent).toContain(
-        "cursorshared",
-      );
+      expect(container.textContent).toContain("cursor shared, keyboard off");
+      await click(container, "Keep cursor local");
+      expect(browser.storage.local.set).toHaveBeenLastCalledWith({
+        collection_mode_cursor: "local",
+      });
       await click(container, "Close setup");
       await vi.waitFor(() =>
         expect(browser.tabs.remove).toHaveBeenCalledWith(1),

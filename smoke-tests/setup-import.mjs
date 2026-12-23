@@ -240,7 +240,25 @@ try {
   await expect(page.getByText("All set!")).toBeVisible({ timeout: 30_000 });
   await expect(page.getByRole("status")).toContainText("Imported 3,0");
   await expect(page.getByText("Personalize your portrait")).toHaveCount(0);
-  await shot(page, "4-finished");
+  await expect(
+    page.locator('input[name="mode-cursor"][value="shared"]'),
+  ).toBeChecked();
+  if (evidence)
+    await page.screenshot({
+      path: resolve(evidence, "4-finished.png"),
+      fullPage: true,
+    });
+  // A change here is kept right away.
+  const navigation = (value) =>
+    page.locator(`input[name="mode-navigation"][value="${value}"]`);
+  await navigation("local").check();
+  await expect
+    .poll(async () => await stored(page, "collection_mode_navigation"))
+    .toEqual({ collection_mode_navigation: "local" });
+  await navigation("shared").check();
+  await expect
+    .poll(async () => await stored(page, "collection_mode_navigation"))
+    .toEqual({ collection_mode_navigation: "shared" });
   const inspector = await next.context.newPage();
   await inspector.goto(`${next.origin}/options.html#your-data`);
   await expect
@@ -385,6 +403,7 @@ try {
   await older.setup.getByRole("button", { name: /Abstain/ }).click();
   await older.setup.getByRole("button", { name: "Continue" }).click();
   await expect(older.setup.getByText("All set!")).toBeVisible();
+  await expect(older.setup.getByText("Your sharing choices")).toHaveCount(0);
   const asked = await stored(older.setup, [
     "collection_mode_cursor",
     "onboarding_complete",
