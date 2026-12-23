@@ -28,4 +28,5 @@ extension/website/public/changelog/media/ and reference them here:
 - Save the drifting scraps on the scraps page as a picture. Shuffle and save are now icons in the controls, and stay at hand when the controls are hidden.
 - A new packed view lays every scrap side by side at its own size, newest first, and scrolls back through your history.
 - Collage studio behavior nits. You can now rotate each item individually when rotating within a group by holding down `Alt`.
+- Following someone on Wikipedia now keeps up with them when they search, go back, or open an article in a new tab, and no longer drops them while their page is loading.
 - In Firefox, the history page is now your actual new tab, so the address bar starts empty and ready to type. Switch it back anytime in Firefox Settings → Home → New tabs.
