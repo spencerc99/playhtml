@@ -233,6 +233,9 @@
       },
     },
   },
+  "patchedDependencies": {
+    "y-partyserver@2.2.0": "patches/y-partyserver@2.2.0.patch",
+  },
   "overrides": {
     "yjs": "13.6.18",
   },
