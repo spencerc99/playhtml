@@ -78,7 +78,9 @@ export function BottleOverlay({
         setTick((t) => t + 1);
       });
     };
-    window.addEventListener("scroll", onChange, { passive: true });
+    // Capture, because a page's own scrolling panels do not bubble scroll.
+    const scrollOptions = { passive: true, capture: true };
+    window.addEventListener("scroll", onChange, scrollOptions);
     window.addEventListener("resize", onChange);
 
     // Layout-shift observer: re-resolve when major DOM changes happen.
@@ -103,7 +105,7 @@ export function BottleOverlay({
     );
 
     return () => {
-      window.removeEventListener("scroll", onChange);
+      window.removeEventListener("scroll", onChange, scrollOptions);
       window.removeEventListener("resize", onChange);
       if (mo) mo.disconnect();
       for (const t of intervals) clearTimeout(t);
