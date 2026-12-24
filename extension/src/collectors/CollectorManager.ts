@@ -279,26 +279,19 @@ export class CollectorManager {
   }
   
   /**
-   * Pause emission on all enabled collectors without tearing down DOM listeners.
-   * Use resumeAll() to restore.
+   * Pause emission without tearing down DOM listeners. Use resumeAll() to
+   * restore. Covers disabled collectors too, since settings can turn one on or
+   * off between the two calls.
    */
   pauseAll(): void {
-    for (const collector of this.collectors.values()) {
-      if (collector.isEnabled()) {
-        collector.pause();
-      }
-    }
+    for (const collector of this.collectors.values()) collector.pause();
   }
 
   /**
-   * Resume emission on all enabled collectors after pauseAll().
+   * Resume emission after pauseAll().
    */
   resumeAll(): void {
-    for (const collector of this.collectors.values()) {
-      if (collector.isEnabled()) {
-        collector.resume();
-      }
-    }
+    for (const collector of this.collectors.values()) collector.resume();
   }
 
   /**

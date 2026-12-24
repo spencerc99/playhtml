@@ -374,6 +374,24 @@ describe("Collector Integration", () => {
     });
   });
 
+  it("collects again after being turned off while paused", async () => {
+    const cursorCollector = new CursorCollector();
+    manager.registerCollector(cursorCollector);
+    await manager.enableCollector("cursor");
+
+    manager.pauseAll();
+    await manager.disableCollector("cursor");
+    manager.resumeAll();
+    await manager.enableCollector("cursor");
+
+    const addSpy = vi.spyOn(manager.getEventBuffer(), "addEvent");
+    const target = createTestElement("button", { id: "resumed-target" });
+    await simulateClick(100, 100, 50, 0, target);
+    await cursorCollector.waitForPendingEvents();
+
+    expect(addSpy).toHaveBeenCalled();
+  });
+
   it("keeps collecting when the page survives beforeunload", async () => {
     // A download link, a mail link, "Stay on page", and the back/forward
     // cache all fire beforeunload without ending the page.
