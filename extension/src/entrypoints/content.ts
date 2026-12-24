@@ -105,6 +105,7 @@ export default defineContentScript({
       // Whether the page runs its own playhtml, resolved once per page so the
       // presence path and the social-experiment path share one detection wait.
       private nativePlayhtmlDetection: Promise<boolean> | null = null;
+      private pageChangeListeners = new Set<() => void>();
 
       async init() {
         if (this.isInitialized) return;
@@ -1095,6 +1096,10 @@ export default defineContentScript({
             presence: this.playhtmlInstance.presence,
             playerColor: color,
             playerPid: pid,
+            onPageChange: (callback) => {
+              this.pageChangeListeners.add(callback);
+              return () => this.pageChangeListeners.delete(callback);
+            },
           });
         } catch (err) {
           console.error("[we-were-online] initGlobalFeatures failed:", err);
@@ -1296,6 +1301,11 @@ export default defineContentScript({
         this.globalCleanup = null;
       }
 
+      /** The page changed address without loading (a single-page app). */
+      handlePageChange() {
+        for (const callback of this.pageChangeListeners) callback();
+      }
+
       // Recreate the collaborative-feature resources torn down before the page
       // entered bfcache. Called from the pageshow-restore path. The underlying
       // playhtml instance is never torn down (only the presence-room socket and
@@ -1376,10 +1386,11 @@ export default defineContentScript({
       }
     };
 
-    // Re-render the overlay with the new URL when the page navigates without
-    // loading: back/forward arrives as popstate, pushState/replaceState as a
+    // Tell page features and the overlay about the new URL when the page
+    // navigates without loading: back/forward arrives as popstate, pushState/replaceState as a
     // message from the background (SAME_DOCUMENT_NAVIGATION_MESSAGE).
     const handleNavigation = onEachNewUrl(() => {
+      extensionInstance?.handlePageChange();
       if (overlayVisible && overlayUI) {
         overlayUI.render({
           visible: true,

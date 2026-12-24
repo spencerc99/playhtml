@@ -84,4 +84,20 @@ describe("quarantine tape while the worker is answering", () => {
 
     await vi.waitFor(() => expect(ids()).toEqual(["mine"]));
   });
+
+  it("shows the new page's strips when the address changes without loading", async () => {
+    answer([strip("home")]);
+    await vi.waitFor(() => expect(ids()).toEqual(["home"]));
+    api.getVerdict.mockResolvedValue([strip("other")]);
+
+    window.history.pushState({}, "", "/other#top");
+    manager.handlePageChange();
+    expect(ids()).toEqual([]);
+
+    await vi.waitFor(() => expect(ids()).toEqual(["other"]));
+    expect(api.getVerdict).toHaveBeenLastCalledWith(
+      expect.stringMatching(/\/other$/),
+    );
+    window.history.pushState({}, "", "/");
+  });
 });

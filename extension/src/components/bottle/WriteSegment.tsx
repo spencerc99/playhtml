@@ -29,8 +29,11 @@ export function WriteSegment({
   const [name, setName] = useState("");
   const [styleId, setStyleId] = useState(SEGMENT_STYLES[0].id);
   const style = segmentStyle(styleId);
-  const parts = salutationParts(window.location.href, document.title);
-  const favicon = currentFaviconUrl();
+  // The page this letter is about, even if the address changes while writing.
+  const [parts] = useState(() =>
+    salutationParts(window.location.href, document.title),
+  );
+  const [favicon] = useState(currentFaviconUrl);
 
   useEffect(() => {
     let cancelled = false;

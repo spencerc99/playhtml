@@ -63,9 +63,11 @@ export const quarantineTapeExperiment: SocialExperiment = {
     });
 
     const cleanupOverlay = manager.init();
+    const offPageChange = deps.onPageChange(() => manager.handlePageChange());
 
     return () => {
       off();
+      offPageChange();
       cleanupOverlay();
     };
   },

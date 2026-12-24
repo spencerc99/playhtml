@@ -10,6 +10,8 @@ export interface GlobalFeatureDeps {
   presence: PresenceAPI;
   playerColor: string;
   playerPid: string;
+  /** Subscribe to the page changing address without loading. */
+  onPageChange: (callback: () => void) => () => void;
   inventory: InventoryAPI;
 }
 

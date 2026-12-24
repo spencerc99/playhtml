@@ -137,6 +137,7 @@ async function bootSocial(): Promise<() => void> {
         presence: playhtml.presence,
         playerColor: randomColor(),
         playerPid: "playground-" + Math.random().toString(36).slice(2, 8),
+        onPageChange: () => () => {},
       }),
     );
   } else {

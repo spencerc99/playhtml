@@ -3,6 +3,7 @@
 
 import { injectShadow } from "../../../entrypoints/content/inject-ui";
 import { isExtensionPageUi, isSatchelEvent } from "../../extensionPageUi";
+import { stripFragment } from "../../../utils/urlNormalization";
 import { getVerdict, postStrip, postRip } from "./quarantine-api";
 import {
   buildSharedDefs,
@@ -16,6 +17,7 @@ import {
 import { isFullyTorn, SET_THRESHOLD, type EdgePoint, type Strip, type TapeType } from "./types";
 
 const SVGNS = "http://www.w3.org/2000/svg";
+const PAGE_SETTLE_MS = 400;
 const SLASH_MIN_LEN = 36; // min drag distance (px) for a rip to count — keeps it heavy/intentional
 
 export const QUARANTINE_TAPE_CSS = `
@@ -36,6 +38,9 @@ export class QuarantineTapeManager {
   private gSlash!: SVGGElement;
 
   private strips: Strip[] = [];
+  /** The address the strips belong to. */
+  private pageUrl = "";
+  private loadTimer: ReturnType<typeof setTimeout> | null = null;
 
   // arming
   private equipped: TapeType | null = null;
@@ -83,6 +88,7 @@ export class QuarantineTapeManager {
     window.addEventListener("dragstart", this.onDragStart);
     window.addEventListener("resize", this.onResize);
 
+    this.pageUrl = stripFragment(location.href);
     // Not awaited: the satchel and the other experiments start after this one,
     // and must not wait for a slow worker.
     void this.loadStrips();
@@ -95,12 +101,28 @@ export class QuarantineTapeManager {
    * there's no live channel; the local array is the session source of truth).
    */
   private async loadStrips() {
-    const stored = await getVerdict(location.href);
-    if (this.destroyed) return;
+    const url = this.pageUrl;
+    const stored = await getVerdict(url);
+    if (this.destroyed || url !== this.pageUrl) return;
     // Keep strips laid while the verdict was on its way.
     const laidHere = this.strips.filter((s) => !stored.some((t) => t.id === s.id));
     this.strips = [...stored, ...laidHere];
     this.renderStrips();
+  }
+
+  /** The page changed address without loading: show that address's strips. */
+  handlePageChange() {
+    const url = stripFragment(location.href);
+    if (url === this.pageUrl) return;
+    this.pageUrl = url;
+    this.strips = [];
+    this.pending = null;
+    this.gPreview.replaceChildren();
+    this.renderStrips();
+    // Some pages rewrite their address on every keystroke or map drag, so ask
+    // once it settles.
+    if (this.loadTimer !== null) clearTimeout(this.loadTimer);
+    this.loadTimer = setTimeout(() => void this.loadStrips(), PAGE_SETTLE_MS);
   }
 
   /** Called by the registry adapter when a quarantine-tape item is armed/disarmed. */
@@ -298,7 +320,7 @@ export class QuarantineTapeManager {
     this.renderStrips();
 
     const server = await postStrip({
-      url: location.href,
+      url: this.pageUrl,
       type,
       a,
       b,
@@ -331,7 +353,7 @@ export class QuarantineTapeManager {
     this.renderStrips();
 
     const server = await postRip({
-      url: location.href,
+      url: this.pageUrl,
       stripId: strip.id,
       by: this.playerPid,
       pos,
@@ -354,6 +376,7 @@ export class QuarantineTapeManager {
     if (this.destroyed) return;
     this.destroyed = true;
     if (this.previewRaf) cancelAnimationFrame(this.previewRaf);
+    if (this.loadTimer !== null) clearTimeout(this.loadTimer);
     window.removeEventListener("mousemove", this.onMouseMove);
     window.removeEventListener("mousedown", this.onMouseDown);
     window.removeEventListener("mouseup", this.onMouseUp);

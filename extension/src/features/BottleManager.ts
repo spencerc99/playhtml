@@ -76,6 +76,18 @@ export interface SealMeta {
   styleId?: string;
 }
 
+/** Where a note was written, as stored on it. */
+type WrittenOn = Pick<BottleNote, "pageUrl" | "pageTitle" | "faviconUrl">;
+
+function currentPage(): WrittenOn {
+  const faviconUrl = currentFaviconUrl();
+  return {
+    pageUrl: window.location.href,
+    ...(document.title ? { pageTitle: document.title } : {}),
+    ...(faviconUrl ? { faviconUrl } : {}),
+  };
+}
+
 type RenderCallback = (req: BottleRenderRequest) => void;
 
 interface SeenMap {
@@ -112,6 +124,9 @@ export class BottleManager {
   // they are writing.
   private openBottle: RenderedBottle | null = null;
   private rendered: RenderedBottle[] = [];
+  /** The page the open letter is about, in case the address changes under it. */
+  private openedOn: WrittenOn | null = null;
+  private pageUrl = normalizeUrl(window.location.href);
 
   constructor(
     private playerColor: string,
@@ -144,6 +159,18 @@ export class BottleManager {
       this.channel?.destroy();
     });
 
+    this.renderAsPageSettles();
+  }
+
+  /** The page changed address without loading: show that page's bottles. */
+  handlePageChange(): void {
+    const pageUrl = normalizeUrl(window.location.href);
+    if (pageUrl === this.pageUrl) return;
+    this.pageUrl = pageUrl;
+    this.showEmpty = undefined;
+    this.emptyBottle = null;
+    this.placedBottle = null;
+    this.render();
     this.renderAsPageSettles();
   }
 
@@ -191,14 +218,13 @@ export class BottleManager {
       return false;
     }
 
+    const writtenOn = this.openedOn ?? currentPage();
     const note: BottleNote = {
       text: text.slice(0, 500),
       createdAt: Date.now(),
       createdBy: this.playerPid,
       authorColor: this.playerColor,
-      pageUrl: window.location.href,
-      ...(document.title ? { pageTitle: document.title } : {}),
-      ...(currentFaviconUrl() ? { faviconUrl: currentFaviconUrl()! } : {}),
+      ...writtenOn,
       ...(meta?.authorName ? { authorName: meta.authorName } : {}),
       ...(meta?.styleId ? { styleId: meta.styleId } : {}),
     };
@@ -218,7 +244,7 @@ export class BottleManager {
         draft.bottles[bottleId] = {
           id: bottleId,
           anchor: target.anchor,
-          pageUrl: normalizeUrl(window.location.href),
+          pageUrl: normalizeUrl(writtenOn.pageUrl!),
           notes: [note],
         };
       }
@@ -271,12 +297,14 @@ export class BottleManager {
   /** The person opened this bottle's letter. */
   markOpened(bottleId: string): void {
     this.openBottle = this.rendered.find((b) => b.id === bottleId) ?? null;
+    this.openedOn = currentPage();
   }
 
   /** The letter closed, whether or not anything was written. */
   markClosed(bottleId: string): void {
     if (this.openBottle?.id !== bottleId) return;
     this.openBottle = null;
+    this.openedOn = null;
     this.render();
   }
 

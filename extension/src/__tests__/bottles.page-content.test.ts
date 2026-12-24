@@ -71,4 +71,36 @@ describe("bottles as the page changes", () => {
 
     expect(letters()).toEqual(["b1"]);
   });
+
+  it("swaps to the new page's letters when the address changes without loading", () => {
+    const home = letter("home", "#essay");
+    window.history.replaceState({}, "", "/other");
+    const other = letter("other", "#essay");
+    window.history.replaceState({}, "", "/home");
+    start([home, other]);
+    vi.advanceTimersByTime(100);
+    expect(letters()).toEqual(["home"]);
+
+    window.history.pushState({}, "", "/other");
+    manager.handlePageChange();
+
+    expect(letters()).toEqual(["other"]);
+  });
+
+  it("saves a letter to the page it was opened on", () => {
+    start([]);
+    const anchor = { selector: "#essay", offsetX: 0.5, offsetY: 0.5 };
+    manager.placeAndOpen(anchor);
+    const { id } = shown[0];
+    manager.markOpened(id);
+
+    window.history.pushState({}, "", "/other");
+    manager.handlePageChange();
+    expect(shown.map((b) => b.id)).toContain(id);
+    manager.seal("about home", { id, anchor });
+
+    const [saved] = Object.values(data.bottles);
+    expect(saved.pageUrl).toMatch(/\/home$/);
+    expect(saved.notes[0].pageUrl).toMatch(/\/home$/);
+  });
 });

@@ -68,6 +68,7 @@ describe("bottles inventory visibility", () => {
       playerColor: "#4a9a8a",
       playerPid: "me",
       inventory: inventoryManager.api,
+      onPageChange: () => () => {},
     });
     const host = document.querySelector<HTMLElement>("#we-were-online-bottles");
 

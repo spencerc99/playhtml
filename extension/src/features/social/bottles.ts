@@ -112,6 +112,8 @@ export const bottlesExperiment: SocialExperiment = {
       });
     });
 
+    cleanups.push(deps.onPageChange(() => manager.handlePageChange()));
+
     // Placement mode: the ghost is drawn into the overlay's shadow portal so it
     // inherits the shadow's isolation and rides above the page.
     cleanups.push(
