@@ -559,7 +559,7 @@ function LandscapeWindow({
             <span className="passing-site__domain" title={stop.domain}>
               {stop.domain}
             </span>
-            <i>{formatStopAge(stop, serverNow)} ago</i>
+            <i>{formatStopAge(stop, serverNow)}</i>
           </span>
         ))}
       <Platform
@@ -1375,7 +1375,7 @@ function Banner({
     mobileMessage = `stopped · ${secondsLeft}s`;
   } else if (phase === "arriving") {
     message = `now arriving at ${stopName}`;
-    aside = `last visited ${formatStopAge(currentStop, serverNow)} ago`;
+    aside = `last visited ${formatStopAge(currentStop, serverNow)}`;
     mobileMessage = "arriving";
   } else {
     message = `${secondsLeft} ${

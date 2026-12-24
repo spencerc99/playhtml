@@ -177,16 +177,16 @@ export function getFaviconUrl(
 
 /** `serverNow` is the server's clock; a rider's own clock can be hours off. */
 export function formatStopAge(stop: CommuteStop, serverNow: number): string {
-  if (stop.sampleAge) return stop.sampleAge;
+  if (stop.sampleAge) return `${stop.sampleAge} ago`;
   if (stop.visitedAt === null) return "recently";
 
   const elapsedSeconds = Math.max(0, Math.floor((serverNow - stop.visitedAt) / 1000));
-  if (elapsedSeconds < 60) return `${elapsedSeconds}s`;
+  if (elapsedSeconds < 60) return `${elapsedSeconds}s ago`;
 
   const elapsedMinutes = Math.floor(elapsedSeconds / 60);
-  if (elapsedMinutes < 60) return `${elapsedMinutes}m`;
+  if (elapsedMinutes < 60) return `${elapsedMinutes}m ago`;
 
-  return `${Math.floor(elapsedMinutes / 60)}h`;
+  return `${Math.floor(elapsedMinutes / 60)}h ago`;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
