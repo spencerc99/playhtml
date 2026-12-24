@@ -19,6 +19,9 @@ type TapeType = (typeof TYPES)[number];
 // Also the number of independent rips it takes to tear a set strip down.
 const SET_THRESHOLD = 3;
 
+// Tries at saving a rip while others rip the same strip.
+const MAX_RIP_ATTEMPTS = 5;
+
 const rateLimiter = createIpRateLimiter(30, 60_000);
 
 function jsonResponse(status: number, body: unknown): Response {
@@ -227,58 +230,64 @@ export async function handleQuarantineRip(request: Request, env: Env): Promise<R
 
   const supabase = createSupabaseClient(env);
 
-  const { data: row, error: loadErr } = await supabase
-    .from('quarantine_strips')
-    .select('*')
-    .eq('id', stripId)
-    .eq('url', key)
-    .maybeSingle();
-
-  if (loadErr) {
-    console.error('[Quarantine] rip load failed:', loadErr);
-    return jsonResponse(503, { error: 'Store temporarily unavailable' });
-  }
-  if (!row) return jsonResponse(404, { error: 'Strip not found' });
-
-  const strip = row as StripRow;
-  const rips: RipMark[] = Array.isArray(strip.rips) ? strip.rips : [];
-
-  // idempotent per player — you can't stack your own rips
-  if (rips.some((r) => r.by === by)) {
-    return jsonResponse(200, { strip: toDTO(strip) });
-  }
-
-  // snapshot rips-required on the FIRST rip so teardown can't oscillate as the
-  // page's standing-strip count changes underneath it.
-  let ripsRequired = strip.rips_required;
-  if (ripsRequired === null) {
-    const { count, error: countErr } = await supabase
+  for (let attempt = 0; attempt < MAX_RIP_ATTEMPTS; attempt++) {
+    const { data: row, error: loadErr } = await supabase
       .from('quarantine_strips')
-      .select('id', { count: 'exact', head: true })
-      .eq('url', strip.url);
-    if (countErr) {
-      console.error('[Quarantine] rip strip count failed:', countErr);
+      .select('*')
+      .eq('id', stripId)
+      .eq('url', key)
+      .maybeSingle();
+
+    if (loadErr) {
+      console.error('[Quarantine] rip load failed:', loadErr);
       return jsonResponse(503, { error: 'Store temporarily unavailable' });
     }
-    ripsRequired = (count ?? 0) >= SET_THRESHOLD ? SET_THRESHOLD : 1;
+    if (!row) return jsonResponse(404, { error: 'Strip not found' });
+
+    const strip = row as StripRow;
+    const rips: RipMark[] = Array.isArray(strip.rips) ? strip.rips : [];
+
+    // idempotent per player — you can't stack your own rips
+    if (rips.some((r) => r.by === by)) {
+      return jsonResponse(200, { strip: toDTO(strip) });
+    }
+
+    // snapshot rips-required on the FIRST rip so teardown can't oscillate as the
+    // page's standing-strip count changes underneath it.
+    let ripsRequired = strip.rips_required;
+    if (ripsRequired === null) {
+      const { count, error: countErr } = await supabase
+        .from('quarantine_strips')
+        .select('id', { count: 'exact', head: true })
+        .eq('url', strip.url);
+      if (countErr) {
+        console.error('[Quarantine] rip strip count failed:', countErr);
+        return jsonResponse(503, { error: 'Store temporarily unavailable' });
+      }
+      ripsRequired = (count ?? 0) >= SET_THRESHOLD ? SET_THRESHOLD : 1;
+    }
+
+    const nextRips = [...rips, { by, at: Date.now(), pos }];
+
+    // Only write over the rips we read. Someone else ripping the same strip in
+    // between leaves nothing to update, and we go again from their rip.
+    const { data: updated, error: updErr } = await supabase
+      .from('quarantine_strips')
+      .update({ rips: nextRips, rips_required: ripsRequired })
+      .eq('id', stripId)
+      .eq('url', strip.url)
+      .eq('rips', JSON.stringify(rips))
+      .select('*')
+      .maybeSingle();
+
+    if (updErr) {
+      console.error('[Quarantine] rip update failed:', updErr);
+      return jsonResponse(503, { error: 'Store temporarily unavailable' });
+    }
+    if (updated) return jsonResponse(200, { strip: toDTO(updated as StripRow) });
   }
 
-  const nextRips = [...rips, { by, at: Date.now(), pos }];
-
-  const { data: updated, error: updErr } = await supabase
-    .from('quarantine_strips')
-    .update({ rips: nextRips, rips_required: ripsRequired })
-    .eq('id', stripId)
-    .eq('url', strip.url)
-    .select('*')
-    .single();
-
-  if (updErr) {
-    console.error('[Quarantine] rip update failed:', updErr);
-    return jsonResponse(503, { error: 'Store temporarily unavailable' });
-  }
-
-  return jsonResponse(200, { strip: toDTO(updated as StripRow) });
+  return jsonResponse(503, { error: 'Strip is being ripped by others, try again' });
 }
 
 // Exported for tests that want to clear in-memory rate-limit state between cases.

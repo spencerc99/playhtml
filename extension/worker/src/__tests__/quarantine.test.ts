@@ -12,6 +12,8 @@ interface FakeState {
   updated: any | null;
   countValue: number;
   countError: { message: string } | null;
+  /** Runs just before an update, for what someone else saves in between. */
+  beforeUpdate?: () => void;
 }
 let fake: FakeState;
 
@@ -22,7 +24,7 @@ function makeBuilder() {
     _filters: {} as Record<string, unknown>,
     _payload: null as any,
     _head: false,
-    from() { return b; },
+    from() { return Object.assign(b, { _op: 'select', _filters: {}, _payload: null, _head: false }); },
     select(_cols?: string, opts?: { count?: string; head?: boolean }) {
       if (opts?.head) b._head = true;
       return b;
@@ -35,7 +37,10 @@ function makeBuilder() {
     maybeSingle() { return b._resolveMaybeSingle(); },
     _matching() {
       return fake.rows.filter((r) =>
-        Object.entries(b._filters).every(([k, v]) => r[k] === v),
+        Object.entries(b._filters).every(([k, v]) =>
+          // jsonb columns are filtered by their JSON text
+          typeof r[k] === 'object' && r[k] ? JSON.stringify(r[k]) === v : r[k] === v,
+        ),
       );
     },
     _resolveSingle() {
@@ -43,14 +48,16 @@ function makeBuilder() {
         fake.inserted = { id: 'new-id', created_at: 'now', rips: [], rips_required: null, ...b._payload };
         return Promise.resolve({ data: fake.inserted, error: null });
       }
-      if (b._op === 'update') {
-        const match = b._matching()[0];
-        fake.updated = { ...match, ...b._payload };
-        return Promise.resolve({ data: fake.updated, error: null });
-      }
       return Promise.resolve({ data: b._matching()[0] ?? null, error: null });
     },
     _resolveMaybeSingle() {
+      if (b._op === 'update') {
+        fake.beforeUpdate?.();
+        const match = b._matching()[0];
+        if (!match) return Promise.resolve({ data: null, error: null });
+        fake.updated = Object.assign(match, b._payload);
+        return Promise.resolve({ data: fake.updated, error: null });
+      }
       return Promise.resolve({ data: b._matching()[0] ?? null, error: null });
     },
     then(resolve: (v: any) => void) {
@@ -243,6 +250,20 @@ describe('POST /quarantine/rip', () => {
     expect(fake.updated).toBeNull();
     expect(error).toHaveBeenCalledWith('[Quarantine] rip strip count failed:', fake.countError);
     error.mockRestore();
+  });
+
+  it('keeps a rip someone else saves at the same moment', async () => {
+    fake.rows = [{ ...baseStrip, rips: [], rips_required: 3 }];
+    fake.beforeUpdate = () => {
+      fake.beforeUpdate = undefined;
+      fake.rows[0].rips = [{ by: 'other', at: 1, pos: 0.4 }];
+    };
+    const res = await handleQuarantineRip(
+      post('/quarantine/rip', { url: 'https://x.com/p', stripId: 'r1', by: 'p1', pos: 0.5 }),
+      ENV,
+    );
+    const { strip } = (await res.json()) as { strip: { rips: { by: string }[] } };
+    expect(strip.rips.map((r) => r.by)).toEqual(['other', 'p1']);
   });
 
   it('does not recompute ripsRequired once snapshotted', async () => {
