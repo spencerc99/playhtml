@@ -386,7 +386,6 @@ export class BottleManager {
       // override personal read state — once you've read it, it's gone.
       if (userHasRead) continue;
       visible.push(b);
-      if (visible.length >= MAX_VISIBLE_BOTTLES * 3) break;
     }
 
     // Sort by recency of the latest note, prefer fresh

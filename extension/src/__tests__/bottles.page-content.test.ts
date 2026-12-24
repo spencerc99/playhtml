@@ -72,6 +72,14 @@ describe("bottles as the page changes", () => {
     expect(letters()).toEqual(["b1"]);
   });
 
+  it("shows the newest letter however many older ones have lost their spot", () => {
+    const old = Array.from({ length: 9 }, (_, i) => letter(`old${i}`, "#gone"));
+    start([...old, letter("new", "#essay", 2)]);
+    vi.advanceTimersByTime(100);
+
+    expect(letters()).toEqual(["new"]);
+  });
+
   it("swaps to the new page's letters when the address changes without loading", () => {
     const home = letter("home", "#essay");
     window.history.replaceState({}, "", "/other");
