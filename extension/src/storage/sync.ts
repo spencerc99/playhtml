@@ -36,12 +36,10 @@ function sanitizeForUpload(events: CollectionEvent[]): CollectionEvent[] {
   });
 }
 
-/** A request that never ends would hold back every later upload and deletion. */
-const UPLOAD_TIMEOUT_MS = 60_000;
-
 /**
- * How long one upload may take. Uploads run one at a time, so a request that
- * is never answered would hold back every later one until the browser restarts.
+ * How long one upload may take. Uploads run one at a time and deletions wait
+ * for them, so a request that is never answered would hold back all of those
+ * until the browser restarts.
  */
 const UPLOAD_TIMEOUT_MS = 2 * 60 * 1000;
 
