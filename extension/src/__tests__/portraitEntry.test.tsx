@@ -17,7 +17,10 @@ const cursor = (url: string, ts: number) => ({
 const mocks = vi.hoisted(() => ({ sendMessage: vi.fn() }));
 
 vi.mock("webextension-polyfill", () => ({
-  default: { runtime: { sendMessage: mocks.sendMessage } },
+  default: {
+    runtime: { sendMessage: mocks.sendMessage },
+    storage: { onChanged: { addListener: vi.fn() } },
+  },
 }));
 vi.mock("@movement/components/MovementCanvas", () => ({
   MovementCanvas: ({ events }: { events: unknown[] }) => (

@@ -1,9 +1,10 @@
-// ABOUTME: Tests that a placed piece looks the way the bake draws it.
-// ABOUTME: Covers a picture stretched out of its proportions.
+// ABOUTME: Tests that a placed piece and its crop look the way the bake draws them.
+// ABOUTME: Covers stretched pictures and the layers of a crop session.
 
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { CropSession } from "../entrypoints/scraps/CropSession";
 import { PieceMaterial } from "../entrypoints/scraps/PieceMaterial";
 import { PIECE_MATERIAL_STYLES } from "../entrypoints/scraps/collageSheetStyles";
 import type {
@@ -52,6 +53,14 @@ function styleValue(element: Element, property: string): string | undefined {
   return value;
 }
 
+const icon = piece({
+  kind: "svg-icon",
+  markup:
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24"><path fill="#ffffff" d="M12 2 L22 22 L2 22 Z"/></svg>',
+  width: 24,
+  height: 24,
+});
+
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
@@ -88,5 +97,24 @@ describe("a placed piece", () => {
     );
     const picture = host.querySelector(".scrap-collage__image")!;
     expect(styleValue(picture, "object-fit")).toBe("fill");
+  });
+
+  it("keeps an icon at its placed size while it is being cropped", () => {
+    act(() =>
+      root.render(
+        <CropSession
+          piece={icon}
+          crop={WHOLE}
+          framePoint={() => ({ x: 0, y: 0 })}
+          onChange={() => {}}
+          onCommit={() => {}}
+        />,
+      ),
+    );
+    const icons = [...host.querySelectorAll(".scrap-collage__svg svg")];
+    expect(icons).toHaveLength(2);
+    for (const layer of icons) {
+      expect(styleValue(layer, "width")).toBe("100%");
+    }
   });
 });

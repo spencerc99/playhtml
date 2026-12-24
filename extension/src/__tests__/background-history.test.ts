@@ -1,8 +1,10 @@
 // ABOUTME: Verifies how the background serves browsing history to the history and portrait pages.
 // ABOUTME: Covers all-time screen time, and dropping saved snapshots when stored history is rewritten.
 
+import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+const originalIndexedDB = window.indexedDB;
 const originalDefineBackground = (globalThis as any).defineBackground;
 
 async function loadBackground() {
@@ -34,7 +36,7 @@ async function loadBackground() {
       }),
       deleteEventsForSite: vi
         .fn()
-        .mockResolvedValue({ deleted: 3, scrapIds: [] }),
+        .mockResolvedValue({ deleted: 3, scrapIds: [], imageSrcs: [] }),
     })),
   }));
   vi.doMock("webextension-polyfill", () => ({
@@ -85,8 +87,11 @@ async function loadBackground() {
 describe("history in the background", () => {
   beforeEach(() => {
     vi.resetModules();
+    // The saved pictures of deleted scraps are looked up in here.
+    window.indexedDB = new IDBFactory();
   });
   afterEach(() => {
+    window.indexedDB = originalIndexedDB;
     if (originalDefineBackground === undefined) {
       delete (globalThis as any).defineBackground;
     } else {

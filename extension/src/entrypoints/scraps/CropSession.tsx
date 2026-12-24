@@ -124,7 +124,12 @@ export function CropSession({
         onCommit();
       }}
     >
-      <div className="collage-crop__source" style={{ transform: mirror }}>
+      {/* Both layers are set as the placed piece is, so nothing moves or
+          changes size when a crop opens. */}
+      <div
+        className="collage-crop__source collage-piece__source"
+        style={{ transform: mirror }}
+      >
         <PieceMaterial piece={uncut} />
       </div>
       <div className="collage-crop__shade" />
@@ -135,7 +140,7 @@ export function CropSession({
       >
         <div className="collage-crop__window">
           <div
-            className="collage-crop__reveal"
+            className="collage-crop__reveal collage-piece__source"
             style={{
               left: -kept.left,
               top: -kept.top,
