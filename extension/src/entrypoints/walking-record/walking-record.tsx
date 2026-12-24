@@ -367,11 +367,11 @@ const NEWTAB_CONTROL_STYLE = {
   gap: "8px",
   padding: "8px 12px",
   borderRadius: "8px",
-  background: "rgba(250, 247, 242, 0.92)",
-  border: "1px solid rgba(90, 78, 65, 0.25)",
+  background: "color-mix(in srgb, var(--wwo-bg, #faf7f2) 92%, transparent)",
+  border: "1px solid var(--wwo-border-strong, rgba(90, 78, 65, 0.25))",
   fontFamily: "'Martian Mono', monospace",
   fontSize: "11px",
-  color: "#3d3833",
+  color: "var(--wwo-text, #3d3833)",
   zIndex: 50,
 } as const;
 

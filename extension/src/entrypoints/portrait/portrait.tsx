@@ -4,6 +4,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { ExtensionPageNav } from "../../components/ExtensionPageNav";
 import { PortraitCard } from "../../components/PortraitCard";
+import { useDarkMode } from "../../utils/useDarkMode";
 import { createRoot } from "react-dom/client";
 import browser from "webextension-polyfill";
 import "../../styles/options.scss";
@@ -43,6 +44,7 @@ const PortraitPage = () => {
     DEFAULT_ACTIVE_VISUALIZATIONS,
   );
   const [cardMinimized, setCardMinimized] = useState(false);
+  const dark = useDarkMode();
 
   // Each load bumps the generation; a response from an older load is dropped
   // so it can't overwrite events from a newer selection.
@@ -246,7 +248,7 @@ const PortraitPage = () => {
         height: "100vh",
         overflow: "hidden",
         position: "relative",
-        background: "var(--bg)",
+        background: "var(--wwo-bg, #faf7f2)",
       }}
     >
       <div
@@ -295,6 +297,7 @@ const PortraitPage = () => {
                 cursorDistancePx={portraitStats.cursorDistancePx ?? 0}
                 dateRange={portraitStats.dateRange}
                 uniquePageCount={portraitStats.uniquePageCount}
+                dark={dark}
               />
             </div>
           )}
@@ -322,15 +325,15 @@ const PortraitPage = () => {
                 cursor: "pointer",
                 fontFamily: "'Martian Mono', monospace",
                 fontSize: "10px",
-                color: "var(--text-muted)",
+                color: "var(--wwo-text-muted, #8a8279)",
                 lineHeight: 1,
                 letterSpacing: "0.04em",
               }}
               onMouseEnter={(e) =>
-                (e.currentTarget.style.color = "var(--accent-teal)")
+                (e.currentTarget.style.color = "var(--wwo-accent-teal, #4a9a8a)")
               }
               onMouseLeave={(e) =>
-                (e.currentTarget.style.color = "var(--text-muted)")
+                (e.currentTarget.style.color = "var(--wwo-text-muted, #8a8279)")
               }
             >
               {cardMinimized ? "show portrait" : "hide"}

@@ -36,10 +36,10 @@ interface ActivityStripProps {
 }
 
 const TEAL_RGB: [number, number, number] = [74, 154, 138];
-const RUST = "#c4724e";
-const TEXT = "#3d3833";
-const TEXT_MUTED = "rgba(61,56,51,0.55)";
-const SURFACE = "rgba(250,247,242,0.95)";
+const RUST = "var(--wwo-accent-rust, #c4724e)";
+const TEXT = "var(--wwo-text, #3d3833)";
+const TEXT_MUTED = "color-mix(in srgb, var(--wwo-ink, #3d3833) 55%, transparent)";
+const SURFACE = "color-mix(in srgb, var(--wwo-bg, #faf7f2) 95%, transparent)";
 
 // Zoom levels (coarsest → finest).
 // - "weeks": multi-day view, 1 bar = 7 days (sums dayCounts)
@@ -557,10 +557,10 @@ export const ActivityStrip: React.FC<ActivityStripProps> = ({
         right: rightOffset,
         zIndex: 99,
         background: SURFACE,
-        border: "1px solid rgba(61,56,51,0.12)",
+        border: "1px solid color-mix(in srgb, var(--wwo-ink, #3d3833) 12%, transparent)",
         borderRadius: 4,
         backdropFilter: "blur(8px)",
-        boxShadow: "0 1px 3px rgba(0,0,0,0.06)",
+        boxShadow: "0 1px 3px color-mix(in srgb, var(--wwo-shade, #000) 6%, transparent)",
         fontFamily: '"Atkinson Hyperlegible", system-ui, sans-serif',
         userSelect: "none",
       }}
@@ -577,7 +577,7 @@ export const ActivityStrip: React.FC<ActivityStripProps> = ({
           color: TEXT_MUTED,
           letterSpacing: "0.5px",
           textTransform: "uppercase",
-          borderBottom: "1px solid rgba(61,56,51,0.06)",
+          borderBottom: "1px solid color-mix(in srgb, var(--wwo-ink, #3d3833) 6%, transparent)",
         }}
       >
         <span>
@@ -604,8 +604,8 @@ export const ActivityStrip: React.FC<ActivityStripProps> = ({
                 title="Clear time-of-day filter"
                 style={{
                   ...zoomBtnStyle(true),
-                  color: "#c4724e",
-                  borderColor: "rgba(196,114,78,0.45)",
+                  color: "var(--wwo-accent-rust, #c4724e)",
+                  borderColor: "color-mix(in srgb, var(--wwo-accent-rust, #c4724e) 45%, transparent)",
                 }}
               >
                 ×
@@ -630,8 +630,8 @@ export const ActivityStrip: React.FC<ActivityStripProps> = ({
               title="Clear time range"
               style={{
                 ...zoomBtnStyle(true),
-                color: "#c4724e",
-                borderColor: "rgba(196,114,78,0.45)",
+                color: "var(--wwo-accent-rust, #c4724e)",
+                borderColor: "color-mix(in srgb, var(--wwo-accent-rust, #c4724e) 45%, transparent)",
                 marginRight: 4,
               }}
             >
@@ -732,8 +732,8 @@ export const ActivityStrip: React.FC<ActivityStripProps> = ({
                   msToX(overlayRange.endMs) - msToX(overlayRange.startMs),
                 )}
                 height={STRIP_HEIGHT}
-                fill="rgba(196,114,78,0.18)"
-                stroke="rgba(196,114,78,0.7)"
+                fill="color-mix(in srgb, var(--wwo-accent-rust, #c4724e) 18%, transparent)"
+                stroke="color-mix(in srgb, var(--wwo-accent-rust, #c4724e) 70%, transparent)"
                 strokeWidth={1}
               />
             )}
@@ -744,7 +744,7 @@ export const ActivityStrip: React.FC<ActivityStripProps> = ({
                 x2={msToX(hoverMs)}
                 y1={0}
                 y2={STRIP_HEIGHT}
-                stroke="rgba(61,56,51,0.4)"
+                stroke="color-mix(in srgb, var(--wwo-ink, #3d3833) 40%, transparent)"
                 strokeWidth={1}
                 pointerEvents="none"
               />
@@ -759,7 +759,7 @@ export const ActivityStrip: React.FC<ActivityStripProps> = ({
               fontFamily: '"Martian Mono", "Space Mono", monospace',
               fontSize: 9,
               color: TEXT_MUTED,
-              borderTop: "1px solid rgba(61,56,51,0.08)",
+              borderTop: "1px solid color-mix(in srgb, var(--wwo-ink, #3d3833) 8%, transparent)",
             }}
           >
             {tickIndices.map((idx) => {
@@ -798,7 +798,7 @@ export const ActivityStrip: React.FC<ActivityStripProps> = ({
 
 const zoomBtnStyle = (enabled: boolean): React.CSSProperties => ({
   background: "transparent",
-  border: "1px solid rgba(61,56,51,0.18)",
+  border: "1px solid color-mix(in srgb, var(--wwo-ink, #3d3833) 18%, transparent)",
   borderRadius: 2,
   padding: "0 6px",
   fontSize: 12,
@@ -827,8 +827,8 @@ const HoverTooltip: React.FC<{
         position: "absolute",
         bottom: STRIP_HEIGHT + AXIS_HEIGHT + 4,
         left: Math.max(8, x),
-        background: "rgba(61,56,51,0.92)",
-        color: "#faf9f6",
+        background: "color-mix(in srgb, var(--wwo-ink, #3d3833) 92%, transparent)",
+        color: "var(--wwo-bg, #faf9f6)",
         padding: "3px 6px",
         fontSize: 10,
         fontFamily: '"Martian Mono", "Space Mono", monospace',

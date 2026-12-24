@@ -2,31 +2,64 @@
 // ABOUTME: Single source of truth — import this in every component stylesheet
 
 // ─── Color palette ───────────────────────────────────────────────────────────
-$bg:             #faf7f2;
-$surface:        #f5f0e8;
-$surface-hover:  #efe9df;
-$text:           #3d3833;
-$text-muted:     #8a8279;
-$text-faint:     #b5aea5;
+// Every color is a custom property with its light value as the fallback. Pages
+// that include `root-tokens` follow the system's light or dark setting; anything
+// rendered without those tokens (injected UI, the website) stays light.
+$bg:             var(--wwo-bg, #faf7f2);
+$surface:        var(--wwo-surface, #f5f0e8);
+$surface-hover:  var(--wwo-surface-hover, #efe9df);
+$raised:         var(--wwo-raised, #ffffff);
+$text:           var(--wwo-text, #3d3833);
+$text-secondary: var(--wwo-text-secondary, #6f6860);
+$text-muted:     var(--wwo-text-muted, #8a8279);
+$text-faint:     var(--wwo-text-faint, #b5aea5);
 
-$border:         rgba(90, 78, 65, 0.12);
-$border-strong:  rgba(90, 78, 65, 0.25);
-$shadow:         rgba(90, 78, 65, 0.08);
+// Hairlines, washes and dots drawn in ink, usually through `alpha()`.
+$ink:            var(--wwo-ink, #5a4e41);
+// What shadows are cast in. Stays dark on both themes, unlike $ink and $text.
+$shade:          var(--wwo-shade, #5a4e41);
+$text-shade:     var(--wwo-shade, #3d3833);
 
-$accent-teal:    #4a9a8a;
-$accent-rust:    #c4724e;
-$accent-blue:    #5b8db8;
-$accent-gold:    #d4b85c;
-$accent-plum:    #8b6b7f;
+$border:         var(--wwo-border, rgba(90, 78, 65, 0.12));
+$border-strong:  var(--wwo-border-strong, rgba(90, 78, 65, 0.25));
+$shadow:         var(--wwo-shadow, rgba(90, 78, 65, 0.08));
+
+$accent-teal:    var(--wwo-accent-teal, #4a9a8a);
+$accent-rust:    var(--wwo-accent-rust, #c4724e);
+$accent-blue:    var(--wwo-accent-blue, #5b8db8);
+$accent-gold:    var(--wwo-accent-gold, #d4b85c);
+$accent-plum:    var(--wwo-accent-plum, #8b6b7f);
+
+// Deeper accents for small text and outlines.
+$teal-text:      var(--wwo-teal-text, #3d7e71);
+$teal-ink:       var(--wwo-teal-ink, #22433c);
+$blue-text:      var(--wwo-blue-text, #3d5f80);
+$blue-line:      var(--wwo-blue-line, #4f7da6);
+
+// Text on top of a solid $text or accent fill.
+$on-fill:        var(--wwo-on-fill, #ffffff);
+
+// How movement traces blend with the ground under them.
+$ink-blend:      var(--wwo-ink-blend, multiply);
+$ink-lift:       var(--wwo-ink-lift, none);
+$grain-opacity:  var(--wwo-grain-opacity, 0.42);
 
 // Semantic tints
-$active-bg:      rgba(74, 154, 138, 0.08);
-$active-border:  rgba(74, 154, 138, 0.25);
-$shared-bg:      rgba(91, 141, 184, 0.08);
-$error-bg:       rgba(196, 114, 78, 0.08);
-$error-text:     #9a5a3a;
-$gold-bg:        rgba(212, 184, 92, 0.12);
-$gold-text:      #7a6020;
+$active-bg:      var(--wwo-active-bg, rgba(74, 154, 138, 0.08));
+$active-border:  var(--wwo-active-border, rgba(74, 154, 138, 0.25));
+$shared-bg:      var(--wwo-shared-bg, rgba(91, 141, 184, 0.08));
+$error-bg:       var(--wwo-error-bg, rgba(196, 114, 78, 0.08));
+$error-text:     var(--wwo-error-text, #9a5a3a);
+$gold-bg:        var(--wwo-gold-bg, rgba(212, 184, 92, 0.12));
+$gold-text:      var(--wwo-gold-text, #7a6020);
+$danger:         var(--wwo-danger, #c44a36);
+$danger-text:    var(--wwo-danger-text, #b34a38);
+$danger-strong:  var(--wwo-danger-strong, #8f3629);
+
+// Sass `rgba()` cannot take a custom property, so this fades one in the browser.
+@function alpha($color, $amount) {
+  @return color-mix(in srgb, #{$color} #{$amount * 100%}, transparent);
+}
 
 // ─── Typography ──────────────────────────────────────────────────────────────
 $font-body:      'Atkinson Hyperlegible', -apple-system, BlinkMacSystemFont, sans-serif;
@@ -36,32 +69,59 @@ $font-mono:      'Martian Mono', 'Space Mono', 'Courier New', monospace;
 // The wordmark is always Source Serif 4 Extra Light Italic (or Lora italic as fallback)
 $font-wordmark:  'Source Serif 4', 'Lora', Georgia, serif;
 
-// ─── CSS custom properties (emit on :root for runtime theming) ───────────────
-// Import this mixin with @include root-tokens() on :root in base.scss
+// ─── Dark theme ──────────────────────────────────────────────────────────────
+// `:root { @include root-tokens; }` opts a page in to following the system
+// setting. Light needs no declarations: every variable above falls back to it.
+@mixin dark-tokens {
+  --wwo-bg:             #201d18;
+  --wwo-surface:        #2f2c27;
+  --wwo-surface-hover:  #393630;
+  --wwo-raised:         #433f39;
+  --wwo-text:           #ece7df;
+  --wwo-text-secondary: #bab5ae;
+  --wwo-text-muted:     #a5a19a;
+  --wwo-text-faint:     #88847e;
+  --wwo-ink:            #d1cbc1;
+  --wwo-shade:          #000000;
+  --wwo-border:         rgba(209, 203, 193, 0.13);
+  --wwo-border-strong:  rgba(209, 203, 193, 0.26);
+  --wwo-shadow:         rgba(0, 0, 0, 0.3);
+  --wwo-accent-teal:    #6dbcab;
+  --wwo-accent-rust:    #dd9271;
+  --wwo-accent-blue:    #86b1d8;
+  --wwo-accent-gold:    #dcc47a;
+  --wwo-accent-plum:    #b896aa;
+  --wwo-teal-text:      #86cbbc;
+  --wwo-teal-ink:       #bfe3da;
+  --wwo-blue-text:      #a9c8e6;
+  --wwo-blue-line:      #86b1d8;
+  --wwo-on-fill:        #201d18;
+  --wwo-active-bg:      rgba(109, 188, 171, 0.13);
+  --wwo-active-border:  rgba(109, 188, 171, 0.35);
+  --wwo-shared-bg:      rgba(134, 177, 216, 0.13);
+  --wwo-error-bg:       rgba(221, 146, 113, 0.13);
+  --wwo-error-text:     #e8a98c;
+  --wwo-gold-bg:        rgba(220, 196, 122, 0.14);
+  --wwo-gold-text:      #dcc88c;
+  --wwo-danger:         #e0745f;
+  --wwo-danger-text:    #ea9280;
+  --wwo-danger-strong:  #f3ab9c;
+  --wwo-texture-opacity: 0.3;
+  --wwo-rule:           #433f39;
+  --wwo-bevel:          rgba(255, 253, 247, 0.07);
+  --wwo-sheen:          rgba(255, 253, 247, 0.04);
+  // Inks multiply into paper; on a dark ground they glow instead.
+  --wwo-ink-blend:      screen;
+  --wwo-ink-lift:       brightness(1.45);
+  --wwo-grain-opacity:  0.14;
+}
+
 @mixin root-tokens {
-  --bg:             #{$bg};
-  --surface:        #{$surface};
-  --surface-hover:  #{$surface-hover};
-  --text:           #{$text};
-  --text-muted:     #{$text-muted};
-  --text-faint:     #{$text-faint};
-  --border:         #{$border};
-  --border-strong:  #{$border-strong};
-  --shadow:         #{$shadow};
-  --accent-teal:    #{$accent-teal};
-  --accent-rust:    #{$accent-rust};
-  --accent-blue:    #{$accent-blue};
-  --accent-gold:    #{$accent-gold};
-  --accent-plum:    #{$accent-plum};
-  --active-bg:      #{$active-bg};
-  --active-border:  #{$active-border};
-  --shared-bg:      #{$shared-bg};
-  --error-bg:       #{$error-bg};
-  --error-text:     #{$error-text};
-  --font-body:      #{$font-body};
-  --font-heading:   #{$font-heading};
-  --font-mono:      #{$font-mono};
-  --font-wordmark:  #{$font-wordmark};
+  color-scheme: light dark;
+
+  @media (prefers-color-scheme: dark) {
+    @include dark-tokens;
+  }
 }
 
 // ─── Shared component mixins ─────────────────────────────────────────────────
@@ -97,7 +157,7 @@ $font-wordmark:  'Source Serif 4', 'Lora', Georgia, serif;
 @mixin btn-primary {
   @include btn-base;
   background: $text;
-  color: white;
+  color: $on-fill;
 }
 
 @mixin btn-secondary {
@@ -110,13 +170,13 @@ $font-wordmark:  'Source Serif 4', 'Lora', Georgia, serif;
 @mixin btn-teal {
   @include btn-base;
   background: $accent-teal;
-  color: white;
+  color: $on-fill;
 }
 
 @mixin btn-blue {
   @include btn-base;
   background: $accent-blue;
-  color: white;
+  color: $on-fill;
 }
 
 @mixin card {

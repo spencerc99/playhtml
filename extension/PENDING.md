@@ -18,3 +18,5 @@ extension/website/public/changelog/media/ and reference them here:
 ![Screenshot title](/changelog/media/file.png)
 ![video: Demo title](/changelog/media/file.mp4)
 -->
+
+- The new tab history page, popup, settings, portrait, scraps, and collage studio now have a dark mode that follows your system setting

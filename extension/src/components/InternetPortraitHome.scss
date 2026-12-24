@@ -134,7 +134,7 @@
     padding: 0;
     font-family: $font-body;
     font-size: 10px;
-    color: #6f6860;
+    color: $text-secondary;
     cursor: pointer;
     transition: color 0.12s;
 
@@ -149,7 +149,7 @@
   }
 
   &__feedback {
-    color: #3d7e71;
+    color: $teal-text;
 
     &:hover {
       color: $text;
@@ -163,9 +163,9 @@
 
   &__internal-link {
     padding: 3px 7px;
-    border: 1px solid rgba($accent-rust, 0.4);
+    border: 1px solid alpha($accent-rust, 0.4);
     border-radius: 999px;
-    background: rgba($accent-rust, 0.06);
+    background: alpha($accent-rust, 0.06);
     color: $accent-rust;
     font: 700 9px $font-mono;
     cursor: pointer;
@@ -220,7 +220,7 @@
   width: 30px;
   height: 18px;
   border-radius: 999px;
-  background: rgba($text-muted, 0.35);
+  background: alpha($text-muted, 0.35);
   transition: background 0.15s;
 
   &::after {
@@ -232,7 +232,7 @@
     height: 12px;
     border-radius: 50%;
     background: $bg;
-    box-shadow: 0 1px 2px rgba($text, 0.24);
+    box-shadow: 0 1px 2px alpha($text-shade, 0.24);
     transition: transform 0.15s;
   }
 
@@ -258,11 +258,11 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    color: #6f6860;
+    color: $text-secondary;
   }
 
   select {
-    border: 1px solid rgba(90, 78, 65, 0.16);
+    border: 1px solid alpha($ink, 0.16);
     border-radius: 4px;
     padding: 3px 4px;
     background: $bg;
@@ -271,15 +271,15 @@
   }
 
   .scenic-route__chance {
-    color: #3d7e71;
+    color: $teal-text;
   }
 }
 
 .scenic-route__history {
   margin: 0;
   padding-top: 7px;
-  border-top: 1px dashed rgba(90, 78, 65, 0.22);
-  color: #6f6860;
+  border-top: 1px dashed alpha($ink, 0.22);
+  color: $text-secondary;
   font-size: 11px;
 
   &--empty {
@@ -351,21 +351,21 @@
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  border: 1px solid rgba(79, 125, 166, 0.55);
+  border: 1px solid alpha($blue-line, 0.55);
   border-radius: 6px;
   background:
-    linear-gradient(110deg, rgba($accent-blue, 0.18), rgba($accent-teal, 0.08)),
+    linear-gradient(110deg, alpha($accent-blue, 0.18), alpha($accent-teal, 0.08)),
     $bg;
-  box-shadow: 0 2px 6px rgba($accent-blue, 0.16);
-  color: #3d5f80;
+  box-shadow: 0 2px 6px alpha($accent-blue, 0.16);
+  color: $blue-text;
   cursor: pointer;
   transition:
     border-color 0.15s,
     box-shadow 0.15s;
 
   &:hover {
-    border-color: rgba(79, 125, 166, 0.8);
-    box-shadow: 0 3px 9px rgba($accent-blue, 0.24);
+    border-color: alpha($blue-line, 0.8);
+    box-shadow: 0 3px 9px alpha($accent-blue, 0.24);
 
     .board-train__car img {
       transform: translateX(2px);
@@ -388,7 +388,7 @@
   &__rail {
     bottom: 5px;
     height: 1px;
-    background: rgba($text, 0.3);
+    background: alpha($text, 0.3);
   }
 
   &__ties {
@@ -396,7 +396,7 @@
     height: 3px;
     background: repeating-linear-gradient(
       90deg,
-      rgba($text, 0.18) 0 4px,
+      alpha($text, 0.18) 0 4px,
       transparent 4px 9px
     );
   }
@@ -489,7 +489,7 @@
       height: 16px;
       border-radius: 50%;
       background: $bg;
-      box-shadow: 0 1px 3px rgba($text, 0.24);
+      box-shadow: 0 1px 3px alpha($text-shade, 0.24);
       transition: transform 0.15s;
     }
   }
@@ -515,9 +515,9 @@
   gap: 10px;
   margin-bottom: 12px;
   padding: 9px 10px;
-  border: 1px solid rgba($accent-gold, 0.55);
+  border: 1px solid alpha($accent-gold, 0.55);
   border-radius: 10px;
-  background: rgba($accent-gold, 0.08);
+  background: alpha($accent-gold, 0.08);
   color: $text-muted;
   font-size: 11px;
 
@@ -633,8 +633,8 @@
   }
 
   &--site-off {
-    border-color: rgba($accent-rust, 0.45);
-    background: rgba($accent-rust, 0.06);
+    border-color: alpha($accent-rust, 0.45);
+    background: alpha($accent-rust, 0.06);
 
     .collector-pill {
       color: $text-faint;
@@ -672,7 +672,7 @@
 
   &__label {
     font-size: 11px;
-    color: #6f6860;
+    color: $text-secondary;
   }
 
   &__host {
@@ -707,7 +707,7 @@
 
   &__seen-by-label {
     font-size: 11px;
-    color: #6f6860;
+    color: $text-secondary;
   }
 
   &__choices {
@@ -725,16 +725,16 @@
     border: none;
     border-radius: 6px;
     background: transparent;
-    color: #6f6860;
+    color: $text-secondary;
     font-family: $font-body;
     font-size: 11px;
     cursor: pointer;
 
     &--selected {
-      background: #fff;
+      background: $raised;
       color: $text;
       font-weight: 700;
-      box-shadow: 0 1px 2px rgba(90, 78, 65, 0.2);
+      box-shadow: 0 1px 2px alpha($shade, 0.2);
     }
 
     &:focus-visible {
@@ -931,13 +931,13 @@
   gap: 8px;
   border: 0;
   border-radius: 14px;
-  background: rgba($text-muted, 0.08);
+  background: alpha($text-muted, 0.08);
   color: $text;
   text-align: left;
   cursor: pointer;
 
   &--commute {
-    background: rgba($accent-blue, 0.12);
+    background: alpha($accent-blue, 0.12);
   }
 
   &:focus-visible {
