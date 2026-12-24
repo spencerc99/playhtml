@@ -47,6 +47,7 @@ import {
   setPieceLocked,
   createPieceId,
   normalizeStack,
+  sameArrangement,
   flipPiece,
   materialBox,
   pieceMaterialTransform,
@@ -116,7 +117,9 @@ import {
 import {
   changeCollageLink,
   keepCollageLink,
+  loadCollage,
   onCollageLinkChanged,
+  onCollageStoredElsewhere,
   saveCollagePreview,
   saveStudioCollage,
 } from "./collageStore";
@@ -481,6 +484,11 @@ interface CollageStudioProps {
    * had to store has landed, so the collage is only reopened after that.
    */
   onClosed?: (stored: Promise<void>) => void;
+  /**
+   * Told when another tab stored a newer arrangement of this collage while
+   * nothing here waits to be saved, so the host opens the studio on it.
+   */
+  onStoredElsewhere?: () => void;
   /** Told after the studio has gone when its last write failed. */
   onUnsaved?: (lost: { title: string; reason: string }) => void;
   /** Timers the autosave runs on, so a test can drive the schedule directly. */
@@ -547,6 +555,7 @@ export function CollageStudio({
   onSaved,
   onLeave,
   onClosed,
+  onStoredElsewhere,
   onUnsaved,
   autosaveTimers,
   canPublish = false,
@@ -851,6 +860,37 @@ export function CollageStudio({
       if (id !== collageIdRef.current) return;
       if (!next) unsharedIdRef.current = publicationRef.current?.id ?? null;
       setPublication(next);
+    });
+  }, [shared]);
+
+  // The same collage can be open in two tabs, and a save writes all of it. So
+  // when another tab stores it, a studio with nothing of its own to save moves
+  // to that copy; otherwise its next edit would put the older one back.
+  const elsewhereRef = useRef({ unwritten: false, onStoredElsewhere });
+  elsewhereRef.current = { unwritten: autosave.unwritten, onStoredElsewhere };
+  useEffect(() => {
+    if (shared) return;
+    const follow = async (id: string) => {
+      const stored = await loadCollage(id);
+      if (!stored || !mountedRef.current) return;
+      const { unwritten, onStoredElsewhere: reopen } = elsewhereRef.current;
+      if (
+        reopen &&
+        !unwritten &&
+        !sameArrangement(stored, draftRef.current.record)
+      ) {
+        reopen();
+        return;
+      }
+      const had = publicationRef.current;
+      if (had && !stored.publication) unsharedIdRef.current = had.id;
+      setPublication(stored.publication);
+    };
+    return onCollageStoredElsewhere((id) => {
+      if (id !== collageIdRef.current) return;
+      follow(id).catch((error: unknown) =>
+        console.warn("[collage] could not read another tab's save:", error),
+      );
     });
   }, [shared]);
 

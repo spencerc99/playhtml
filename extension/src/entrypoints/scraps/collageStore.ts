@@ -96,6 +96,48 @@ async function rewriteCollage(
 
 export async function saveCollage(record: CollageRecord): Promise<void> {
   await withStore("readwrite", (store) => store.put(record));
+  tellOtherPages(record.id);
+}
+
+const CHANGES_CHANNEL = "wwo-scrap-collages";
+/** This page's end of the channel, open while something here listens to it. */
+let changes: BroadcastChannel | null = null;
+const elsewhereListeners = new Set<(id: string) => void>();
+
+/** Lets a studio in another tab know the collage it holds was stored anew. */
+function tellOtherPages(id: string): void {
+  if (typeof BroadcastChannel === "undefined") return;
+  if (changes) {
+    changes.postMessage(id);
+    return;
+  }
+  const channel = new BroadcastChannel(CHANGES_CHANNEL);
+  channel.postMessage(id);
+  channel.close();
+}
+
+/**
+ * Calls back with a collage's id each time another tab, or the background,
+ * stores it. What this page stores itself is not reported.
+ */
+export function onCollageStoredElsewhere(
+  listener: (id: string) => void,
+): () => void {
+  if (typeof BroadcastChannel === "undefined") return () => {};
+  elsewhereListeners.add(listener);
+  if (!changes) {
+    changes = new BroadcastChannel(CHANGES_CHANNEL);
+    changes.onmessage = (event: MessageEvent<unknown>) => {
+      if (typeof event.data !== "string") return;
+      for (const each of elsewhereListeners) each(event.data);
+    };
+  }
+  return () => {
+    elsewhereListeners.delete(listener);
+    if (elsewhereListeners.size > 0) return;
+    changes?.close();
+    changes = null;
+  };
 }
 
 /**
@@ -119,6 +161,7 @@ export async function saveStudioCollage(
         : stored;
     return kept ? { ...record, publication: kept } : record;
   });
+  tellOtherPages(record.id);
   return kept;
 }
 
@@ -168,6 +211,7 @@ function tellLinkListeners(
   publication: CollagePublication | undefined,
 ): void {
   for (const listener of linkListeners) listener(id, publication);
+  tellOtherPages(id);
 }
 
 /** Tells a studio when its stored collage's link changed without it. */

@@ -73,6 +73,12 @@ const STATUS_TEXT: Record<ReturnType<typeof linkStatus>, string> = {
 /** Said in place of the status while a signed link cannot catch up. */
 const STUCK_TEXT = "not updated";
 
+/**
+ * How much longer a page out of sight waits to update a link. The same collage
+ * may be open in the tab in front, which then gets to do it alone.
+ */
+const HIDDEN_WAIT_MS = 10_000;
+
 async function copyText(text: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text);
@@ -319,7 +325,10 @@ export function PublishSection({
     const { updateInMs } = checkLink(link, check);
     waitingRef.current = updateInMs === null ? null : (share ?? null);
     if (!share || updateInMs === null) return;
-    const timer = window.setTimeout(() => void updateNow(share), updateInMs);
+    const timer = window.setTimeout(
+      () => void updateNow(share),
+      updateInMs + (document.visibilityState === "hidden" ? HIDDEN_WAIT_MS : 0),
+    );
     return () => window.clearTimeout(timer);
     // updateNow and record read the latest values when they run; the link's
     // own staleness is the effect's output, not an input.

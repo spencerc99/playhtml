@@ -230,6 +230,27 @@ export function withFreshIds(record: CollageRecord): CollageRecord {
 }
 
 /**
+ * Whether two copies of a collage show the same thing, whatever link, preview
+ * or dates each carries. Both are read the way a stored one is, so the order
+ * a studio happened to set a piece's fields in makes no difference.
+ */
+export function sameArrangement(
+  a: Omit<CollageRecord, "preview">,
+  b: Omit<CollageRecord, "preview">,
+): boolean {
+  const shown = (record: Omit<CollageRecord, "preview">) =>
+    JSON.stringify([
+      record.title,
+      record.format,
+      record.paper.color,
+      record.paper.grain,
+      record.backShows ?? "pieces",
+      record.pieces.map(parseCollagePiece),
+    ]);
+  return shown(a) === shown(b);
+}
+
+/**
  * A separate collage holding the same arrangement, named as a copy and dated
  * from the moment it was made.
  */

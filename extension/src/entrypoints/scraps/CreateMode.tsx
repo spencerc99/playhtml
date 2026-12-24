@@ -23,6 +23,8 @@ interface CreateModeProps {
   /** Why a collage could not be reopened, shown over the list. */
   notice?: string | null;
   onClosed?: (stored: Promise<void>) => void;
+  /** Told when another tab stored a newer copy of the open collage. */
+  onStoredElsewhere?: () => void;
   /** Told after a studio has gone when its last write failed. */
   onUnsaved?: (lost: { title: string; reason: string }) => void;
   onSaved: (record: CollageRecord) => void;
@@ -42,6 +44,7 @@ export function CreateMode({
   onLeave,
   notice = null,
   onClosed,
+  onStoredElsewhere,
   onUnsaved,
 }: CreateModeProps) {
   const shareLinks = useSettledFeatureState("COLLAGE_SHARE_LINKS");
@@ -68,6 +71,7 @@ export function CreateMode({
             onSaved={onSaved}
             onLeave={onLeave}
             onClosed={onClosed}
+            onStoredElsewhere={onStoredElsewhere}
             onUnsaved={onUnsaved}
             canPublish={shareLinks?.enabled === true}
             signer={extensionSigner}

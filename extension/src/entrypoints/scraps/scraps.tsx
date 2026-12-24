@@ -755,6 +755,9 @@ export function ScrapsPage() {
           }}
           onLeave={closeStudio}
           onClosed={noteStudioClosing}
+          onStoredElsewhere={() =>
+            void reopenStudio(() => openCollageIdRef.current)
+          }
           onUnsaved={({ title }) => {
             unsavedNoticeShownRef.current = false;
             setUnsavedNotice(

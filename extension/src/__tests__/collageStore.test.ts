@@ -17,6 +17,7 @@ import {
   listCollages,
   loadCollage,
   onCollageLinkChanged,
+  onCollageStoredElsewhere,
   saveCollage,
   saveStudioCollage,
 } from "../entrypoints/scraps/collageStore";
@@ -402,5 +403,49 @@ describe("a link that changes while no studio holds it", () => {
       ["collage_1", updated],
       ["collage_1", undefined],
     ]);
+  });
+});
+
+describe("a collage open in two tabs", () => {
+  const CHANNEL = "wwo-scrap-collages";
+  const heardWithin = () => new Promise((resolve) => setTimeout(resolve, 50));
+
+  it("hears another tab store it, and not its own saves", async () => {
+    const heard: string[] = [];
+    const stop = onCollageStoredElsewhere((id) => heard.push(id));
+    const otherTab = new BroadcastChannel(CHANNEL);
+
+    await saveCollage(record());
+    await heardWithin();
+    expect(heard).toEqual([]);
+
+    otherTab.postMessage("collage_1");
+    await heardWithin();
+    expect(heard).toEqual(["collage_1"]);
+
+    stop();
+    otherTab.postMessage("collage_1");
+    await heardWithin();
+    expect(heard).toEqual(["collage_1"]);
+    otherTab.close();
+  });
+
+  it("tells other tabs about every way a collage is stored", async () => {
+    const told: unknown[] = [];
+    const otherTab = new BroadcastChannel(CHANNEL);
+    otherTab.onmessage = (event: MessageEvent) => told.push(event.data);
+
+    await saveCollage(record());
+    await saveStudioCollage(record({ title: "edited" }), null);
+    await keepCollageLink("collage_1", {
+      id: "one",
+      deleteToken: "token",
+      sharedAt: 7_000,
+      url: "https://viewer.test/one",
+    });
+    await heardWithin();
+
+    expect(told).toEqual(["collage_1", "collage_1", "collage_1"]);
+    otherTab.close();
   });
 });
