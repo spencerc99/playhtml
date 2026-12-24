@@ -1537,12 +1537,16 @@ function InternetCommute({
   assignment,
   bridgeUnavailable,
   extensionCursorColor,
+  mobileBoarded,
+  onMobileBoardStateChange,
   ride,
   serverTimeOffsetMs,
 }: {
   assignment: CommuteTrainAssignment;
   bridgeUnavailable: boolean;
   extensionCursorColor: string | null;
+  mobileBoarded: boolean;
+  onMobileBoardStateChange: (boarded: boolean) => void;
   ride: HostedSlowModeRide | null;
   serverTimeOffsetMs: number;
 }) {
@@ -1575,7 +1579,6 @@ function InternetCommute({
   const [clockNow, setClockNow] = useState(() => Date.now());
   const [slowModeIntroStartedAt] = useState(() => Date.now());
   const [hasSeat, setHasSeat] = useState(false);
-  const [mobileBoarded, setMobileBoarded] = useState(false);
   const [routeNotice, setRouteNotice] = useState<string | null>(null);
   const previousStopCount = useRef(assignment.stops.length);
   const reducedMotion = usePrefersReducedMotion();
@@ -1792,7 +1795,7 @@ function InternetCommute({
               atOrigin={timing.atOrigin}
               serviceReady={inTrainRoom}
               mobileBoarded={mobileBoarded}
-              onMobileBoardStateChange={setMobileBoarded}
+              onMobileBoardStateChange={onMobileBoardStateChange}
               onSeatStateChange={setHasSeat}
               navigateCurrentTabOnExit={false}
               onExitStop={
@@ -1862,6 +1865,8 @@ function CommuteBoardingRoot({
 }) {
   const connection = useCommuteTrain(ride);
 
+  // Someone on a phone boards once per visit, not once per train.
+  const [mobileBoarded, setMobileBoarded] = useState(false);
   const { assignment } = connection;
   const lastTrainId = useRef<string | null>(null);
   if (assignment) lastTrainId.current = assignment.trainId;
@@ -1874,6 +1879,8 @@ function CommuteBoardingRoot({
       extensionCursorColor={
         playerIdentity?.playerStyle.colorPalette[0] ?? null
       }
+      mobileBoarded={mobileBoarded}
+      onMobileBoardStateChange={setMobileBoarded}
       ride={ride}
       serverTimeOffsetMs={connection.serverTimeOffsetMs}
     />
