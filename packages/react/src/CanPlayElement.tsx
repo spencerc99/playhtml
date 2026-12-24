@@ -21,6 +21,7 @@ import playhtml from "./playhtml-singleton";
 import {
   cloneThroughFragments,
   getCurrentElementHandler,
+  isEditingText,
   isReactFragment,
   requireDefaultValue,
 } from "./utils";
@@ -29,6 +30,9 @@ import type {
   ReactElementEventHandlerData,
 } from "./utils";
 import { PlayContext } from "./PlayProvider";
+
+// Set by playhtml on every element it has set up.
+const PLAY_ELEMENT_CLASS = "__playhtml-element";
 
 const useElementRegistrationEffect =
   typeof window === "undefined" ? useEffect : useLayoutEffect;
@@ -189,6 +193,23 @@ function withElementBinding(
   }
 }
 
+/**
+ * React rewrites the whole class attribute when `className` changes, which
+ * drops classes a capability added (such as `toggled`). Render the capability
+ * again when that happens; core's own marker class shows that it did.
+ */
+function restoreCapabilityClasses(element: HTMLElement, tags: string[]) {
+  if (element.classList.contains(PLAY_ELEMENT_CLASS)) return;
+  const elementId = getIdForElement(element);
+  if (!elementId) return;
+  for (const tag of tags) {
+    const handler = getCurrentElementHandler(tag, elementId);
+    if (handler?.element !== element) continue;
+    element.classList.add(PLAY_ELEMENT_CLASS);
+    handler.render();
+  }
+}
+
 // TODO: make the mapping to for TagType -> ReactElementInitializer
 // TODO: semantically, it should not be `can-play` for all of the pre-defined ones..
 export function CanPlayElement<T extends object, V = any>({
@@ -266,6 +287,7 @@ export function CanPlayElement<T extends object, V = any>({
     loadingAttributes["loading-style"] = loading.style;
   }
   const ref = useRef<HTMLElement>(null);
+  const registeredElementRef = useRef<HTMLElement | null>(null);
   const registeredBindingRef = useRef<ElementBinding | undefined>(undefined);
   const warningKeysRef = useRef<Set<string>>(new Set());
   const {
@@ -386,9 +408,27 @@ export function CanPlayElement<T extends object, V = any>({
     return currentHandler;
   };
 
+  const removeRegisteredElement = () => {
+    const element = registeredElementRef.current;
+    if (!element) return;
+    const binding = registeredBindingRef.current;
+    if (binding) {
+      withElementBinding(element, binding, () => {
+        playhtml.removePlayElement(element);
+      });
+    } else {
+      playhtml.removePlayElement(element);
+    }
+    registeredElementRef.current = null;
+    registeredBindingRef.current = undefined;
+  };
+
   useElementRegistrationEffect(() => {
     if (ref.current) {
       const element = ref.current;
+      // The component can render a different root node than last time, e.g.
+      // `data.done ? <s /> : <button />`.
+      if (registeredElementRef.current !== element) removeRegisteredElement();
       for (const [key, value] of Object.entries(elementProps)) {
         // Skip render callbacks. Composed versions below include both React
         // state updates and built-in DOM updates.
@@ -431,32 +471,41 @@ export function CanPlayElement<T extends object, V = any>({
           (!currentBinding ||
             !isSameElementBinding(registeredBinding, currentBinding))
         ) {
-          withElementBinding(element, registeredBinding, () => {
-            playhtml.removePlayElement(element);
-          });
-          registeredBindingRef.current = undefined;
+          removeRegisteredElement();
         }
 
         playhtml.setupPlayElement(element, {
           ignoreIfAlreadySetup: true,
         });
         const bindingAfterSetup = getElementBinding(element, bindingTags);
+        registeredElementRef.current = element;
         registeredBindingRef.current = bindingAfterSetup;
+        restoreCapabilityClasses(element, bindingTags);
       } catch (error) {
         console.warn("[@playhtml/react] Failed to setup play element:", error);
       }
     }
+
+    // React runs every cleanup in a commit before any new effect. Letting go of
+    // an id here means a component that takes it over in the same commit (a
+    // list keyed by index, for example) finds it free.
+    return () => {
+      const element = registeredElementRef.current;
+      const registeredBinding = registeredBindingRef.current;
+      if (!element || !registeredBinding) return;
+      const currentBinding = getElementBinding(element, bindingTags);
+      if (
+        !currentBinding ||
+        !isSameElementBinding(registeredBinding, currentBinding)
+      ) {
+        removeRegisteredElement();
+      }
+    };
   });
 
-  useEffect(() => {
-    const mountedElement = ref.current;
-
-    return () => {
-      if (!mountedElement) return;
-      playhtml.removePlayElement(mountedElement);
-      registeredBindingRef.current = undefined;
-    };
-  }, []);
+  // Same timing as registration, so the id is free when another component
+  // mounts with it in the same commit (a new `key`, or a different parent).
+  useElementRegistrationEffect(() => removeRegisteredElement, []);
   const renderedChildren = children({
     // @ts-ignore
     data,
@@ -485,6 +534,15 @@ export function CanPlayElement<T extends object, V = any>({
         return;
       }
       handler.setData(newData);
+      // A controlled input needs its new value before the event ends, or React
+      // puts the old one back and the caret jumps to the end. Synced data
+      // arrives a moment later, so read this write back now.
+      if (isEditingText(ref.current)) {
+        handler.setData((draft: T) => {
+          const written = JSON.parse(JSON.stringify(draft)) as T;
+          setData((prev) => (isDeepEqual(prev, written) ? prev : written));
+        });
+      }
     },
     setMyPresence: (next) => {
       getRegisteredHandler()?.setMyPresence(next);
@@ -509,7 +567,7 @@ export function CanPlayElement<T extends object, V = any>({
   // back to hashing element.outerHTML, which can produce different IDs across
   // browsers and break real-time collaboration.
   const childProps = renderedChildren?.props as
-    | { id?: string; className?: string }
+    | { id?: string; className?: string; "selector-id"?: string }
     | undefined;
   const childId = childProps?.id;
   const hasConfiguredId = id !== undefined;
@@ -537,7 +595,7 @@ export function CanPlayElement<T extends object, V = any>({
         bindingMessage,
     );
   }
-  if (!id && !childId && !dataSource) {
+  if (!id && !childId && !dataSource && !childProps?.["selector-id"]) {
     const childType =
       typeof renderedChildren?.type === "string"
         ? `<${renderedChildren.type}>`
@@ -547,7 +605,8 @@ export function CanPlayElement<T extends object, V = any>({
     const classHint = childProps?.className
       ? ` (className="${childProps.className}")`
       : "";
-    console.warn(
+    warnOnce(
+      "missing-id",
       `[@playhtml/react] <${primaryTag}> wrapping ${childType}${classHint} has no "id" prop. ` +
         `Cross-browser sync requires a stable id. ` +
         `Add an id to your child element, e.g. <div id="my-element">`,

@@ -58,6 +58,81 @@ export function getCurrentElementHandler(tag: TagType | string, id: string) {
   return elementHandlers.get(tag)?.get(id);
 }
 
+/** Whether focus is in a text field inside `root` (or anywhere, without one). */
+export function isEditingText(root: Element | null = document.body): boolean {
+  const active = document.activeElement;
+  return (
+    active !== null &&
+    active.matches("input, textarea") &&
+    root !== null &&
+    root.contains(active)
+  );
+}
+
+type NodeRef = React.Ref<unknown> | undefined;
+
+const REACT_MAJOR = Number.parseInt(React.version, 10);
+
+// React 19 moved `ref` into props, and warns when the old field is read.
+function getElementRef(element: React.ReactElement): NodeRef {
+  return REACT_MAJOR >= 19
+    ? (element.props as { ref?: NodeRef }).ref
+    : (element as unknown as { ref?: NodeRef }).ref;
+}
+
+const mergedRefs = new WeakMap<
+  object,
+  { childRef: NodeRef; merged: React.RefCallback<unknown> }
+>();
+
+/**
+ * One ref that fills both playhtml's `ownRef` and the ref already on the
+ * child. The same pair gives the same callback, so React doesn't detach and
+ * reattach it on every render.
+ */
+function mergeRefs(ownRef: React.RefObject<unknown>, childRef: NodeRef) {
+  if (
+    !childRef ||
+    childRef === ownRef ||
+    (typeof childRef !== "function" && typeof childRef !== "object")
+  ) {
+    return ownRef;
+  }
+  const existing = mergedRefs.get(ownRef);
+  if (existing?.childRef === childRef) return existing.merged;
+
+  const assign = (ref: NodeRef, node: unknown) => {
+    if (typeof ref === "function") return ref(node) as unknown;
+    if (ref) (ref as React.MutableRefObject<unknown>).current = node;
+    return undefined;
+  };
+  const merged = (node: unknown) => {
+    assign(ownRef, node);
+    const cleanup = assign(childRef, node);
+    // React 19 callback refs may return a cleanup, called instead of ref(null).
+    if (typeof cleanup !== "function") return;
+    return () => {
+      assign(ownRef, null);
+      cleanup();
+    };
+  };
+  mergedRefs.set(ownRef, { childRef, merged });
+  return merged;
+}
+
+/** `cloneElement`, keeping the ref the element already has. */
+function cloneWithProps(
+  element: React.ReactElement,
+  props: object,
+): React.ReactElement {
+  const ownRef = (props as { ref?: React.RefObject<unknown> }).ref;
+  if (!ownRef) return React.cloneElement(element, props);
+  return React.cloneElement(element, {
+    ...props,
+    ref: mergeRefs(ownRef, getElementRef(element)),
+  } as object);
+}
+
 function isDOMElement(element: React.ReactElement): boolean {
   return typeof element.type === "string";
 }
@@ -143,7 +218,7 @@ export function cloneThroughFragments<P = any>(
     return domProps(element, props) as React.ReactElement<P>;
   }
 
-  return React.cloneElement(element, props);
+  return cloneWithProps(element, props as object) as React.ReactElement<P>;
 }
 
 // Clones the element in order to pass the props down to the first DOM element it finds
@@ -159,7 +234,7 @@ function domProps(
 
   // If this is already a DOM element, just apply props directly
   if (typeof element.type === "string") {
-    return React.cloneElement(element, propsToPass);
+    return cloneWithProps(element, propsToPass);
   }
 
   // Keep track of whether props have been passed down

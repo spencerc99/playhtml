@@ -10,7 +10,7 @@ import {
   type ElementInitializer,
 } from "playhtml";
 import * as React from "react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { CanPlayElement } from "./CanPlayElement";
 import type { WithPlayOptionalProps } from "./CanPlayElement";
 import { SingleChildOrPlayable, renderSingleChildOrPlayable, requireDefaultValue } from "./utils";
@@ -211,26 +211,26 @@ export function CanDuplicateElement({
       : undefined;
   const triggerId = childId ?? generatedTriggerId;
 
-  // Refs are populated before any effect runs, so a one-shot mount effect is
-  // enough to resolve the template/container ids.
+  // Runs after every render: the template can mount later than this trigger
+  // (behind a loading flag, for example), or be swapped for another element.
+  const reportedErrorRef = useRef<string | undefined>(undefined);
   useEffect(() => {
-    const resolvedTemplateId = elementToDuplicate.current?.id;
-    if (!elementToDuplicate.current) {
-      console.error(
-        `[@playhtml/react] <CanDuplicateElement> elementToDuplicate ref is not attached to an element. Cannot duplicate.`
-      );
+    const template = elementToDuplicate.current;
+    if (template?.id) {
+      reportedErrorRef.current = undefined;
+      setTemplateId(template.id);
+      setDuplicateToId(canDuplicateTo?.current?.id);
       return;
     }
-    if (!resolvedTemplateId) {
-      console.error(
-        `[@playhtml/react] <CanDuplicateElement> elementToDuplicate must have an "id" so clones can reference it. Cannot duplicate.`
-      );
-      return;
-    }
-    setTemplateId(resolvedTemplateId);
-    setDuplicateToId(canDuplicateTo?.current?.id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    const error = template
+      ? `elementToDuplicate must have an "id" so clones can reference it.`
+      : `elementToDuplicate ref is not attached to an element.`;
+    if (reportedErrorRef.current === error) return;
+    reportedErrorRef.current = error;
+    console.error(
+      `[@playhtml/react] <CanDuplicateElement> ${error} Cannot duplicate.`,
+    );
+  });
 
   // Until the template ref resolves we can't register the capability (it needs
   // the template id), so hold off rendering the trigger to avoid registering it

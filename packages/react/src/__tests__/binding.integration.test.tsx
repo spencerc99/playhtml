@@ -2,12 +2,21 @@
 // ABOUTME: Verifies binding cleanup and presence-room readiness across navigation.
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  waitFor,
+} from "@testing-library/react";
 import { elementHandlers, playhtml, resetPlayHTML, TagType } from "playhtml";
 import {
+  CanDuplicateElement,
   CanHoverElement,
   CanMoveElement,
+  CanToggleElement,
   PlayProvider,
+  usePageData,
   usePresenceRoom,
   withSharedState,
 } from "../index";
@@ -26,6 +35,35 @@ describe("CanPlayElement binding lifecycle", () => {
     cleanup();
     await resetPlayHTML();
     document.body.innerHTML = "";
+  });
+
+  it("warns once about a missing id, and not for a selector-id", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const missingIdWarnings = () =>
+      warn.mock.calls.filter(([message]) =>
+        String(message).includes('has no "id" prop'),
+      );
+    const magnet = (
+      <CanMoveElement>
+        <div {...{ "selector-id": ".magnet" }}>love</div>
+      </CanMoveElement>
+    );
+    const withoutId = (
+      <CanMoveElement>
+        <div>play</div>
+      </CanMoveElement>
+    );
+    try {
+      const selector = render(magnet);
+      selector.rerender(React.cloneElement(magnet));
+      expect(missingIdWarnings()).toHaveLength(0);
+
+      const missing = render(withoutId);
+      missing.rerender(React.cloneElement(withoutId));
+      expect(missingIdWarnings()).toHaveLength(1);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("removes the previous data-source handler after core assigns a DOM id", async () => {
@@ -167,6 +205,248 @@ describe("CanPlayElement binding lifecycle", () => {
     });
     expect(errorSpy).not.toHaveBeenCalled();
     errorSpy.mockRestore();
+  });
+
+  const Counter = withSharedState(
+    ({ id }: { id: string }) => ({
+      id,
+      defaultData: { count: 0 },
+      standalone: true,
+    }),
+    ({ data, setData }, { id }) => (
+      <button
+        data-testid={id}
+        onClick={() =>
+          setData((draft) => {
+            draft.count += 1;
+          })
+        }
+      >
+        {data.count}
+      </button>
+    ),
+  );
+
+  it("keeps an element working when another component mounts with its id", async () => {
+    const view = render(<Counter key="inline" id="shared" />);
+    fireEvent.click(view.getByTestId("shared"));
+    await waitFor(() =>
+      expect(view.getByTestId("shared").textContent).toBe("1"),
+    );
+
+    view.rerender(<Counter key="modal" id="shared" />);
+    expect(view.getByTestId("shared").textContent).toBe("1");
+    fireEvent.click(view.getByTestId("shared"));
+    await waitFor(() =>
+      expect(view.getByTestId("shared").textContent).toBe("2"),
+    );
+  });
+
+  it("follows ids that shift between components in a list keyed by index", async () => {
+    const list = (ids: string[]) => (
+      <>
+        {ids.map((id, index) => (
+          <Counter key={index} id={id} />
+        ))}
+      </>
+    );
+    const view = render(list(["a", "b", "c"]));
+    fireEvent.click(view.getByTestId("b"));
+    await waitFor(() => expect(view.getByTestId("b").textContent).toBe("1"));
+
+    view.rerender(list(["b", "c"]));
+    expect(view.getByTestId("b").textContent).toBe("1");
+    expect(view.getByTestId("c").textContent).toBe("0");
+    fireEvent.click(view.getByTestId("b"));
+    await waitFor(() => expect(view.getByTestId("b").textContent).toBe("2"));
+
+    view.rerender(list(["c", "b"]));
+    expect(view.getByTestId("b").textContent).toBe("2");
+    expect(view.getByTestId("c").textContent).toBe("0");
+  });
+
+  it("keeps working when the component renders a different root node", async () => {
+    const Task = withSharedState(
+      { id: "task", defaultData: { done: false }, standalone: true },
+      ({ data, setData }) =>
+        data.done ? (
+          <s data-testid="task" onClick={() => setData({ done: false })} />
+        ) : (
+          <b data-testid="task" onClick={() => setData({ done: true })} />
+        ),
+    );
+    const view = render(<Task />);
+    for (const tagName of ["S", "B", "S"]) {
+      fireEvent.click(view.getByTestId("task"));
+      await waitFor(() =>
+        expect(view.getByTestId("task").tagName).toBe(tagName),
+      );
+    }
+  });
+
+  it("keeps the toggled class when the child's className changes", async () => {
+    const lamp = (className: string) => (
+      <CanToggleElement standalone>
+        <div id="lamp" data-testid="lamp" className={className} />
+      </CanToggleElement>
+    );
+    const view = render(lamp("small"));
+    fireEvent.click(view.getByTestId("lamp"));
+    await waitFor(() =>
+      expect(view.getByTestId("lamp").classList).toContain("toggled"),
+    );
+
+    view.rerender(lamp("large"));
+    expect(view.getByTestId("lamp").classList).toContain("large");
+    expect(view.getByTestId("lamp").classList).toContain("toggled");
+  });
+
+  it("fills refs the child already has", () => {
+    const objectRef = React.createRef<HTMLDivElement>();
+    const callbackRef = vi.fn();
+    const cards = () => (
+      <>
+        <CanMoveElement standalone>
+          <div id="object-ref" ref={objectRef} />
+        </CanMoveElement>
+        <CanMoveElement standalone>
+          <div id="callback-ref" ref={callbackRef} />
+        </CanMoveElement>
+      </>
+    );
+    const view = render(cards());
+    view.rerender(cards());
+
+    expect(objectRef.current?.id).toBe("object-ref");
+    expect(callbackRef).toHaveBeenCalledTimes(1);
+    expect(callbackRef.mock.calls[0][0].id).toBe("callback-ref");
+    expect(
+      elementHandlers.get(TagType.CanMove)?.get("object-ref")?.element,
+    ).toBe(objectRef.current);
+
+    view.unmount();
+    expect(objectRef.current).toBeNull();
+    expect(callbackRef).toHaveBeenLastCalledWith(null);
+  });
+
+  // React puts a controlled input's old value back when an event ends without
+  // new state, and the caret goes to the end with it.
+  it("updates a focused controlled input before its event ends", async () => {
+    const Title = withSharedState(
+      { id: "title", defaultData: { text: "" }, standalone: true },
+      ({ data, setData }) => (
+        <input
+          data-testid="title"
+          value={data.text}
+          onChange={(event) =>
+            setData((draft) => {
+              draft.text = event.target.value;
+            })
+          }
+        />
+      ),
+    );
+    function Note() {
+      const [note, setNote] = usePageData("note", "");
+      return (
+        <input
+          data-testid="note"
+          value={note}
+          onChange={(event) => setNote(event.target.value)}
+        />
+      );
+    }
+    const view = render(
+      <PlayProvider>
+        <Title />
+        <Note />
+      </PlayProvider>,
+    );
+    await act(async () => {
+      await playhtml.ready;
+    });
+    for (const testId of ["title", "note"]) {
+      const input = view.getByTestId(testId) as HTMLInputElement;
+      input.focus();
+      fireEvent.input(input, { target: { value: "hello" } });
+      expect(input.value, testId).toBe("hello");
+    }
+  });
+
+  it("shows a duplicate trigger once its template mounts", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    function Stamp({ loaded }: { loaded: boolean }) {
+      const template = React.useRef<HTMLDivElement>(null);
+      return (
+        <PlayProvider>
+          {loaded && <div ref={template} id="stamp-template" />}
+          <CanDuplicateElement elementToDuplicate={template}>
+            <button id="stamp">stamp</button>
+          </CanDuplicateElement>
+        </PlayProvider>
+      );
+    }
+    const view = render(<Stamp loaded={false} />);
+    expect(view.queryByText("stamp")).toBeNull();
+    view.rerender(<Stamp loaded />);
+    expect(view.getByText("stamp").getAttribute("can-duplicate")).toBe(
+      "stamp-template",
+    );
+    errorSpy.mockRestore();
+  });
+});
+
+describe("usePageData during navigation", () => {
+  const originalPath = window.location.pathname + window.location.search;
+
+  beforeEach(async () => {
+    (globalThis as any).PLAYHTML_TEST_DISABLE_AUTO_SYNC = false;
+    await resetPlayHTML();
+    document.body.innerHTML = "";
+    history.replaceState(null, "", "/page-data-a");
+    await playhtml.init({});
+  });
+
+  afterEach(async () => {
+    cleanup();
+    history.replaceState(null, "", originalPath);
+    await resetPlayHTML();
+  });
+
+  it("waits for the next room when a page mounts as its room starts loading", async () => {
+    function Visits({ name }: { name: string }) {
+      const [visits, setVisits] = usePageData(name, 0);
+      return (
+        <button data-testid={name} onClick={() => setVisits((n) => n + 1)}>
+          {visits}
+        </button>
+      );
+    }
+    // Next.js changes the URL while committing the next page.
+    function NextPage() {
+      React.useInsertionEffect(() => {
+        history.replaceState(null, "", "/page-data-b");
+        void playhtml.handleNavigation();
+      }, []);
+      return <Visits name="visits-b" />;
+    }
+    const view = render(
+      <PlayProvider>
+        <Visits name="visits-a" />
+      </PlayProvider>,
+    );
+    view.rerender(
+      <PlayProvider>
+        <NextPage />
+      </PlayProvider>,
+    );
+    await act(async () => {
+      await playhtml.ready;
+    });
+    fireEvent.click(view.getByTestId("visits-b"));
+    await waitFor(() =>
+      expect(view.getByTestId("visits-b").textContent).toBe("1"),
+    );
   });
 });
 
