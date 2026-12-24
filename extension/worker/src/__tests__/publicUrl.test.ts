@@ -79,6 +79,26 @@ describe("sanitizePublicUrl", () => {
     expect(sanitizePublicUrl(input)).toBe(expected);
   });
 
+  it.each([
+    "https://www.google.com/search?q=jane.doe%40gmail.com+password+hunter2",
+    "https://www.google.com/search?q=jane.doe%40gmail.com",
+    "https://www.google.com/search?q=call+415-555-0123",
+    "https://www.bing.com/search?q=(415)+555-0123",
+    "https://duckduckgo.com/?q=ssn+123-45-6789",
+    "https://www.google.com/search?q=my+bank+password+is+hunter2",
+    "https://www.youtube.com/results?search_query=jane%40example.com",
+  ])("drops search words that reveal a person: %s", (input) => {
+    expect(new URL(sanitizePublicUrl(input) ?? "").search).toBe("");
+  });
+
+  it("keeps ids that look like phone numbers", () => {
+    expect(
+      sanitizePublicUrl(
+        "https://podcasts.apple.com/us/podcast/x/id1?i=4155550123",
+      ),
+    ).toBe("https://podcasts.apple.com/us/podcast/x/id1?i=4155550123");
+  });
+
   it("returns undefined for non-strings and unparseable URLs", () => {
     expect(sanitizePublicUrl(undefined)).toBeUndefined();
     expect(sanitizePublicUrl(42)).toBeUndefined();

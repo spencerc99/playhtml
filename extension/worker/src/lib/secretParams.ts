@@ -1,5 +1,7 @@
-// ABOUTME: Recognizes query parameters that carry login, session, or signing secrets.
+// ABOUTME: Recognizes query parameters that carry login, session, or signing secrets, or personal details.
 // ABOUTME: Public URL cleaning drops any such parameter, whatever else would keep it.
+
+import { containsPII } from "../../../src/utils/keyboardRedaction";
 
 /**
  * Words that mark a parameter name as a secret when they are a whole word of
@@ -123,4 +125,36 @@ export function valueCarriesSecret(
 /** Whether `name=value` must never reach a public response. */
 export function isSecretParam(name: string, value: string): boolean {
   return isSecretParamName(name) || valueCarriesSecret(value);
+}
+
+/** Name words that mark a parameter as a person's contact or identity details. */
+const PERSONAL_WORDS = new Set([
+  "birthday",
+  "dob",
+  "email",
+  "mail",
+  "mobile",
+  "phone",
+  "ssn",
+  "tel",
+  "telephone",
+]);
+
+/**
+ * Whether free text kept in a public URL (search words, a canonical's values)
+ * would reveal a person: a name like `email` or `phone`, or a value holding an
+ * email address, phone number, or SSN (the patterns typed text is redacted
+ * with), or a password mentioned alongside other words.
+ */
+export function isPersonalParam(name: string, value: string): boolean {
+  const words = name
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/);
+  if (words.some((word) => PERSONAL_WORDS.has(word))) return true;
+  for (const text of decodedForms(value)) {
+    if (containsPII(text)) return true;
+    if (/\b(password|passwd|passcode|pwd)\b/i.test(text)) return true;
+  }
+  return false;
 }
