@@ -11,6 +11,10 @@ const SEND_THROTTLE_MS = 500;
 const RING_BUFFER_SIZE = 50;
 // Room for the earlier messages inside the 4096-byte cap on a presence value.
 const MAX_BROADCAST_BYTES = 3_800;
+// How long a message stays in presence for people who lost the connection.
+// Left there, it would reach people who arrived long after it as a new one
+// whenever the sender's tab wakes up or reconnects.
+const BROADCAST_TTL_MS = 120_000;
 
 export type ChatMessageBroadcast = {
   id: string;
@@ -80,6 +84,7 @@ export class ChatManager {
   private unsubHandle: (() => void) | null = null;
   private lastPublishAt = 0;
   private publishTimer: ReturnType<typeof setTimeout> | null = null;
+  private expiryTimer: ReturnType<typeof setTimeout> | null = null;
   // My messages carried by the next broadcast, oldest first.
   private sent: ChatMessageBroadcast[] = [];
   private seenIds = new Set<string>();
@@ -125,6 +130,8 @@ export class ChatManager {
 
   destroy(): void {
     if (this.publishTimer !== null) this.publish();
+    else if (this.sent.length > 0) this.withdraw();
+    if (this.expiryTimer !== null) clearTimeout(this.expiryTimer);
     this.unsubPresence?.();
     this.unsubPresence = null;
     this.unsubHandle?.();
@@ -187,12 +194,21 @@ export class ChatManager {
     if (this.publishTimer !== null) clearTimeout(this.publishTimer);
     this.publishTimer = null;
     this.lastPublishAt = Date.now();
+    this.sent = this.sent.filter((m) => this.lastPublishAt - m.ts < BROADCAST_TTL_MS);
     while (this.sent.length > 1 && byteLength(this.sent) > MAX_BROADCAST_BYTES) {
       this.sent.shift();
     }
     const latest = this.sent[this.sent.length - 1];
     const broadcast: ChatBroadcast = { ...latest, earlier: this.sent.slice(0, -1) };
     this.presence.setMyPresence(CHAT_CHANNEL, broadcast);
+    if (this.expiryTimer !== null) clearTimeout(this.expiryTimer);
+    this.expiryTimer = setTimeout(() => this.withdraw(), BROADCAST_TTL_MS);
+  }
+
+  /** Takes my messages out of presence; everyone here has shown them by now. */
+  private withdraw(): void {
+    this.sent = [];
+    this.presence.setMyPresence(CHAT_CHANNEL, null);
   }
 
   clearError(): void {

@@ -235,6 +235,43 @@ describe("ChatManager", () => {
     mgr.destroy();
   });
 
+  it("takes messages out of presence two minutes after the last one", async () => {
+    const fake = makeFakePresence();
+    const mgr = new ChatManager(fake.api, "Octopus");
+    await mgr.init();
+    mgr.send("one");
+    vi.advanceTimersByTime(90_000);
+    mgr.send("two");
+    vi.advanceTimersByTime(90_000);
+    mgr.send("three");
+    expect((fake.getLastSent() as any).earlier.map((m: any) => m.text)).toEqual(["two"]);
+    vi.advanceTimersByTime(119_000);
+    expect(fake.getLastSent()).not.toBeNull();
+    vi.advanceTimersByTime(1_000);
+    expect(fake.getLastSent()).toBeNull();
+    expect(mgr.getState().messages).toHaveLength(3);
+    mgr.destroy();
+  });
+
+  it("does not leave a message in presence when the page is left", async () => {
+    const fake = makeFakePresence();
+    const mgr = new ChatManager(fake.api, "Octopus");
+    await mgr.init();
+    mgr.send("one");
+    mgr.destroy();
+    expect(fake.getLastSent()).toBeNull();
+  });
+
+  it("still sends a waiting message when the page is left", async () => {
+    const fake = makeFakePresence();
+    const mgr = new ChatManager(fake.api, "Octopus");
+    await mgr.init();
+    mgr.send("one");
+    mgr.send("bye");
+    mgr.destroy();
+    expect((fake.getLastSent() as any).text).toBe("bye");
+  });
+
   it("keeps the broadcast under the presence size limit", async () => {
     const fake = makeFakePresence();
     const mgr = new ChatManager(fake.api, "Octopus");
