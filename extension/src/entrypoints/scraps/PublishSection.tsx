@@ -267,6 +267,16 @@ export function PublishSection({
     };
   }, []);
 
+  // Closing the page now would leave the link behind the collage, or public
+  // with nothing kept that could take it down, so the browser asks first.
+  const unfinished = busy !== "idle" || linkStatus(link) === "pending";
+  useEffect(() => {
+    if (!unfinished) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [unfinished]);
+
   // A shared link follows the collage: once it and its signature have been
   // still for a moment, the link catches up. Nothing runs until the maker is
   // known, so a link is never re-signed as anonymous while they load.

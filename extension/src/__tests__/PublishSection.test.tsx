@@ -145,6 +145,13 @@ function liveLink(): CollagePublication {
   };
 }
 
+/** Whether closing the page now makes the browser ask first. */
+function closingAsks(): boolean {
+  const event = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(event);
+  return event.defaultPrevented;
+}
+
 describe("PublishSection", () => {
   it("sends a waiting update as the studio is left", async () => {
     const link = liveLink();
@@ -189,5 +196,22 @@ describe("PublishSection", () => {
       publicationContentKey(record, undefined),
     );
     expect(sent).toHaveLength(2);
+  });
+
+  it("asks before the page closes on an upload or a waiting update", async () => {
+    show(undefined);
+    expect(closingAsks()).toBe(false);
+    act(() => container.querySelector("button")!.click());
+    await settle();
+    expect(closingAsks()).toBe(true);
+    sent[0].answer();
+    await settle();
+    const link = shared[0];
+    show(link, 2);
+    expect(closingAsks()).toBe(false);
+
+    record = collage([piece("one")]);
+    show(link, 3);
+    expect(closingAsks()).toBe(true);
   });
 });
