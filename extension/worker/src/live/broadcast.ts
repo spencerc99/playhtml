@@ -4,7 +4,10 @@
 import type { CollectionEvent } from '@playhtml/extension-types';
 import { createSupabaseClient, type Env } from '../lib/supabase';
 import { HUB_NAME } from './constants';
-import { sanitizePublicUrl as sanitizeLiveUrl } from '../lib/publicUrl';
+import {
+  sanitizePublicFaviconUrl,
+  sanitizePublicUrl as sanitizeLiveUrl,
+} from '../lib/publicUrl';
 
 /**
  * Process-local cache of pid -> cursor color. Worker isolates are reused across
@@ -134,7 +137,7 @@ function projectNavigationEvent(event: CollectionEvent): CollectionEvent {
 
   if (typeof source.event === 'string') data.event = source.event;
   if (typeof source.quantity === 'number') data.quantity = source.quantity;
-  const faviconUrl = sanitizeLiveUrl(source.favicon_url);
+  const faviconUrl = sanitizePublicFaviconUrl(source.favicon_url);
   if (faviconUrl) data.favicon_url = faviconUrl;
 
   return { ...event, data };

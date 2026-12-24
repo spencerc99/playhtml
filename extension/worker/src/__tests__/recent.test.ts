@@ -475,7 +475,7 @@ describe('recent events for one page', () => {
 describe('public URLs in GET /events/recent', () => {
   const env = {} as Env;
 
-  it('returns no query strings, fragments, credentials, or popstate state', async () => {
+  it('returns no page query strings, fragments, credentials, or popstate state', async () => {
     fakeEventTables({
       events: {
         data: [
@@ -503,7 +503,7 @@ describe('public URLs in GET /events/recent', () => {
           {
             page_ref: 'ref-0',
             title: 'Account',
-            favicon_url: 'https://cdn.example.com/favicon.ico?sig=secret-signature',
+            favicon_url: 'https://cdn.example.com/favicon.ico?v=3#secret-fragment',
           },
         ],
         error: null,
@@ -530,7 +530,7 @@ describe('public URLs in GET /events/recent', () => {
       url: 'https://example.com/callback',
       from_url: 'https://example.com/login',
       title: 'Account',
-      favicon_url: 'https://cdn.example.com/favicon.ico',
+      favicon_url: 'https://cdn.example.com/favicon.ico?v=3',
     });
     expect(youtube.meta.url).toBe('https://www.youtube.com/watch?v=dQw4w9WgXcQ');
     expect(youtube.data).toEqual({ event: 'move' });

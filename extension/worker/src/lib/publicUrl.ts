@@ -1,5 +1,5 @@
 // ABOUTME: Cleans stored page URLs before a public endpoint returns them.
-// ABOUTME: Drops credentials, the fragment, and query parameters the page does not declare canonical.
+// ABOUTME: Page URLs keep only params the page declares canonical; favicons keep their query.
 
 /** A YouTube video id, as commutePolicy.ts matches it. */
 const YOUTUBE_VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
@@ -94,5 +94,30 @@ export function sanitizePublicUrl(
   url.search = '';
   url.hash = '';
   for (const [name, paramValue] of kept) url.searchParams.append(name, paramValue);
+  return url.toString();
+}
+
+/**
+ * A stored favicon link as public responses may show it. Unlike page URLs it
+ * keeps its query string: many icon links only load with theirs (a version,
+ * size, or signed-link key), and a key there unlocks only the icon. Drops the
+ * username, password, and fragment. data: icons are returned as stored, since
+ * they carry no credentials and a '#' inside one can be part of the image.
+ * Returns undefined for anything that is not a parseable URL.
+ */
+export function sanitizePublicFaviconUrl(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return undefined;
+  }
+
+  if (url.protocol === 'data:') return value;
+  url.username = '';
+  url.password = '';
+  url.hash = '';
   return url.toString();
 }
