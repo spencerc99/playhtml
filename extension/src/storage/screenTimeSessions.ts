@@ -143,6 +143,36 @@ export class ScreenTimeSessions {
   }
 }
 
+/** The open visit a running total keeps between batches of events. */
+interface OpenVisit {
+  pendingFocusTs: number | null;
+  /** The visit a newer focus replaced, until its own blur arrives. */
+  coveredFocusTs?: number;
+}
+
+export function beginVisit(open: OpenVisit, ts: number): void {
+  open.coveredFocusTs = open.pendingFocusTs ?? undefined;
+  open.pendingFocusTs = ts;
+}
+
+/** Ends the visit a blur belongs to: the replaced one when the newest just began. */
+export function endVisit(
+  open: OpenVisit,
+  ts: number,
+): Pick<ScreenTimeSession, "focusTs" | "durationMs"> | null {
+  const { pendingFocusTs, coveredFocusTs } = open;
+  open.coveredFocusTs = undefined;
+  if (pendingFocusTs === null) return null;
+  if (coveredFocusTs !== undefined && ts - pendingFocusTs < LATE_BLUR_MS) {
+    return {
+      focusTs: coveredFocusTs,
+      durationMs: pendingFocusTs - coveredFocusTs,
+    };
+  }
+  open.pendingFocusTs = null;
+  return { focusTs: pendingFocusTs, durationMs: ts - pendingFocusTs };
+}
+
 /** Total ms per local hour of the day, counted where each session began. */
 export function hourBucketsForSessions(
   sessions: ScreenTimeSession[],

@@ -26,6 +26,8 @@ import { keepAwake } from "./keepAwake";
 import {
   MAX_SESSION_MS,
   ScreenTimeSessions,
+  beginVisit,
+  endVisit,
   type ScreenTimeSession,
 } from "./screenTimeSessions";
 
@@ -183,6 +185,8 @@ export interface DomainStatsAggregate {
   sessionCount: number;
   /** Pending (unmatched) focus event — set on focus, cleared on blur/beforeunload */
   pendingFocusTs: number | null;
+  /** The visit a newer focus replaced, until its own blur arrives */
+  coveredFocusTs?: number;
   pendingFocusUrl: string;
   /** Running event counts by type */
   eventsByType: Record<string, number>;
@@ -210,6 +214,7 @@ export interface MilestoneActivityAggregate {
   lastCursorPosition: { x: number; y: number } | null;
   screenTimeMs: number;
   pendingFocusTs: number | null;
+  coveredFocusTs?: number;
 }
 
 function domainStatsKey(domain: string): string {
@@ -3250,21 +3255,21 @@ export class LocalEventStore {
             ].slice(0, RECENT_FOCUS_VISIT_LIMIT);
           }
 
-          agg.pendingFocusTs = evt.ts;
+          beginVisit(agg, evt.ts);
           agg.pendingFocusUrl = evt.meta?.url ?? "";
-        } else if (
-          (d.event === "blur" || d.event === "beforeunload") &&
-          agg.pendingFocusTs !== null
-        ) {
-          const durationMs = evt.ts - agg.pendingFocusTs;
-          if (durationMs >= 1000 && durationMs <= 8 * 60 * 60 * 1000) {
-            agg.totalTimeMs += durationMs;
+        } else if (d.event === "blur" || d.event === "beforeunload") {
+          const visit = endVisit(agg, evt.ts);
+          if (
+            visit &&
+            visit.durationMs >= 1000 &&
+            visit.durationMs <= MAX_SESSION_MS
+          ) {
+            agg.totalTimeMs += visit.durationMs;
             agg.sessionCount++;
-            const hour = new Date(agg.pendingFocusTs).getHours();
-            agg.hourBuckets[hour] += durationMs;
+            const hour = new Date(visit.focusTs).getHours();
+            agg.hourBuckets[hour] += visit.durationMs;
           }
-          agg.pendingFocusTs = null;
-          agg.pendingFocusUrl = "";
+          if (agg.pendingFocusTs === null) agg.pendingFocusUrl = "";
         }
       }
     }
@@ -3314,16 +3319,10 @@ export class LocalEventStore {
       } else if (evt.type === "navigation") {
         const data = evt.data as NavigationEventData;
         if (data.event === "focus") {
-          activity.pendingFocusTs = evt.ts;
-        } else if (
-          (data.event === "blur" || data.event === "beforeunload") &&
-          activity.pendingFocusTs !== null
-        ) {
-          activity.screenTimeMs += Math.max(
-            0,
-            evt.ts - activity.pendingFocusTs,
-          );
-          activity.pendingFocusTs = null;
+          beginVisit(activity, evt.ts);
+        } else if (data.event === "blur" || data.event === "beforeunload") {
+          const visit = endVisit(activity, evt.ts);
+          activity.screenTimeMs += Math.max(0, visit?.durationMs ?? 0);
         }
       }
     }

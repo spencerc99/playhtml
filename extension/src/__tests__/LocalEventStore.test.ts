@@ -405,6 +405,34 @@ describe("LocalEventStore aggregates", () => {
     );
   });
 
+  it("counts milestone and site time when a tab's blur follows the next tab's focus", async () => {
+    const store = createStore();
+    const start = Date.UTC(2026, 7, 10, 12);
+    const nav = (kind: "focus" | "blur", tab: string, ts: number) => ({
+      ...event(`${kind}-${tab}-${ts}`, "navigation"),
+      ts: start + ts,
+      data: { event: kind },
+      meta: {
+        ...event("meta", "navigation").meta,
+        url: `https://example.com/${tab}`,
+        tz: "UTC",
+      },
+    });
+    // Two batches, as when the tabs upload their own events.
+    await store.addEvents([
+      nav("focus", "a", 0),
+      nav("focus", "b", 10_000),
+      nav("blur", "a", 10_030),
+      nav("focus", "a", 20_000),
+    ]);
+    await store.addEvents([nav("blur", "b", 20_030), nav("blur", "a", 30_000)]);
+
+    const globalStats = await store.getGlobalStats();
+    const [site] = await store.getAllDomains();
+    expect(globalStats?.milestoneActivity?.screenTimeMs).toBe(30_000);
+    expect(site).toMatchObject({ totalTimeMs: 30_000, sessionCount: 3 });
+  });
+
   it("closes compact milestone screen time on beforeunload", async () => {
     const store = createStore();
     const firstFocusTs = Date.UTC(2026, 7, 10, 10);
