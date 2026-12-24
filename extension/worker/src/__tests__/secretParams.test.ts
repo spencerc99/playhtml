@@ -1,8 +1,9 @@
-// ABOUTME: Tests recognition of login, session, and signing secrets in query parameters.
-// ABOUTME: Covers secret names, harmless look-alikes, and secrets nested inside values.
+// ABOUTME: Tests recognition of login, session, and signing secrets and personal details in query parameters.
+// ABOUTME: Covers secret names, harmless look-alikes, secrets nested inside values, and emails or phones.
 
 import { describe, expect, it } from "vitest";
 import {
+  isPersonalParam,
   isSecretParam,
   isSecretParamName,
   valueCarriesSecret,
@@ -99,5 +100,29 @@ describe("isSecretParam", () => {
     expect(isSecretParam("token", "x")).toBe(true);
     expect(isSecretParam("q", "https://example.com/?session=1")).toBe(true);
     expect(isSecretParam("q", "cats")).toBe(false);
+  });
+});
+
+describe("isPersonalParam", () => {
+  it.each([
+    ["q", "jane.doe@gmail.com"],
+    ["q", "jane.doe%40gmail.com"],
+    ["q", "415-555-0123"],
+    ["q", "+1 (415) 555-0123"],
+    ["q", "123-45-6789"],
+    ["q", "reset password for my account"],
+    ["email", "x"],
+    ["userPhone", "x"],
+  ])("flags %s=%s", (name, value) => {
+    expect(isPersonalParam(name, value)).toBe(true);
+  });
+
+  it.each([
+    ["q", "cats"],
+    ["q", "weather in 94110"],
+    ["q", "iphone 15 pro"],
+    ["keyword", "how to email a pdf"],
+  ])("leaves %s=%s alone", (name, value) => {
+    expect(isPersonalParam(name, value)).toBe(false);
   });
 });

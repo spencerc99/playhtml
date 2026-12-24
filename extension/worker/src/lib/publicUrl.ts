@@ -2,6 +2,7 @@
 // ABOUTME: Page URLs keep params the page declares canonical or known page ids; secrets never pass.
 
 import {
+  isPersonalParam,
   isSecretParam,
   isSecretParamName,
   valueCarriesSecret,
@@ -10,22 +11,35 @@ import {
 /** A YouTube video id, as commutePolicy.ts matches it. */
 const YOUTUBE_VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
 
-type PageParamTest = (url: URL, name: string, value: string) => boolean;
+/**
+ * What a page parameter is: an `id` matched to a strict format, or free-text
+ * `words` (a search), which must also not reveal a person.
+ */
+type PageParamKind = "id" | "words";
+type PageParamTest = (
+  url: URL,
+  name: string,
+  value: string,
+) => PageParamKind | null;
 
-/** The /watch video id. */
-const youTubeParam: PageParamTest = (url, name, value) =>
-  (url.pathname === "/watch" && name === "v" && YOUTUBE_VIDEO_ID.test(value)) ||
-  (url.pathname === "/results" && name === "search_query");
+/** The /watch video id, or the search words on /results. */
+const youTubeParam: PageParamTest = (url, name, value) => {
+  if (url.pathname === "/watch" && name === "v" && YOUTUBE_VIDEO_ID.test(value))
+    return "id";
+  if (url.pathname === "/results" && name === "search_query") return "words";
+  return null;
+};
 
 /** An episode id (Apple Podcasts episode pages have no canonical link). */
 const applePodcastsParam: PageParamTest = (url, name, value) =>
-  url.pathname.includes("/podcast/") &&
-  name === "i" &&
-  /^\d{1,20}$/.test(value);
+  url.pathname.includes("/podcast/") && name === "i" && /^\d{1,20}$/.test(value)
+    ? "id"
+    : null;
 
 /** A search engine's query parameter, on its results path. */
 function searchParam(paths: string[], param: string): PageParamTest {
-  return (url, name) => name === param && paths.includes(url.pathname);
+  return (url, name) =>
+    name === param && paths.includes(url.pathname) ? "words" : null;
 }
 
 /**
@@ -63,7 +77,9 @@ const GOOGLE_HOST =
   /^(www\.)?google\.(com|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})$/;
 const googleSearchParam = searchParam(["/search"], "q");
 
-function canonicalParams(declaredCanonicalUrl: string | undefined): URLSearchParams | null {
+function canonicalParams(
+  declaredCanonicalUrl: string | undefined,
+): URLSearchParams | null {
   if (!declaredCanonicalUrl) return null;
   try {
     return new URL(declaredCanonicalUrl).searchParams;
@@ -88,7 +104,9 @@ function pageParamTestFor(hostname: string): PageParamTest | undefined {
  * Every other parameter is dropped, since query strings carry session tokens,
  * OAuth codes, and signed-link keys, and a kept one is still dropped if it
  * carries a secret itself (see isSecretParam), such as a searched-for login
- * link or a canonical that repeats a token. Returns undefined for anything
+ * link or a canonical that repeats a token. Search words and canonical values
+ * are also dropped when they would reveal a person (see isPersonalParam),
+ * such as an email address or phone number. Returns undefined for anything
  * that is not a parseable URL.
  */
 export function sanitizePublicUrl(
@@ -106,12 +124,14 @@ export function sanitizePublicUrl(
 
   const declared = canonicalParams(declaredCanonicalUrl);
   const isPageParam = pageParamTestFor(url.hostname);
-  const kept = [...url.searchParams].filter(
-    ([name, paramValue]) =>
-      ((isPageParam?.(url, name, paramValue) ?? false) ||
-        (declared?.getAll(name).includes(paramValue) ?? false)) &&
-      !isSecretParam(name, paramValue),
-  );
+  const kept = [...url.searchParams].filter(([name, paramValue]) => {
+    if (isSecretParam(name, paramValue)) return false;
+    const kind = isPageParam?.(url, name, paramValue) ?? null;
+    if (kind === "id") return true;
+    const declaredHere = declared?.getAll(name).includes(paramValue) ?? false;
+    if (kind === null && !declaredHere) return false;
+    return !isPersonalParam(name, paramValue);
+  });
   url.username = "";
   url.password = "";
   url.search = "";
