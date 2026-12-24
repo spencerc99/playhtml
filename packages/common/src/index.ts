@@ -107,6 +107,13 @@ export interface ElementInitializer<T = any, U = any, V = any> {
     e: MouseEvent | TouchEvent,
     eventData: ElementEventHandlerData<T, U, V>,
   ) => void;
+  /**
+   * Save a drag once, when the person lets go. While they drag, `setData`
+   * still shows every step to everyone on the page; only the last one is kept.
+   * `setData` functions run again on release, so they should only change the
+   * draft they are given.
+   */
+  saveOnRelease?: boolean;
   // Used to set up any additional event handlers. May return a cleanup
   // function (to cancel rAF loops, timers, listeners) that runs when the
   // element is removed/unregistered.
@@ -639,6 +646,7 @@ export type DefaultTagInitializers = {
 
 export const TagTypeToElement: DefaultTagInitializers = {
   [TagType.CanMove]: {
+    saveOnRelease: true,
     defaultData: { x: 0, y: 0 },
     defaultLocalData: { startMouseX: 0, startMouseY: 0 },
     updateElement: ({ element, data }) => {
@@ -738,6 +746,7 @@ export const TagTypeToElement: DefaultTagInitializers = {
     resetShortcut: "shiftKey",
   },
   [TagType.CanSpin]: {
+    saveOnRelease: true,
     defaultData: { rotation: 0 },
     defaultLocalData: { startMouseX: 0 },
     updateElement: ({ element, data }) => {

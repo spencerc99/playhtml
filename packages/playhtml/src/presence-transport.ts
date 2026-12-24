@@ -161,6 +161,11 @@ export class RealtimePresenceTransport {
     return this._connectionState;
   }
 
+  /** This socket's id, as other people see it in presence messages. */
+  get connectionId(): string {
+    return this.socket.id ?? "";
+  }
+
   private markUnreachable(): void {
     if (this.unreachableLogged) return;
     this.unreachableLogged = true;

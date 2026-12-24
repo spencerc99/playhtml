@@ -25,6 +25,10 @@ export { isCursor, isPlayerIdentity, isPresenceRecord };
 export const IDENTITY_CHANNEL = "identity";
 export const ELEMENT_CHANNEL_PREFIX = "element:";
 export const PAGE_PRESENCE_CHANNEL_PREFIX = "presence:";
+// In-progress drags. The "element:" prefix gives it the server's element
+// message budget, and versions that don't know it read it as presence for
+// elements that don't exist.
+export const LIVE_GESTURE_CHANNEL = `${ELEMENT_CHANNEL_PREFIX}~gesture`;
 
 // PresenceView's trusted system fields. A custom presence channel must never
 // use these names: they are populated from validated identity/cursor state, and
@@ -43,7 +47,10 @@ export function isReservedPresenceField(name: string): boolean {
 }
 
 export function isElementChannel(channel: string): boolean {
-  return channel.startsWith(ELEMENT_CHANNEL_PREFIX);
+  return (
+    channel.startsWith(ELEMENT_CHANNEL_PREFIX) &&
+    channel !== LIVE_GESTURE_CHANNEL
+  );
 }
 
 export function isPagePresenceChannel(channel: string): boolean {

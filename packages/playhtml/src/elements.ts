@@ -17,7 +17,27 @@ import {
 
 type ElementDataWrite<T> = T | ((draft: T) => void);
 
+/** The plain data after a `setData` call, without changing `current`. */
+function applyDataWrite<T>(current: T, write: ElementDataWrite<T>): T {
+  if (typeof write !== "function") return clonePlain(write);
+  const draft = clonePlain(current);
+  (write as (draft: T) => void)(draft);
+  return draft;
+}
+
+/** Shows an in-progress drag to everyone on the page without saving it. */
+export type LiveGestureChannel = {
+  /** Returns false when the data can't be shown live, such as when it's too big. */
+  update: (data: unknown) => boolean;
+  end: () => void;
+};
+
+// After someone's drag ends, how long to keep showing where they left it while
+// the saved position is on its way. Drags and saves travel on separate sockets.
+const RELEASE_HOLD_MS = 1_000;
+
 interface ElementHandlerOptions<V> {
+  liveGesture?: LiveGestureChannel;
   scheduleSetupDataWrite?: (write: () => void) => void;
   getUsers?: (
     byStableId: Map<string, V>,
@@ -76,6 +96,16 @@ export class ElementHandler<T = any, U = any, V = any> {
   private resetShortcutListener?: (e: MouseEvent) => void;
   private activeDragCleanup?: () => void;
 
+  // A drag that is shown to everyone but not saved yet. While `remoteDrag` or
+  // `unsavedWrites` is set, `_data` is ahead of `savedData`.
+  private liveGesture?: LiveGestureChannel;
+  private saveOnRelease = false;
+  private isDragging = false;
+  private unsavedWrites?: ElementDataWrite<T>[];
+  private savedData?: T;
+  private remoteDrag?: { savedSinceLastStep: boolean };
+  private releaseHoldTimer?: ReturnType<typeof setTimeout>;
+
   // event handlers
   onClick?: (
     e: MouseEvent,
@@ -114,6 +144,7 @@ export class ElementHandler<T = any, U = any, V = any> {
       devMode,
     } = elementData;
     this.scheduleSetupDataWrite = options.scheduleSetupDataWrite;
+    this.liveGesture = options.liveGesture;
     this.getUsers = options.getUsers ?? (() => []);
     this.getMeFor = options.getMe;
     this.onPresenceChange = options.onPresenceChange;
@@ -180,6 +211,7 @@ export class ElementHandler<T = any, U = any, V = any> {
       this.resetShortcutListener = undefined;
     }
     this.removeActiveDragListeners();
+    this.stopShowingRemoteDrag();
     this.onClick = undefined;
     this.onDrag = undefined;
     this.onDragStart = undefined;
@@ -207,9 +239,11 @@ export class ElementHandler<T = any, U = any, V = any> {
     onDrag,
     onDragStart,
     resetShortcut,
+    saveOnRelease,
     triggerAwarenessUpdate,
     devMode,
   }: ElementData<T, U, V>) {
+    this.saveOnRelease = saveOnRelease ?? false;
     this.triggerAwarenessUpdate = triggerAwarenessUpdate;
     this.onChange = onChange;
     this.onAwarenessChange = onAwarenessChange;
@@ -316,9 +350,9 @@ export class ElementHandler<T = any, U = any, V = any> {
         // To prevent scrolling the page while dragging
         e.preventDefault();
         this.removeActiveDragListeners();
+        this.isDragging = true;
         element.classList.add("cursordown");
 
-        // Need to be able to not persist everything in the data, causing some lag.
         this.onDragStart?.(e, this.getEventHandlerData());
 
         const onMove = (e: TouchEvent) => {
@@ -326,6 +360,7 @@ export class ElementHandler<T = any, U = any, V = any> {
           this.onDrag?.(e, this.getEventHandlerData());
         };
         const onDragStop = () => {
+          this.finishDrag();
           element.classList.remove("cursordown");
           document.removeEventListener("touchmove", onMove);
           document.removeEventListener("touchend", onDragStop);
@@ -345,7 +380,7 @@ export class ElementHandler<T = any, U = any, V = any> {
         // To prevent dragging images behavior conflicting.
         e.preventDefault();
         this.removeActiveDragListeners();
-        // Need to be able to not persist everything in the data, causing some lag.
+        this.isDragging = true;
         this.onDragStart?.(e, this.getEventHandlerData());
         element.classList.add("cursordown");
 
@@ -354,6 +389,7 @@ export class ElementHandler<T = any, U = any, V = any> {
           this.onDrag?.(e, this.getEventHandlerData());
         };
         const onMouseUp = () => {
+          this.finishDrag();
           element.classList.remove("cursordown");
           document.removeEventListener("mousemove", onMouseMove);
           document.removeEventListener("mouseup", onMouseUp);
@@ -376,6 +412,113 @@ export class ElementHandler<T = any, U = any, V = any> {
     this.activeDragCleanup?.();
     this.activeDragCleanup = undefined;
     this.element.classList.remove("cursordown");
+  }
+
+  /** Shows a drag step to everyone. Returns false when it must be saved now. */
+  private showUnsaved(write: ElementDataWrite<T>): boolean {
+    if (!this.saveOnRelease || !this.isDragging || !this.liveGesture) {
+      return false;
+    }
+    const next = applyDataWrite(this._data, write);
+    if (!this.liveGesture.update(next)) {
+      // It can't be shown live, so save what's waiting and every step after it.
+      this.saveUnsaved();
+      return false;
+    }
+    this.savedData ??= this._data;
+    // A whole new value replaces everything before it. Functions are kept so
+    // they run on the latest shared data and merge with other people's changes.
+    if (typeof write === "function") {
+      (this.unsavedWrites ??= []).push(write);
+    } else {
+      this.unsavedWrites = [write];
+    }
+    this.stopShowingRemoteDrag();
+    this.__data = next;
+    return true;
+  }
+
+  /** Saves the drag so far. The drag itself can continue. */
+  saveUnsaved(): void {
+    const writes = this.unsavedWrites;
+    if (!writes) return;
+    // Replaying onto the latest saved data keeps other people's changes, and
+    // writing the result once leaves one step of history instead of one per move.
+    let next = clonePlain(this.savedData) as T;
+    for (const write of writes) next = applyDataWrite(next, write);
+    this.unsavedWrites = undefined;
+    this.savedData = undefined;
+    this.onChange(next);
+  }
+
+  private finishDrag(): void {
+    if (!this.isDragging) return;
+    this.isDragging = false;
+    this.saveUnsaved();
+    this.liveGesture?.end();
+  }
+
+  /** Someone else grabbed this element, so this drag stops without saving. */
+  private loseDrag(): void {
+    this.isDragging = false;
+    this.unsavedWrites = undefined;
+    this.liveGesture?.end();
+    this.removeActiveDragListeners();
+  }
+
+  /** Shows someone else's drag, or `undefined` when nobody is dragging. */
+  showRemoteDrag(
+    drag: { data: T; takenFromMe: boolean } | undefined,
+  ): void {
+    if (!drag) {
+      if (!this.remoteDrag) return;
+      if (this.remoteDrag.savedSinceLastStep) {
+        this.settleRemoteDrag();
+      } else {
+        clearTimeout(this.releaseHoldTimer);
+        this.releaseHoldTimer = setTimeout(
+          () => this.settleRemoteDrag(),
+          RELEASE_HOLD_MS,
+        );
+      }
+      return;
+    }
+    if (drag.takenFromMe) this.loseDrag();
+    else if (this.unsavedWrites) return;
+    clearTimeout(this.releaseHoldTimer);
+    this.releaseHoldTimer = undefined;
+    this.savedData ??= this._data;
+    this.remoteDrag = { savedSinceLastStep: false };
+    this.__data = drag.data;
+  }
+
+  private stopShowingRemoteDrag(): void {
+    clearTimeout(this.releaseHoldTimer);
+    this.releaseHoldTimer = undefined;
+    this.remoteDrag = undefined;
+  }
+
+  private settleRemoteDrag(): void {
+    const saved = this.savedData;
+    this.stopShowingRemoteDrag();
+    this.savedData = undefined;
+    if (saved !== undefined) this.__data = saved;
+  }
+
+  /** Takes in saved data from the room, without interrupting a live drag. */
+  applySavedData(data: T): void {
+    if (this.unsavedWrites) {
+      this.savedData = data;
+      return;
+    }
+    if (this.remoteDrag) {
+      this.savedData = data;
+      this.remoteDrag.savedSinceLastStep = true;
+      // The drag already ended and this is the save it was waiting for.
+      if (this.releaseHoldTimer !== undefined) this.settleRemoteDrag();
+      return;
+    }
+    this.__data = data;
   }
 
   get data(): T {
@@ -600,6 +743,7 @@ export class ElementHandler<T = any, U = any, V = any> {
     // Writing shared data from inside a view render is a re-render loop:
     // the write triggers another render, which writes again. Reject it.
     if (this.rejectWriteDuringRender("setData")) return;
+    if (this.showUnsaved(data)) return;
     // The onChange implementation in index.ts understands both forms.
     // Cast is safe because the callee inspects and branches by typeof.
     this.onChange(data as unknown as T);
