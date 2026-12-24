@@ -11,14 +11,19 @@ import {
 import type { ScrapItem } from "@movement/components/ScrapCollage";
 import assert from "node:assert/strict";
 import {
+  changeCollageLink,
   deleteCollage,
+  keepCollageLink,
   listCollages,
   loadCollage,
+  onCollageLinkChanged,
   saveCollage,
+  saveStudioCollage,
 } from "../entrypoints/scraps/collageStore";
 import { isUnreadable } from "../entrypoints/scraps/collageRecord";
 import type {
   CollagePiece,
+  CollagePublication,
   CollageRecord,
 } from "../entrypoints/scraps/collageRecord";
 
@@ -161,7 +166,9 @@ describe("collageStore", () => {
       height: 0.8,
     });
     expect(loaded?.pieces[0].scrap.pageUrl).toBe("https://example.test/a");
-    expect(await (loaded?.preview.drawn ? loaded.preview.image.text() : undefined)).toBe("fake png bytes");
+    expect(
+      await (loaded?.preview.drawn ? loaded.preview.image.text() : undefined),
+    ).toBe("fake png bytes");
   });
 
   it("saves a reopened collage again, picture and all, after its row is replaced", async () => {
@@ -266,7 +273,9 @@ describe("collageStore", () => {
     expect(loaded?.paper).toEqual({ color: "#faf9f6", grain: false });
     expect(loaded?.title).toBe("the one he cares about");
     expect(loaded?.createdAt).toBe(1_700_000_000_000);
-    expect(await (loaded?.preview.drawn ? loaded.preview.image.text() : undefined)).toBe("the original thumbnail");
+    expect(
+      await (loaded?.preview.drawn ? loaded.preview.image.text() : undefined),
+    ).toBe("the original thumbnail");
     expect(loaded?.pieces[0]).toMatchObject({
       x: 125,
       y: 100,
@@ -334,5 +343,64 @@ describe("collageStore", () => {
 
   it("returns an empty list when nothing has been saved", async () => {
     expect(await listCollages()).toEqual([]);
+  });
+});
+
+describe("a link that changes while no studio holds it", () => {
+  const link = (id: string): CollagePublication => ({
+    id,
+    deleteToken: `token-${id}`,
+    sharedAt: 7_000,
+    url: `https://viewer.test/${id}`,
+  });
+
+  it("keeps a late share through the next save of a studio that never heard of it", async () => {
+    await saveCollage(record());
+    expect(await keepCollageLink("collage_1", link("one"))).toBe(true);
+
+    const kept = await saveStudioCollage(record({ title: "edited" }), null);
+
+    expect(kept).toEqual(link("one"));
+    const loaded = await loadCollage("collage_1");
+    expect(loaded?.title).toBe("edited");
+    expect(loaded?.publication).toEqual(link("one"));
+  });
+
+  it("does not bring back a link the studio took down", async () => {
+    await saveCollage(record({ publication: link("one") }));
+    const kept = await saveStudioCollage(record(), "one");
+    expect(kept).toBeUndefined();
+    expect((await loadCollage("collage_1"))?.publication).toBeUndefined();
+  });
+
+  it("says a late share was not kept when its collage is gone or has another link", async () => {
+    expect(await keepCollageLink("collage_1", link("one"))).toBe(false);
+    expect(await loadCollage("collage_1")).toBeNull();
+
+    await saveCollage(record({ publication: link("one") }));
+    expect(await keepCollageLink("collage_1", link("two"))).toBe(false);
+    expect((await loadCollage("collage_1"))?.publication).toEqual(link("one"));
+  });
+
+  it("changes or drops only the link it was asked about, and says so", async () => {
+    await saveCollage(record({ publication: link("one") }));
+    const heard: unknown[] = [];
+    const stop = onCollageLinkChanged((id, next) => heard.push([id, next]));
+
+    await changeCollageLink("collage_1", "two", undefined);
+    expect((await loadCollage("collage_1"))?.publication).toEqual(link("one"));
+
+    const updated = { ...link("one"), contentKey: "new" };
+    await changeCollageLink("collage_1", "one", updated);
+    expect((await loadCollage("collage_1"))?.publication).toEqual(updated);
+
+    await changeCollageLink("collage_1", "one", undefined);
+    expect((await loadCollage("collage_1"))?.publication).toBeUndefined();
+
+    stop();
+    expect(heard).toEqual([
+      ["collage_1", updated],
+      ["collage_1", undefined],
+    ]);
   });
 });

@@ -113,7 +113,13 @@ import {
   type BackLook,
   type CollageBackContent,
 } from "./collageBack";
-import { loadCollage, saveCollage, saveCollagePreview } from "./collageStore";
+import {
+  changeCollageLink,
+  keepCollageLink,
+  onCollageLinkChanged,
+  saveCollagePreview,
+  saveStudioCollage,
+} from "./collageStore";
 import { ScrapTray } from "./ScrapTray";
 import { PieceMaterial } from "./PieceMaterial";
 import {
@@ -135,6 +141,7 @@ import {
   publishCollageCover,
   publishPieceMaterial,
 } from "./publishPieceImages";
+import { deletePublishedCollage } from "./publishCollage";
 import { WORKER_URL } from "@movement/config";
 import { useDarkMode } from "../../utils/useDarkMode";
 import { naturalScrapSize } from "./pieceLettering";
@@ -578,6 +585,8 @@ export function CollageStudio({
   const [publication, setPublication] = useState<
     CollagePublication | undefined
   >(editing?.publication);
+  const publicationRef = useRef(publication);
+  publicationRef.current = publication;
   const sharedWidth = shared?.frame.width;
   const sharedHeight = shared?.frame.height;
   const frame = useMemo(
@@ -742,6 +751,11 @@ export function CollageStudio({
     hasContent: pieces.length > 0 || title.trim().length > 0,
   };
 
+  /** The link this studio took down, which a save must not bring back. */
+  const unsharedIdRef = useRef<string | null>(null);
+  /** Settles once a studio that has closed has stored what it had. */
+  const closedStoreRef = useRef<Promise<void>>(Promise.resolve());
+
   const autosave = useCollageAutosave({
     draft: () => ({
       ...draftRef.current,
@@ -752,7 +766,10 @@ export function CollageStudio({
         frame: formatOf(draftRef.current.record.format),
         pieces: draftRef.current.record.pieces,
       }),
-    store: saveCollage,
+    store: async (record) => {
+      const kept = await saveStudioCollage(record, unsharedIdRef.current);
+      if (kept) setPublication(kept);
+    },
     storePreview: saveCollagePreview,
     onStored: (record) => {
       setChangedAt(record.updatedAt);
@@ -760,7 +777,10 @@ export function CollageStudio({
     },
     startsStored: editing !== null,
     reopening: editing,
-    ...(onClosed ? { onClosed } : {}),
+    onClosed: (stored) => {
+      closedStoreRef.current = stored;
+      onClosed?.(stored);
+    },
     ...(onUnsaved ? { onUnsaved } : {}),
     ...(autosaveTimers ? { timers: autosaveTimers } : {}),
   });
@@ -822,6 +842,37 @@ export function CollageStudio({
     if (shared) return;
     flush();
   }, [publication?.id, flush, shared]);
+
+  // Sharing, updating or unsharing can finish after the studio that started it
+  // has closed. When the collage is open again by then, this studio follows.
+  useEffect(() => {
+    if (shared) return;
+    return onCollageLinkChanged((id, next) => {
+      if (id !== collageIdRef.current) return;
+      if (!next) unsharedIdRef.current = publicationRef.current?.id ?? null;
+      setPublication(next);
+    });
+  }, [shared]);
+
+  /**
+   * Stores what became of the link once this studio has closed, after its last
+   * save has landed. A new link is taken down again when the collage was
+   * deleted meanwhile or never stored: its delete token would be lost with it,
+   * and nothing could take it down later.
+   */
+  const settleLateLink = async (next: CollagePublication | undefined) => {
+    await closedStoreRef.current;
+    const id = collageIdRef.current;
+    const had = publicationRef.current;
+    if (had) return changeCollageLink(id, had.id, next);
+    if (!next || (await keepCollageLink(id, next))) return;
+    await deletePublishedCollage(WORKER_URL, next);
+  };
+  const noteLateLink = (next: CollagePublication | undefined) => {
+    settleLateLink(next).catch((error: unknown) =>
+      console.warn("[collage publish] could not keep the link:", error),
+    );
+  };
 
   // A shared collage trades edits with everyone else. Pieces this person is
   // dragging, turning, scaling or cutting out go out as a draft others can
@@ -3422,28 +3473,20 @@ export function CollageStudio({
                   changedAt={changedAt}
                   onShared={(next) => {
                     if (!mountedRef.current) {
-                      // The studio closed while the link uploaded: store its
-                      // delete token on the saved collage, or the link could
-                      // never be taken down.
-                      const id = draftRef.current.record.id;
-                      void loadCollage(id)
-                        .then(
-                          (stored) =>
-                            stored &&
-                            saveCollage({ ...stored, publication: next }),
-                        )
-                        .catch((error: unknown) =>
-                          console.warn(
-                            "[collage publish] could not keep the link:",
-                            error,
-                          ),
-                        );
+                      noteLateLink(next);
                       return;
                     }
                     setNotice(null);
                     setPublication(next);
                   }}
-                  onUnshared={() => setPublication(undefined)}
+                  onUnshared={() => {
+                    if (!mountedRef.current) {
+                      noteLateLink(undefined);
+                      return;
+                    }
+                    unsharedIdRef.current = publication?.id ?? null;
+                    setPublication(undefined);
+                  }}
                   onProblem={(text) => setNotice({ tone: "problem", text })}
                 />
               )
