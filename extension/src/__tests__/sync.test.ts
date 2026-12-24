@@ -137,6 +137,33 @@ describe("uploadEvents failures", () => {
     },
   );
 
+  it("splits heavy events over requests the worker accepts", async () => {
+    const icon = `data:image/png;base64,${"é".repeat(700 * 1024)}`;
+    const events = Array.from({ length: 6 }, (_, i) => ({
+      ...makeEvent("https://example.com/"),
+      id: `event-${i}`,
+      type: "navigation",
+      data: { event: "focus", favicon_url: icon },
+    })) as CollectionEvent[];
+    const sent: { events: CollectionEvent[] }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        const body = init.body as string;
+        expect(new TextEncoder().encode(body).byteLength).toBeLessThan(
+          5 * 1024 * 1024,
+        );
+        sent.push(JSON.parse(body));
+        return new Response("{}", { status: 200 });
+      }),
+    );
+
+    await uploadEvents(events);
+
+    expect(sent).toHaveLength(3);
+    expect(sent.flatMap((body) => body.events)).toEqual(events);
+  });
+
   it("gives up on an upload that is never answered so the batch is retried", async () => {
     const giveUp = new AbortController();
     vi.spyOn(AbortSignal, "timeout").mockReturnValue(giveUp.signal);

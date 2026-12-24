@@ -46,6 +46,36 @@ const UPLOAD_TIMEOUT_MS = 60_000;
 const UPLOAD_TIMEOUT_MS = 2 * 60 * 1000;
 
 /**
+ * Most bytes sent in one request, under the worker's 5 MB cap. The worker
+ * refuses a larger body whole. Sites that put a picture in their icon's
+ * address make some navigation events far heavier than usual.
+ */
+const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
+
+/** The events as request bodies that each fit; an event too large on its own goes alone. */
+function uploadBodies(
+  events: CollectionEvent[],
+): { count: number; body: string }[] {
+  const encoder = new TextEncoder();
+  const batches: string[][] = [];
+  let bytes = 0;
+  for (const event of events) {
+    const text = JSON.stringify(event);
+    const size = encoder.encode(text).byteLength;
+    if (batches.length === 0 || bytes + size > MAX_UPLOAD_BYTES) {
+      batches.push([]);
+      bytes = 0;
+    }
+    batches[batches.length - 1].push(text);
+    bytes += size;
+  }
+  return batches.map((batch) => ({
+    count: batch.length,
+    body: `{"events":[${batch.join(',')}]}`,
+  }));
+}
+
+/**
  * Upload events to Cloudflare Worker API
  * 
  * The ingest endpoint is public (no auth required) because extension code is
@@ -62,8 +92,14 @@ export async function uploadEvents(events: CollectionEvent[]): Promise<void> {
     return;
   }
 
-  const sanitizedEvents = sanitizeForUpload(events);
+  // A later request that fails throws, and the whole batch is sent again; the
+  // server ignores the events it already has.
+  for (const { count, body } of uploadBodies(sanitizeForUpload(events))) {
+    await uploadBody(count, body);
+  }
+}
 
+async function uploadBody(count: number, body: string): Promise<void> {
   let response: Response;
   try {
     response = await fetch(`${WORKER_URL}/events`, {
@@ -71,7 +107,7 @@ export async function uploadEvents(events: CollectionEvent[]): Promise<void> {
       headers: {
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ events: sanitizedEvents }),
+      body,
       signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
     });
   } catch (error) {
@@ -88,7 +124,7 @@ export async function uploadEvents(events: CollectionEvent[]): Promise<void> {
       // the failure. Returning lets the caller settle it: the events stay in
       // local history and are not sent again.
       console.warn(
-        `[Sync] Worker rejected ${events.length} events (${response.status}); keeping them local only:`,
+        `[Sync] Worker rejected ${count} events (${response.status}); keeping them local only:`,
         errorText,
       );
       return;
