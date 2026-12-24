@@ -8,7 +8,7 @@ import { loadParticipantColors } from '../lib/participantColors';
 import { getEarlierEventFilter } from '../lib/eventCursorFilter';
 import { parseOptionalIsoDate, parseOptionalPositiveInt } from '../lib/requestInput';
 import { parseUrlHashes } from '../../../src/utils/pageEventUrls';
-import { sanitizePublicUrl } from '../lib/publicUrl';
+import { sanitizePublicFaviconUrl, sanitizePublicUrl } from '../lib/publicUrl';
 import {
   buildPageRef,
   canonicalizeUrl,
@@ -325,8 +325,9 @@ export async function loadRecentEvents(
 const PUBLIC_URL_DATA_KEYS = ['url', 'from_url', 'canonical_url', 'favicon_url'];
 
 /**
- * An event as GET /events/recent may show it to anyone: every URL cleaned
- * with sanitizePublicUrl (no query string, fragment, or credentials), and the
+ * An event as GET /events/recent may show it to anyone: every page URL cleaned
+ * with sanitizePublicUrl (no query string, fragment, or credentials), favicon
+ * links with sanitizePublicFaviconUrl (query kept so icons load), and the
  * page-controlled popstate `state` dropped. Stored rows keep the full URLs,
  * which only the participant's own signed restore returns.
  */
@@ -346,7 +347,10 @@ export function toPublicEvent(event: CollectionEvent): CollectionEvent {
     data = rest;
     for (const key of PUBLIC_URL_DATA_KEYS) {
       if (!(key in rest)) continue;
-      const cleaned = sanitizePublicUrl(rest[key]);
+      const cleaned =
+        key === 'favicon_url'
+          ? sanitizePublicFaviconUrl(rest[key])
+          : sanitizePublicUrl(rest[key]);
       if (cleaned) rest[key] = cleaned;
       else delete rest[key];
     }

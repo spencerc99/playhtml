@@ -1,8 +1,8 @@
 // ABOUTME: Tests the URL cleaning shared by the live stream and GET /events/recent.
-// ABOUTME: Covers dropped query strings, fragments, and credentials, and the YouTube video id.
+// ABOUTME: Covers dropped query strings, fragments, and credentials, the YouTube video id, and favicon links.
 
 import { describe, expect, it } from 'vitest';
-import { sanitizePublicUrl } from '../lib/publicUrl';
+import { sanitizePublicFaviconUrl, sanitizePublicUrl } from '../lib/publicUrl';
 
 describe('sanitizePublicUrl', () => {
   it.each([
@@ -23,5 +23,27 @@ describe('sanitizePublicUrl', () => {
     expect(sanitizePublicUrl(undefined)).toBeUndefined();
     expect(sanitizePublicUrl(42)).toBeUndefined();
     expect(sanitizePublicUrl('not a url')).toBeUndefined();
+  });
+});
+
+describe('sanitizePublicFaviconUrl', () => {
+  it.each([
+    [
+      'https://www.notion.so/image/https%3A%2F%2Fexample.com%2Ficon.png?table=block&id=abc&width=32',
+      'https://www.notion.so/image/https%3A%2F%2Fexample.com%2Ficon.png?table=block&id=abc&width=32',
+    ],
+    ['https://cdn.example.com/favicon.ico?v=3#frag', 'https://cdn.example.com/favicon.ico?v=3'],
+    ['https://user:pass@cdn.example.com/favicon.ico?v=3', 'https://cdn.example.com/favicon.ico?v=3'],
+    [
+      "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'><path fill='#f00'/></svg>",
+      "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'><path fill='#f00'/></svg>",
+    ],
+  ])('keeps the query string of %s', (input, expected) => {
+    expect(sanitizePublicFaviconUrl(input)).toBe(expected);
+  });
+
+  it('returns undefined for non-strings and unparseable URLs', () => {
+    expect(sanitizePublicFaviconUrl(null)).toBeUndefined();
+    expect(sanitizePublicFaviconUrl('not a url')).toBeUndefined();
   });
 });
