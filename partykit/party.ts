@@ -18,7 +18,13 @@ import {
   replaceDocFromSnapshot,
   setDocResetEpoch,
   getDocResetEpoch,
+  REPLACE_DOC_ORIGIN,
 } from "./docUtils";
+import {
+  startWithCoalescedBroadcasts,
+  type BroadcastCoalescer,
+} from "./broadcastCoalescer";
+import { DOCUMENT_VERSION_COLUMN, RoomDocumentCopy } from "./roomDocumentCopy";
 import {
   createAdminSnapshotFromPlayData,
   resolveRoomResetEpoch,
@@ -38,6 +44,7 @@ import {
   DEFAULT_QUARANTINE_FAILURE_THRESHOLD,
   DEFAULT_FAILURE_BACKOFF_MS,
   DEFAULT_FAILURE_BACKOFF_MAX_MS,
+  DEFAULT_DOCUMENT_COPY_LOOKUP_TIMEOUT_MS,
   DEFAULT_SUPABASE_LOAD_ATTEMPTS,
   DEFAULT_SUPABASE_LOAD_RETRY_DELAY_MS,
   DEFAULT_SUPABASE_LOAD_TIMEOUT_MS,
@@ -99,6 +106,8 @@ import {
   isDocumentChangeMessage,
   isResetEpochStale,
   parseClientResetEpoch,
+  createSyncStep2Message,
+  readSyncStep1StateVectorSize,
 } from "./resetEpochPolicy";
 import { BridgeHealth } from "./bridgeHealth";
 import { collectChangedPlayElementIds, touchesAny } from "./bridgeDirty";
@@ -119,6 +128,7 @@ import {
   formatPersistenceFailureLog,
   getErrorMessage,
   retryWithinTimeout,
+  withTimeout,
   type PersistenceMode,
 } from "./persistenceMode";
 import { getConnectionCloseDiagnostic } from "./connectionDiagnostics";
@@ -131,6 +141,7 @@ const ACCEPTED_RESET_EPOCH_STATE_KEY = "__playhtmlAcceptedResetEpoch";
 const MESSAGE_LIMIT_STATE_KEY = "__playhtmlMessageLimit";
 const CONNECTION_OPENED_AT_STATE_KEY = "__playhtmlConnectionOpenedAt";
 const CONNECTION_ADMISSION_STATE_KEY = "__playhtmlAdmission";
+const SENT_DOCUMENT_RESET_EPOCH_STATE_KEY = "__playhtmlSentDocumentResetEpoch";
 
 // "pending": opened with a stale reset epoch, waiting for its first sync
 // message to show whether it carries document history.
@@ -141,6 +152,7 @@ type ConnectionAdmission = "pending" | "held";
 type PartyServerConnectionState = Record<string, unknown> & {
   [ACCEPTED_RESET_EPOCH_STATE_KEY]?: number | null;
   [CONNECTION_ADMISSION_STATE_KEY]?: ConnectionAdmission;
+  [SENT_DOCUMENT_RESET_EPOCH_STATE_KEY]?: number | null;
   [MESSAGE_LIMIT_STATE_KEY]?: MessageLimitState;
   [CONNECTION_OPENED_AT_STATE_KEY]?: number;
 };
@@ -256,6 +268,10 @@ export class PartyServer extends YServer {
   // Request URLs of pending connections, needed to finish admitting them. Lost
   // on hibernation, which only drops the URL-declared sharing parameters.
   private pendingConnectionUrls = new Map<string, string>();
+  // Connections that were sent the whole document as they connected and have
+  // not asked for it yet, with the state vector it was sent at. Lost on
+  // hibernation, which only sends the document once more.
+  private sentDocumentOnConnect = new Map<string, Uint8Array>();
   private lastKnownDocumentBytes = 0;
   private hasWarnedDocumentSize = false;
 
@@ -270,6 +286,7 @@ export class PartyServer extends YServer {
   // Tracks the two startup phases separately because a deferred room hydrates
   // after the platform's one-time onStart hook has already returned.
   private realtimeSyncStarted = false;
+  private broadcastCoalescer: BroadcastCoalescer | null = null;
   private documentLoadCompleted = false;
 
   // Pending bridge flush timer — batches bridge fan-out across rapid updates
@@ -375,8 +392,22 @@ export class PartyServer extends YServer {
 
   private async startRealtimeSync(): Promise<void> {
     if (this.realtimeSyncStarted) return;
-    await super.onStart();
+    this.broadcastCoalescer = await startWithCoalescedBroadcasts(
+      this.document,
+      () => super.onStart(),
+      { replaceOrigin: REPLACE_DOC_ORIGIN }
+    );
     this.realtimeSyncStarted = true;
+  }
+
+  // Edits made before a custom message must reach people before it does. A
+  // room-reset in particular tells them to drop the history those edits are in.
+  override broadcastCustomMessage(
+    message: string,
+    excludeConnection?: Party.Connection
+  ): void {
+    this.broadcastCoalescer?.flush();
+    super.broadcastCustomMessage(message, excludeConnection);
   }
 
   private async completeRoomStartup(): Promise<void> {
@@ -624,6 +655,13 @@ export class PartyServer extends YServer {
     });
 
     return { violation: decision.violation };
+  }
+
+  private getDocumentCopyLookupTimeoutMs(): number {
+    return readPositiveNumberEnv(
+      "DOCUMENT_COPY_LOOKUP_TIMEOUT_MS",
+      DEFAULT_DOCUMENT_COPY_LOOKUP_TIMEOUT_MS
+    );
   }
 
   private getSupabaseLoadTimeoutMs(): number {
@@ -930,19 +968,84 @@ export class PartyServer extends YServer {
   ): Promise<void> {
     this.assertDocumentSaveAllowed(options);
 
-    const { error } = await supabase.from("documents").upsert(
-      {
-        name: this.name,
-        document: documentBase64,
-      },
-      { onConflict: "name" }
-    );
+    const { data, error } = await supabase
+      .from("documents")
+      .upsert(
+        {
+          name: this.name,
+          document: documentBase64,
+        },
+        { onConflict: "name" }
+      )
+      .select(DOCUMENT_VERSION_COLUMN)
+      .single();
 
     if (error) {
       throw new Error(error.message);
     }
 
     this.markDocumentPersisted(documentBase64);
+    await this.updateDocumentCopy(documentBase64, data.version);
+  }
+
+  // The copy only makes waking faster. The database already has the document,
+  // so a failure here must not turn a finished save or load into a failed one.
+  private async updateDocumentCopy(
+    documentBase64: string,
+    version: string
+  ): Promise<void> {
+    try {
+      await new RoomDocumentCopy(this.ctx.storage).write(
+        documentBase64,
+        version
+      );
+    } catch (error) {
+      console.warn(
+        `[PartyServer] Could not update the stored document copy for room=${this.name}: ${getErrorMessage(error)}`
+      );
+    }
+  }
+
+  // An error or a slow answer only means the document gets downloaded. It must
+  // not use up the download's own time and retries.
+  private async findCurrentDocumentCopy(): Promise<string | null> {
+    const timeoutMs = this.getDocumentCopyLookupTimeoutMs();
+    try {
+      return await withTimeout(
+        (signal) => this.readCurrentDocumentCopy(signal),
+        {
+          timeoutMs,
+          errorMessage: `Document copy lookup timed out after ${timeoutMs}ms`,
+        }
+      );
+    } catch (error) {
+      console.warn(
+        `[PartyServer] Could not use the stored document copy for room=${this.name}, downloading instead: ${getErrorMessage(error)}`
+      );
+      return null;
+    }
+  }
+
+  // Returns the stored copy when the database still has the version it was made
+  // from, and null when the document has to be downloaded.
+  private async readCurrentDocumentCopy(
+    signal: AbortSignal
+  ): Promise<string | null> {
+    const copy = new RoomDocumentCopy(this.ctx.storage);
+    const version = await copy.getVersion();
+    if (version === null) return null;
+
+    const [row, documentBase64] = await Promise.all([
+      supabase
+        .from("documents")
+        .select(DOCUMENT_VERSION_COLUMN)
+        .eq("name", this.name)
+        .abortSignal(signal)
+        .maybeSingle(),
+      copy.read(),
+    ]);
+    if (row.error) throw new Error(row.error.message);
+    return row.data?.version === version ? documentBase64 : null;
   }
 
   private assertDocumentSaveAllowed(options: SaveDocumentOptions): void {
@@ -1932,6 +2035,7 @@ export class PartyServer extends YServer {
     const clientResetEpoch = parseClientResetEpoch(
       url.searchParams.get("clientResetEpoch")
     );
+    const needsDocument = url.searchParams.get("needsDocument") === "1";
     let serverResetEpoch: number | null;
 
     try {
@@ -1952,10 +2056,83 @@ export class PartyServer extends YServer {
       // admitted or held (see getHeldConnectionMessageDecision).
       this.setConnectionAdmission(connection, "pending");
       this.pendingConnectionUrls.set(connectionId, ctx.request.url);
+      // Still pending even if it says it has nothing: another tab can hand it
+      // old history before its first message.
+      if (needsDocument) {
+        this.sendDocumentOnConnect(connection, serverResetEpoch);
+      }
       return;
     }
 
     await this.admitConnection(connection, ctx, serverResetEpoch);
+    if (needsDocument) {
+      this.sendDocumentOnConnect(connection, serverResetEpoch);
+    }
+  }
+
+  // A client that says it has nothing gets the document with the connection,
+  // rather than a round trip later when its request for it arrives.
+  private sendDocumentOnConnect(
+    connection: Party.Connection,
+    resetEpoch: number | null
+  ): void {
+    // A reset sets the new epoch before it replaces the live document, so the
+    // two may not match right now. The client's own request gets the answer.
+    if (this.documentMaintenanceInProgress) return;
+
+    // Kept with the socket so it survives hibernation.
+    const documentConnection =
+      connection as Party.Connection<PartyServerConnectionState>;
+    documentConnection.setState((previousState) => ({
+      ...previousState,
+      [SENT_DOCUMENT_RESET_EPOCH_STATE_KEY]: resetEpoch,
+    }));
+    connection.send(
+      createSyncStep2Message(Y.encodeStateAsUpdate(this.document))
+    );
+    this.sentDocumentOnConnect.set(
+      connection.id,
+      Y.encodeStateVector(this.document)
+    );
+  }
+
+  // True when the room was reset after this connection was sent the document.
+  // Its first sync message can still look empty, because the client may have
+  // encoded it before that document arrived.
+  private wasSentDocumentBeforeReset(
+    connection: Party.Connection,
+    serverResetEpoch: number | null
+  ): boolean {
+    const sentResetEpoch = (
+      connection as Party.Connection<PartyServerConnectionState>
+    ).state?.[SENT_DOCUMENT_RESET_EPOCH_STATE_KEY];
+    return (
+      sentResetEpoch !== undefined &&
+      this.isEpochStale(sentResetEpoch, serverResetEpoch)
+    );
+  }
+
+  // Answers a client's request for the document when it was already sent one.
+  // Returns true when the request was answered here.
+  private answerWithChangesSinceConnect(
+    connection: Party.Connection,
+    message: Party.WSMessage,
+    wasPending: boolean
+  ): boolean {
+    const sentAt = this.sentDocumentOnConnect.get(connection.id);
+    if (sentAt === undefined) return false;
+    const stateVectorSize = readSyncStep1StateVectorSize(message);
+    if (stateVectorSize === null) return false;
+
+    this.sentDocumentOnConnect.delete(connection.id);
+    if (stateVectorSize !== 0) return false;
+    // A pending connection was left out of every broadcast since.
+    if (wasPending) {
+      connection.send(
+        createSyncStep2Message(Y.encodeStateAsUpdate(this.document, sentAt))
+      );
+    }
+    return true;
   }
 
   // Resolves a pending connection from its first message. Returns true when
@@ -1968,7 +2145,10 @@ export class PartyServer extends YServer {
     if (decision === "wait") return true;
 
     const serverResetEpoch = await this.getResetEpoch();
-    if (decision === "reject") {
+    if (
+      decision === "reject" ||
+      this.wasSentDocumentBeforeReset(connection, serverResetEpoch)
+    ) {
       if (serverResetEpoch === null) {
         throw new Error(
           `[PartyServer] Pending connection ${connection.id} has no room reset epoch to hold it against`
@@ -2100,6 +2280,16 @@ export class PartyServer extends YServer {
       return;
     }
 
+    if (
+      this.answerWithChangesSinceConnect(
+        connection,
+        message,
+        admission === "pending"
+      )
+    ) {
+      return;
+    }
+
     await super.onMessage(connection, message);
   }
 
@@ -2120,6 +2310,8 @@ export class PartyServer extends YServer {
     if (closeDiagnostic) {
       console.warn(closeDiagnostic);
     }
+
+    this.sentDocumentOnConnect.delete(connection.id);
 
     try {
       await super.onClose(connection, code, reason, wasClean);
@@ -2201,46 +2393,59 @@ export class PartyServer extends YServer {
     // increment survives and the next start counts it.
     const loadAttempts = await this.circuitBreaker.beginRiskyOperation("load");
 
-    // Load the document from Supabase on first connection
+    // Skipped after a failed load, in case the copy is what failed.
+    const copiedDocument =
+      loadAttempts === 1 ? await this.findCurrentDocumentCopy() : null;
+
+    // Otherwise load the document from Supabase, with its full time and retries
     const timeoutMs = this.getSupabaseLoadTimeoutMs();
     const attempts = this.getSupabaseLoadAttempts();
     const retryDelayMs = this.getSupabaseLoadRetryDelayMs();
     const loadStartedAt = Date.now();
     let successfulAttempt = 1;
     let successfulAttemptElapsedMs = 0;
-    const result = await retryWithinTimeout(
-      async (signal, attempt) => {
-        const attemptStartedAt = Date.now();
-        successfulAttempt = attempt;
-        const queryResult = await supabase
-          .from("documents")
-          .select("document")
-          .eq("name", this.name)
-          .abortSignal(signal)
-          .maybeSingle();
-        successfulAttemptElapsedMs = Date.now() - attemptStartedAt;
-        if (queryResult.error) {
-          throw new Error(queryResult.error.message);
-        }
-        return queryResult;
-      },
-      {
-        attempts,
-        timeoutMs,
-        retryDelayMs,
-        errorMessage: `Supabase document load timed out after ${timeoutMs}ms`,
-        onRetry: ({ attempt, elapsedMs, retryAfterMs, error }) => {
-          const timing = elapsedMs >= 1000 ? ` after ${elapsedMs}ms` : "";
-          console.warn(
-            `[PartyServer] Supabase document load attempt ${attempt}/${attempts} failed${timing} for room=${this.name}; ` +
-              `retrying in ${retryAfterMs}ms: ${getErrorMessage(error)}`
-          );
+    let downloadedVersion: string | null = null;
+    const downloadDocument = () =>
+      retryWithinTimeout(
+        async (signal, attempt) => {
+          const attemptStartedAt = Date.now();
+          successfulAttempt = attempt;
+          const queryResult = await supabase
+            .from("documents")
+            .select(`document, ${DOCUMENT_VERSION_COLUMN}`)
+            .eq("name", this.name)
+            .abortSignal(signal)
+            .maybeSingle();
+          successfulAttemptElapsedMs = Date.now() - attemptStartedAt;
+          if (queryResult.error) {
+            throw new Error(queryResult.error.message);
+          }
+          if (queryResult.data) {
+            downloadedVersion = queryResult.data.version;
+          }
+          return { data: queryResult.data };
         },
-      }
-    ).catch((error) => {
-      this.enterTransientPersistenceMode(error);
-      return null;
-    });
+        {
+          attempts,
+          timeoutMs,
+          retryDelayMs,
+          errorMessage: `Supabase document load timed out after ${timeoutMs}ms`,
+          onRetry: ({ attempt, elapsedMs, retryAfterMs, error }) => {
+            const timing = elapsedMs >= 1000 ? ` after ${elapsedMs}ms` : "";
+            console.warn(
+              `[PartyServer] Supabase document load attempt ${attempt}/${attempts} failed${timing} for room=${this.name}; ` +
+                `retrying in ${retryAfterMs}ms: ${getErrorMessage(error)}`
+            );
+          },
+        }
+      ).catch((error) => {
+        this.enterTransientPersistenceMode(error);
+        return null;
+      });
+    const result =
+      copiedDocument !== null
+        ? { data: { document: copiedDocument } }
+        : await downloadDocument();
 
     if (result === null) {
       await this.schedulePersistenceRecovery(loadAttempts);
@@ -2287,6 +2492,9 @@ export class PartyServer extends YServer {
       }
 
       this.markDocumentPersisted(result.data.document);
+      if (downloadedVersion !== null) {
+        await this.updateDocumentCopy(result.data.document, downloadedVersion);
+      }
     }
 
     const persistenceRecoveryPending =

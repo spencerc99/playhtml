@@ -1068,6 +1068,9 @@ function buildMainProvider(args: {
     discoveredSharedReferences.add(referenceKey);
   });
 
+  // Settle the stored epoch now, while the doc is still empty, so a reconnect
+  // never adopts an epoch another tab stored later (see resetEpochByRoom).
+  getResetEpochForRoom(room);
   // Resolved before every connect and reconnect, so a reconnect after a
   // room-reset or reset-epoch notice always carries the latest epoch.
   const params = () => {
@@ -1077,6 +1080,9 @@ function buildMainProvider(args: {
       sharedReferences: JSON.stringify(sharedReferences),
       clientResetEpoch:
         clientResetEpoch !== null ? String(clientResetEpoch) : null,
+      // Asks the server to send the document as part of connecting. A
+      // reconnect already has most of it and only asks for what it missed.
+      needsDocument: doc.store.clients.size === 0 ? "1" : null,
     };
   };
 
@@ -1313,15 +1319,19 @@ function buildCursors(args: {
 
 // The in-memory copy is authoritative for this page. localStorage only carries
 // the epoch across page loads and may be unavailable (blocked storage, quota).
-const resetEpochByRoom = new Map<string, number>();
+// localStorage is read once per room, before this page holds any of the room's
+// history, and the result is kept even when it is "no epoch". Re-reading later
+// would let this page pick up a newer epoch that another tab stored after a
+// room-reset this page missed, and reconnect its pre-reset history under that
+// epoch, which the server admits and merges back into the compacted room.
+const resetEpochByRoom = new Map<string, number | null>();
 
 function getResetEpochStorageKey(room: string): string {
   return `playhtml_resetEpoch_${room}`;
 }
 
 function getResetEpochForRoom(room: string): number | null {
-  const known = resetEpochByRoom.get(room);
-  if (known !== undefined) return known;
+  if (resetEpochByRoom.has(room)) return resetEpochByRoom.get(room) ?? null;
 
   let stored: string | null = null;
   try {
@@ -1330,14 +1340,14 @@ function getResetEpochForRoom(room: string): number | null {
     console.warn("[PLAYHTML] Could not read the stored room reset epoch", error);
   }
   const parsed = stored === null ? NaN : Number(stored);
-  if (!Number.isFinite(parsed)) return null;
-  resetEpochByRoom.set(room, parsed);
-  return parsed;
+  const epoch = Number.isFinite(parsed) ? parsed : null;
+  resetEpochByRoom.set(room, epoch);
+  return epoch;
 }
 
 function storeResetEpochForRoom(room: string, resetEpoch: number): void {
   const known = resetEpochByRoom.get(room);
-  if (known !== undefined && known >= resetEpoch) return;
+  if (known !== undefined && known !== null && known >= resetEpoch) return;
   resetEpochByRoom.set(room, resetEpoch);
   try {
     localStorage.setItem(getResetEpochStorageKey(room), String(resetEpoch));
@@ -2567,6 +2577,8 @@ export async function resetPlayHTML(): Promise<void> {
   cursorPresenceHub.subscribers.clear();
   roomResetPromise = null;
   pendingRoomResetEpoch = null;
+  // The next init starts from an empty doc, so it may read stored epochs again.
+  resetEpochByRoom.clear();
   configuredOptions = null;
 }
 

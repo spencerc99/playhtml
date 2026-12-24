@@ -474,9 +474,10 @@ export default defineBackground(() => {
   // false in extensions regardless of actual protection status (known
   // Chromium issue #357622670), so it's a misleading signal to rely on.
 
-  // Opt-in: send new browser tabs to the walking record instead of the
-  // default new tab page. Off unless the user turns it on.
-  initNewTabTakeover()
+  // Chromium opt-in: send new browser tabs to the walking record instead of
+  // the default new tab page. Firefox declares the walking record as its new
+  // tab in the manifest, so redirecting there would only fight it.
+  if (!import.meta.env.FIREFOX) initNewTabTakeover()
   initSlowModeInterception()
 
   // Forward the manifest "open-inventory" command to the active tab's content script.
@@ -1430,6 +1431,13 @@ export default defineBackground(() => {
             await browser.runtime
               .sendMessage({ type: 'SCRAP_PHOTOS_UPDATED' })
               .catch(() => {})
+          }
+          // The imported person's color and beta features apply right away
+          // instead of on the next hourly refresh.
+          if (message.becameYou) {
+            initializeIdentityServices().catch((e) =>
+              console.warn('[Background] refreshing the imported identity failed:', e),
+            )
           }
           reply({ success: true })
         } catch (e) {
