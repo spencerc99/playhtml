@@ -71,6 +71,9 @@ export interface FollowState {
 }
 
 const HINT_DISMISS_MS = 4000;
+// How close someone's cursor has to be to offer following them.
+const NEARBY_PX = 250;
+const NEARBY_CHECK_MS = 200;
 
 const FOLLOW_TARGET_KEY = "playhtml-follow-target";
 
@@ -119,7 +122,8 @@ export class FollowManager {
   private followState: FollowState | null = null;
   private hintElement: HTMLElement | null = null;
   private hintTrackingRaf: number | null = null;
-  private nearbyCursors = new Map<string, { color: string; dist: number }>();
+  // Our own cursor in the viewport; null until the mouse first moves here.
+  private mouse: { x: number; y: number } | null = null;
   private hintTimeout: ReturnType<typeof setTimeout> | null = null;
   private nearestTarget: { publicKey: string; color: string } | null = null;
   private cleanups: (() => void)[] = [];
@@ -195,6 +199,19 @@ export class FollowManager {
       document.removeEventListener("keydown", onKeyDown),
     );
 
+    const onMouseMove = (e: MouseEvent) => {
+      this.mouse = { x: e.clientX, y: e.clientY };
+    };
+    window.addEventListener("mousemove", onMouseMove, { passive: true });
+    const nearbyInterval = setInterval(
+      () => this.updateNearest(),
+      NEARBY_CHECK_MS,
+    );
+    this.cleanups.push(() => {
+      window.removeEventListener("mousemove", onMouseMove);
+      clearInterval(nearbyInterval);
+    });
+
     this.watchForFollowers();
 
     const onFollowPeer = (e: Event) => {
@@ -213,61 +230,44 @@ export class FollowManager {
     });
   }
 
-  // Called by cursor options onProximityEntered
-  onProximityEntered(
-    identity: any,
-    positions?: { ours: { x: number; y: number }; theirs: { x: number; y: number } },
-  ): void {
+  // Reads where everyone is right now instead of waiting to be told that
+  // someone came near, so it can't miss a person who was already close when the
+  // page loaded, when a follow ended, or when a redirect changed rooms.
+  private findNearest(): {
+    publicKey: string;
+    color: string;
+    x: number;
+    y: number;
+  } | null {
+    if (!this.mouse) return null;
+    let nearest = null;
+    let nearestDistance = NEARBY_PX;
+    for (const [publicKey, person] of this.presence.getPresences()) {
+      if (person.isMe || !person.cursor) continue;
+      // Presence cursors are already relative to our viewport.
+      const { x, y } = person.cursor;
+      const distance = Math.hypot(x - this.mouse.x, y - this.mouse.y);
+      if (distance >= nearestDistance) continue;
+      nearestDistance = distance;
+      const color =
+        person.playerIdentity?.playerStyle?.colorPalette?.[0] ?? "#4a9a8a";
+      nearest = { publicKey, color, x, y };
+    }
+    return nearest;
+  }
+
+  private updateNearest(): void {
     if (this.followState) return;
-    const publicKey = identity?.publicKey;
-    const color = identity?.playerStyle?.colorPalette?.[0] ?? "#4a9a8a";
-    if (!publicKey) return;
-
-    // Track all nearby cursors, pick the closest
-    const dist = positions
-      ? Math.sqrt(
-          (positions.ours.x - positions.theirs.x) ** 2 +
-          (positions.ours.y - positions.theirs.y) ** 2,
-        )
-      : Infinity;
-
-    this.nearbyCursors.set(publicKey, { color, dist });
-    this.updateNearestAndHint(positions);
-  }
-
-  // Called by cursor options onProximityLeft (receives stableId which equals publicKey)
-  onProximityLeft(publicKey: string): void {
-    this.nearbyCursors.delete(publicKey);
-    if (this.nearestTarget?.publicKey === publicKey) {
-      this.updateNearestAndHint();
-    }
-  }
-
-  private updateNearestAndHint(
-    positions?: { ours: { x: number; y: number }; theirs: { x: number; y: number } },
-  ): void {
-    // Find the closest nearby cursor
-    let closest: { publicKey: string; color: string; dist: number } | null = null;
-    for (const [key, val] of this.nearbyCursors) {
-      if (!closest || val.dist < closest.dist) {
-        closest = { publicKey: key, color: val.color, dist: val.dist };
-      }
-    }
-
-    if (!closest) {
-      this.nearestTarget = null;
-      this.removeHint();
-      return;
-    }
-
-    this.nearestTarget = { publicKey: closest.publicKey, color: closest.color };
-
-    // Convert document coords to viewport coords for the fixed-position hint
-    const hintX = positions ? positions.theirs.x - window.scrollX : window.innerWidth / 2;
-    const hintY = positions ? positions.theirs.y - window.scrollY : window.innerHeight / 2;
+    const nearest = this.findNearest();
+    // Offer once each time someone comes near, not again until they've left.
+    const isNew = nearest?.publicKey !== this.nearestTarget?.publicKey;
+    this.nearestTarget = nearest;
+    if (!isNew) return;
+    this.removeHint();
     // Phones have no f key; tapping the cursor offers Follow instead.
-    if (isPhone()) return;
-    this.showHint(hintX, hintY, closest.color);
+    if (nearest && !isPhone()) {
+      this.showHint(nearest.x, nearest.y, nearest.color);
+    }
   }
 
   destroy(): void {
@@ -320,9 +320,11 @@ export class FollowManager {
       this.unfollow();
       return;
     }
-    if (this.nearestTarget) {
+    const nearest = this.findNearest();
+    if (nearest) {
       this.removeHint();
-      this.follow(this.nearestTarget.publicKey, this.nearestTarget.color);
+      this.nearestTarget = nearest;
+      this.follow(nearest.publicKey, nearest.color);
     }
   }
 
@@ -412,11 +414,9 @@ export class FollowManager {
       const target = presences.get(this.nearestTarget.publicKey);
       if (!target?.cursor) return;
 
-      // Convert document coords to viewport coords
-      const viewX = target.cursor.x - window.scrollX;
-      const viewY = target.cursor.y - window.scrollY;
-      const cx = Math.max(10, Math.min(window.innerWidth - 160, viewX + 20));
-      const cy = Math.max(10, Math.min(window.innerHeight - 40, viewY - 30));
+      const { x, y } = target.cursor;
+      const cx = Math.max(10, Math.min(window.innerWidth - 160, x + 20));
+      const cy = Math.max(10, Math.min(window.innerHeight - 40, y - 30));
       this.hintElement!.style.left = `${cx}px`;
       this.hintElement!.style.top = `${cy}px`;
     };
@@ -557,11 +557,13 @@ export class FollowManager {
   // --- Scroll tether ---
 
   private startScrollTether(): void {
-    let programmaticScroll = false;
+    // Where we last scrolled to. Scroll events arrive a frame late, so this is
+    // how to tell our own scrolling from theirs.
+    let tetheredScrollY: number | null = null;
     let lastTargetY: number | null = null;
 
     const onScroll = () => {
-      if (programmaticScroll) return;
+      if (window.scrollY === tetheredScrollY) return;
       // Follower scrolled manually — pause until followed cursor moves
       this.userOverrideUntil = Date.now() + 60000;
     };
@@ -577,10 +579,12 @@ export class FollowManager {
       const target = presences.get(this.followState.targetPublicKey);
       if (!target?.cursor) return;
 
-      const targetY = target.cursor.y;
+      // Presence cursors are relative to our viewport, so add our scroll to
+      // get where they are on the page, which our own scrolling doesn't change.
+      const targetClientY = target.cursor.y;
+      const targetY = targetClientY + window.scrollY;
 
       // Update off-screen indicator for the followed cursor
-      const targetClientY = targetY - window.scrollY;
       this.offscreenIndicator.update(
         this.followState.targetPublicKey,
         target.cursor.x,
@@ -601,12 +605,11 @@ export class FollowManager {
       const diff = desiredScroll - window.scrollY;
 
       if (Math.abs(diff) > 2) {
-        programmaticScroll = true;
         window.scrollTo({
           top: window.scrollY + diff * 0.15,
           behavior: "instant",
         });
-        requestAnimationFrame(() => { programmaticScroll = false; });
+        tetheredScrollY = window.scrollY;
       }
     };
 
@@ -842,8 +845,7 @@ export class FollowManager {
       presences.forEach((p, id) => {
         if ((p as WikiPresenceView).following === myKey && !p.isMe && p.cursor) {
           const color = p.playerIdentity?.playerStyle?.colorPalette?.[0] ?? "#8a8279";
-          const clientY = p.cursor.y - window.scrollY;
-          this.offscreenIndicator.update(id, p.cursor.x, clientY, color);
+          this.offscreenIndicator.update(id, p.cursor.x, p.cursor.y, color);
         }
       });
     };

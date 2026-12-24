@@ -199,6 +199,107 @@ describe("FollowManager", () => {
     expect(lastFollowing()).toBe("ada");
   });
 
+  describe("pressing F", () => {
+    const pressF = () =>
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "f" }));
+    const moveMouse = (x: number, y: number) =>
+      window.dispatchEvent(
+        new MouseEvent("mousemove", { clientX: x, clientY: y }),
+      );
+    const at = (x: number, y: number) => here({ cursor: { x, y } });
+
+    it("follows the closest person, by where they are now", () => {
+      sessionStorage.clear();
+      manager.init();
+      room.set("ada", at(100, 100));
+      room.set("bo", at(200, 100));
+      moveMouse(110, 100);
+      vi.advanceTimersByTime(1000);
+      room.set("ada", at(300, 100));
+      room.set("bo", at(120, 100));
+      pressF();
+      expect(lastFollowing()).toBe("bo");
+    });
+
+    it("does nothing when nobody is close", () => {
+      sessionStorage.clear();
+      manager.init();
+      room.set("ada", at(900, 100));
+      moveMouse(100, 100);
+      pressF();
+      expect(lastFollowing()).toBeUndefined();
+    });
+
+    it("works again on someone who stayed close while being followed", () => {
+      room.set("ada", at(100, 100));
+      manager.init();
+      moveMouse(110, 100);
+      vi.advanceTimersByTime(1000);
+      pressF();
+      expect(lastFollowing()).toBeNull();
+      vi.advanceTimersByTime(1000);
+      pressF();
+      expect(lastFollowing()).toBe("ada");
+    });
+  });
+
+  describe("on a scrolled page", () => {
+    // Presence cursors move with our scroll, as they do on a real page.
+    const placeOnPage = (pageY: number) =>
+      Object.defineProperty(room.get("ada")!, "cursor", {
+        configurable: true,
+        get: () => ({ x: 100, y: pageY - window.scrollY }),
+      });
+
+    // Browsers report a scroll just before the next frame, not right away.
+    const scrollPageTo = (pageY: number) => {
+      vi.stubGlobal("scrollY", Math.max(0, pageY));
+      setTimeout(() => window.dispatchEvent(new Event("scroll")), 1);
+    };
+
+    beforeEach(() => {
+      vi.stubGlobal("requestAnimationFrame", (tick: () => void) =>
+        setTimeout(tick, 16),
+      );
+      vi.stubGlobal("cancelAnimationFrame", clearTimeout);
+      room.set("ada", here());
+      vi.stubGlobal("scrollY", 0);
+      vi.stubGlobal("scrollTo", ({ top }: ScrollToOptions) => scrollPageTo(top!));
+    });
+    afterEach(() => vi.unstubAllGlobals());
+
+    it("scrolls all the way to the person being followed", () => {
+      placeOnPage(3000);
+      manager.init();
+      vi.advanceTimersByTime(3000);
+      expect(room.get("ada")!.cursor!.y).toBeCloseTo(window.innerHeight / 2, -1);
+    });
+
+    it("lets us scroll away until they move again", () => {
+      placeOnPage(3000);
+      manager.init();
+      vi.advanceTimersByTime(3000);
+      scrollPageTo(500);
+      vi.advanceTimersByTime(3000);
+      expect(window.scrollY).toBe(500);
+      placeOnPage(3100);
+      vi.advanceTimersByTime(3000);
+      expect(room.get("ada")!.cursor!.y).toBeCloseTo(window.innerHeight / 2, -1);
+    });
+
+    it("offers F for someone next to us", () => {
+      sessionStorage.clear();
+      vi.stubGlobal("scrollY", 2000);
+      placeOnPage(2100);
+      manager.init();
+      window.dispatchEvent(
+        new MouseEvent("mousemove", { clientX: 110, clientY: 100 }),
+      );
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "f" }));
+      expect(lastFollowing()).toBe("ada");
+    });
+  });
+
   it("sees a new follower right away", () => {
     sessionStorage.clear();
     manager.init();

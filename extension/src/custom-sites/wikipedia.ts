@@ -379,19 +379,6 @@ export async function initWikipedia(deps: CustomSiteDeps): Promise<() => void> {
   followManager.init();
   cleanups.push(() => followManager.destroy());
 
-  // Wire proximity detection into the cursor client
-  if (deps.cursorClient) {
-    deps.cursorClient.configure({
-      proximityThreshold: 250,
-      onProximityEntered: (identity: any, positions: any) => {
-        followManager.onProximityEntered(identity, positions);
-      },
-      onProximityLeft: (connectionId: string) => {
-        followManager.onProximityLeft(connectionId);
-      },
-    });
-  }
-
   // === Tab-focus dimming for remote cursors ===
   // Broadcast our own focused state so peers can dim our cursor when our tab
   // isn't active. Receive peers' focused state and feed it to a getCursorStyle
