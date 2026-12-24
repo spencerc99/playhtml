@@ -9,6 +9,7 @@ function createDeps(peers: Map<string, { cursor: { x: number; y: number } | null
   const sent: Array<{ channel: string; value: unknown }> = [];
   const presence = {
     getMyIdentity: () => ({ publicKey: "pk_me" }),
+    getPresences: () => new Map(),
     setMyPresence: (channel: string, value: unknown) => {
       sent.push({ channel, value });
     },

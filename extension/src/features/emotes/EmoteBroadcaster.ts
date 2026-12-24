@@ -40,6 +40,11 @@ export class EmoteBroadcaster {
     private presence: PresenceAPI,
     private onEmote: OnEmote,
   ) {
+    // Presence keeps everyone's last emote, so what is there on arrival is old.
+    this.presence.getPresences().forEach((view) => {
+      const raw = (view as Record<string, unknown>)[EMOTE_CHANNEL];
+      if (isEmoteBroadcast(raw)) this.seenIds.add(raw.id);
+    });
     this.unsub = this.presence.onPresenceChange(EMOTE_CHANNEL, (presences) =>
       this.onPresences(presences),
     );

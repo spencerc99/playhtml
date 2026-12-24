@@ -76,4 +76,16 @@ describe("EmoteBroadcaster", () => {
     fake.fire("emotes", new Map([["peer1", view]])); // same id again
     expect(seen).toEqual(["peer1"]);
   });
+
+  it("does not replay emotes from before arriving", () => {
+    const old = { emotes: { id: "old", emoteId: "wave", ts: 1 } } as any;
+    const next = { emotes: { id: "new", emoteId: "dance", ts: 2 } } as any;
+    const fake = makeFakePresence();
+    fake.api.getPresences = () => new Map([["peer", old]]);
+    const seen: string[] = [];
+    new EmoteBroadcaster(fake.api as any, (_pid, e) => seen.push(e.emoteId));
+    fake.fire("emotes", new Map([["peer", old]]));
+    fake.fire("emotes", new Map([["peer", next]]));
+    expect(seen).toEqual(["dance"]);
+  });
 });
