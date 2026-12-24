@@ -13,16 +13,19 @@ import {
   listDeletedSources,
   listImageSources,
   listImageSourcesStoredBefore,
+  listWaitingSources,
   noteDeletedSources,
+  noteWaitingSources,
   pinCollageSources,
   readImageCopyMeta,
   settleDeletedSources,
+  settleWaitingSources,
   storeImageCopy,
   trimImageCopies,
   writeImageCopyMeta,
 } from "./ScrapImageCopies";
 
-/** Collected images waiting beyond this are dropped; the next visit queues them again. */
+/** Collected images waiting beyond this are left for a later `resumeWaiting`. */
 const MAX_QUEUED = 500;
 /** Pause between backfill copies, so the pass never competes with browsing. */
 const BACKFILL_PAUSE_MS = 1_500;
@@ -63,6 +66,8 @@ export class ImageCopier {
   private dropWanted = false;
   private handed = new Map<string, DownloadedBytes>();
   private handedBytes = 0;
+  /** Images this run of the background has taken on, so they are not resumed too. */
+  private expected = new Set<string>();
 
   constructor(private store: LocalEventStore) {}
 
@@ -93,13 +98,50 @@ export class ImageCopier {
     this.handedBytes -= image.bytes.byteLength;
   }
 
+  /**
+   * Writes down which images are about to need a copy. The queue is only in
+   * memory, and the browser may stop the background (or close) before it is
+   * worked through. Call as soon as the scraps are stored, then
+   * `noteCollected` once their downloads are handed over.
+   */
+  async expect(events: readonly CollectionEvent[]): Promise<void> {
+    const srcs = events.flatMap((event) => imageSrcOf(event) ?? []);
+    for (const src of srcs) this.expected.add(src);
+    try {
+      await noteWaitingSources(srcs);
+    } catch (error) {
+      console.warn("[ImageCopier] waiting pictures not noted:", error);
+    }
+  }
+
+  /**
+   * Queues images an earlier run of the background never got to. Each is
+   * taken off the list first, so one that stops the background is tried again
+   * only once.
+   */
+  async resumeWaiting(): Promise<void> {
+    try {
+      const left = (await listWaitingSources())
+        .filter((src) => !this.expected.has(src) && !this.queued.has(src))
+        .slice(0, MAX_QUEUED);
+      await settleWaitingSources(left);
+      this.enqueue(left);
+    } catch (error) {
+      console.warn("[ImageCopier] waiting pictures not resumed:", error);
+    }
+  }
+
   /** Queues copies for newly collected image scraps. Never waits on the network. */
   noteCollected(events: readonly CollectionEvent[]): void {
-    for (const event of events) {
-      const src = imageSrcOf(event);
-      if (!src || this.queued.has(src)) continue;
+    this.enqueue(events.flatMap((event) => imageSrcOf(event) ?? []));
+  }
+
+  private enqueue(srcs: readonly string[]): void {
+    for (const src of srcs) {
+      if (this.queued.has(src)) continue;
       if (this.queue.length >= MAX_QUEUED) {
         this.dropHanded(src);
+        this.expected.delete(src);
         continue;
       }
       this.queue.push(src);
@@ -199,8 +241,12 @@ export class ImageCopier {
             const src = this.queue.shift()!;
             try {
               await this.copy(src);
+              if (this.expected.has(src)) await settleWaitingSources([src]);
+            } catch (error) {
+              console.warn("[ImageCopier] waiting picture not settled:", error);
             } finally {
               this.queued.delete(src);
+              this.expected.delete(src);
             }
             if (this.dropWanted) await this.dropDeleted();
           }

@@ -16,6 +16,7 @@ import {
   closeImageCopies,
   listDeletedSources,
   listImageSources,
+  listWaitingSources,
   pinCollageSources,
   readImageCopy,
   storeImageCopy,
@@ -183,5 +184,59 @@ describe("ImageCopier deletions", () => {
       ]),
     );
     clock.mockRestore();
+  });
+});
+
+describe("ImageCopier picking up after a stop", () => {
+  it("copies pictures the browser stopped the background before copying", async () => {
+    const src = "https://a.test/interrupted.png";
+    held.add(src);
+    vi.mocked(makeImageCopy).mockImplementation(() => new Promise(() => {}));
+    const stopped = new ImageCopier(store);
+    await stopped.expect([scrap(src)]);
+    stopped.noteCollected([scrap(src)]);
+    await vi.waitFor(() => expect(makeImageCopy).toHaveBeenCalled());
+
+    vi.mocked(makeImageCopy).mockImplementation(async (url) => copyOf(url));
+    await new ImageCopier(store).resumeWaiting();
+
+    await vi.waitFor(async () => expect(await copied()).toEqual([src]));
+    expect(await listWaitingSources()).toEqual([]);
+  });
+
+  it("stops waiting on a picture once it was tried, copied or not", async () => {
+    const quiet = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const events = [
+      scrap("https://a.test/fine.png"),
+      scrap("https://a.test/refused.png"),
+    ];
+    for (const event of events) held.add(event.id);
+    vi.mocked(makeImageCopy).mockImplementation(async (url) => {
+      if (url.includes("refused")) throw new Error("403");
+      return copyOf(url);
+    });
+    const copier = new ImageCopier(store);
+    await copier.expect(events);
+    expect(await listWaitingSources()).toHaveLength(2);
+    copier.noteCollected(events);
+
+    await vi.waitFor(async () =>
+      expect(await listWaitingSources()).toEqual([]),
+    );
+    expect(await copied()).toEqual(["https://a.test/fine.png"]);
+    quiet.mockRestore();
+  });
+
+  it("leaves alone pictures this run is still getting to", async () => {
+    const src = "https://a.test/being-fingerprinted.png";
+    held.add(src);
+    const copier = new ImageCopier(store);
+    await copier.expect([scrap(src)]);
+    vi.mocked(makeImageCopy).mockClear();
+
+    await copier.resumeWaiting();
+
+    expect(makeImageCopy).not.toHaveBeenCalled();
+    expect(await listWaitingSources()).toEqual([src]);
   });
 });

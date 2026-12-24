@@ -504,6 +504,43 @@ export async function settleDeletedSources(
   });
 }
 
+/** Image URLs of newly collected scraps whose copies have not been tried yet. */
+const WAITING_SOURCES_KEY = "waiting-sources";
+/** Past this many the oldest are let go, so a huge import cannot grow the list without end. */
+const MAX_WAITING_SOURCES = 5_000;
+
+/**
+ * Remembers image URLs that still need a copy, so one the browser stopped
+ * before copying is picked up again later.
+ */
+export async function noteWaitingSources(
+  srcs: readonly string[],
+): Promise<void> {
+  if (srcs.length === 0) return;
+  await updateSourceList(WAITING_SOURCES_KEY, (waiting) => {
+    for (const src of srcs) waiting.add(src);
+    for (const oldest of waiting) {
+      if (waiting.size <= MAX_WAITING_SOURCES) break;
+      waiting.delete(oldest);
+    }
+  });
+}
+
+export async function listWaitingSources(): Promise<string[]> {
+  const waiting = await readImageCopyMeta(WAITING_SOURCES_KEY);
+  return Array.isArray(waiting) ? (waiting as string[]) : [];
+}
+
+/** Stops waiting on URLs whose copy was made, or tried and failed. */
+export async function settleWaitingSources(
+  srcs: readonly string[],
+): Promise<void> {
+  if (srcs.length === 0) return;
+  await updateSourceList(WAITING_SOURCES_KEY, (waiting) => {
+    for (const src of srcs) waiting.delete(src);
+  });
+}
+
 /**
  * Drops the copies of these image URLs, bytes and preview included, and
  * returns the URLs dropped. One a saved collage still holds is left alone, and

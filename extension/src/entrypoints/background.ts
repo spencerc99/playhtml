@@ -624,7 +624,8 @@ export default defineBackground(() => {
   ensureAlarm('checkMilestones', { periodInMinutes: 5 })
   ensureAlarm(FEATURE_ACCESS_REFRESH_ALARM, { periodInMinutes: 60 })
   // Copies images for scraps collected before local copies existed. The pass
-  // finishes once; later alarms only read that it is done.
+  // finishes once; later alarms only pick up pictures the browser stopped
+  // the background before copying.
   ensureAlarm(IMAGE_COPY_BACKFILL_ALARM, {
     delayInMinutes: 1,
     periodInMinutes: 10,
@@ -661,6 +662,7 @@ export default defineBackground(() => {
 
     if (alarm.name === IMAGE_COPY_BACKFILL_ALARM) {
       await imageCopier.dropLeftovers()
+      await imageCopier.resumeWaiting()
       await imageCopier.backfill()
       return
     }
@@ -783,6 +785,7 @@ export default defineBackground(() => {
       imageCopier.finishDeletions()
       if (result.adoptedIdentity) await initializeIdentityServices()
       if (result.importedScraps.length > 0) {
+        void imageCopier.expect(result.importedScraps)
         imageCopier.noteCollected(result.importedScraps)
         await imageFingerprints.process(result.importedScraps).catch(() => {})
         notifyScrapsChanged()
@@ -974,6 +977,7 @@ export default defineBackground(() => {
       const events = (message.events || []) as CollectionEvent[]
       storeCollectedEvents(events)
         .then((inserted) => {
+          void imageCopier.expect(inserted)
           // Copies are queued once fingerprinting has handed over its
           // downloads, whether or not it succeeded.
           void imageFingerprints
