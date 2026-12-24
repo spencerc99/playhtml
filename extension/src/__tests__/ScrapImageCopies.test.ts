@@ -260,7 +260,10 @@ describe("deleting copies", () => {
     await store("https://a.example/2.png", "two", 10);
     await store("https://b.example/2.png", "two", 10);
 
-    await deleteImageCopies(["https://a.example/1.png", "https://a.example/2.png"]);
+    await deleteImageCopies([
+      "https://a.example/1.png",
+      "https://a.example/2.png",
+    ]);
 
     expect(await hasImageCopy("https://a.example/1.png")).toBe(false);
     expect(await hasImageCopy("https://a.example/2.png")).toBe(false);

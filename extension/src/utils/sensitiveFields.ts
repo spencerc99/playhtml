@@ -2,7 +2,8 @@
 // ABOUTME: Covers passwords that are shown as plain text, one-time codes, card details, and masked inputs.
 
 /** Autocomplete tokens for passwords, one-time codes, and card details. */
-const SECRET_AUTOCOMPLETE = /^(current-password|new-password|one-time-code|cc-.+)$/;
+const SECRET_AUTOCOMPLETE =
+  /^(current-password|new-password|one-time-code|cc-.+)$/;
 /** Autocomplete tokens for contact details, which are always redacted. */
 const CONTACT_AUTOCOMPLETE = /^(email|tel(-.+)?)$/;
 /** Names sites give password and card fields, for ones shown as plain text from the start. */
@@ -35,7 +36,8 @@ export class PasswordFieldMemory {
   start(): void {
     this.observer = new MutationObserver((mutations) => {
       for (const { target, oldValue } of mutations) {
-        if (oldValue?.toLowerCase() === "password") this.seen.add(target as Element);
+        if (oldValue?.toLowerCase() === "password")
+          this.seen.add(target as Element);
       }
     });
     this.observer.observe(document, {
@@ -61,7 +63,9 @@ export class PasswordFieldMemory {
 
 /** Fields that hold a secret however they are drawn. Nothing typed in them is recorded. */
 export function isSecretField(element: HTMLElement): boolean {
-  if (autocompleteTokens(element).some((token) => SECRET_AUTOCOMPLETE.test(token)))
+  if (
+    autocompleteTokens(element).some((token) => SECRET_AUTOCOMPLETE.test(token))
+  )
     return true;
   if (
     element instanceof HTMLInputElement &&
