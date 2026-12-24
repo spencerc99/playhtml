@@ -265,6 +265,8 @@ export function initEmotes(
   }
 
   function onKeyDown(e: KeyboardEvent) {
+    // Already used, e.g. a number key picking an item in the open satchel.
+    if (e.defaultPrevented) return;
     if (matchesEmoteShortcut(e, shortcut, isMac, isTypingEvent(e))) {
       e.preventDefault();
       wheel.open ? closeWheel() : openWheel();

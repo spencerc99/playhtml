@@ -57,6 +57,18 @@ describe("initEmotes keyboard", () => {
     );
     expect(sent).toHaveLength(0);
   });
+
+  it("does not fire an emote for a number key something else already used", () => {
+    const { deps, sent } = createDeps(new Map());
+    cleanup = initEmotes(deps, { showProximityHint: false });
+    const pickSatchelItem = (e: Event) => e.preventDefault();
+    window.addEventListener("keydown", pickSatchelItem, true);
+    document.body.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "1", bubbles: true, cancelable: true }),
+    );
+    window.removeEventListener("keydown", pickSatchelItem, true);
+    expect(sent).toHaveLength(0);
+  });
 });
 
 describe("initEmotes proximity hint", () => {
