@@ -464,6 +464,8 @@ export async function initWikipedia(deps: CustomSiteDeps): Promise<() => void> {
 
   // Mount the chat panel only while open; tear down when closed.
   let panelUI: { render: (props: any) => void; destroy: () => void } | null = null;
+  // Unsent text, kept here because closing the panel unmounts it.
+  let chatDraft = "";
 
   function buildPanelProps() {
     const s = chatManager.getState();
@@ -475,7 +477,9 @@ export async function initWikipedia(deps: CustomSiteDeps): Promise<() => void> {
       currentArticleName: s.currentArticleName,
       sendError: s.sendError,
       focusNonce: s.focusNonce,
-      onSend: (text: string) => { chatManager.send(text); },
+      initialDraft: chatDraft,
+      onDraftChange: (text: string) => { chatDraft = text; },
+      onSend: (text: string) => chatManager.send(text),
       onClose: () => { chatManager.close(); },
       onReroll: () => { void chatManager.reroll(); },
       onUsePage: () => { void chatManager.useCurrentPage(); },

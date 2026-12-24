@@ -32,7 +32,9 @@ describe("ChatPanel", () => {
           currentArticleName="Lemon"
           sendError={null}
           focusNonce={0}
-          onSend={() => {}}
+          initialDraft=""
+          onDraftChange={() => {}}
+          onSend={() => true}
           onClose={() => {}}
           onReroll={() => {}}
           onUsePage={() => {}}
@@ -60,7 +62,7 @@ describe("ChatPanel", () => {
   }
 
   it("leaves Enter and Escape to the input method while composing", async () => {
-    const onSend = vi.fn();
+    const onSend = vi.fn(() => true);
     const onClose = vi.fn();
     const box = await renderPanel({ onSend, onClose });
     await type(box, "にほん");
@@ -73,5 +75,25 @@ describe("ChatPanel", () => {
 
     await press(box, "Enter");
     expect(onSend).toHaveBeenCalledWith("にほん");
+  });
+
+  it("clears the box after sending but keeps a refused message", async () => {
+    const onSend = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const box = await renderPanel({ onSend });
+    await type(box, "look at this great tit");
+
+    await press(box, "Enter");
+    expect(box.value).toBe("look at this great tit");
+    await press(box, "Enter");
+    expect(box.value).toBe("");
+  });
+
+  it("starts from unsent text and reports changes to it", async () => {
+    const onDraftChange = vi.fn();
+    const box = await renderPanel({ initialDraft: "half a tho", onDraftChange });
+    expect(box.value).toBe("half a tho");
+    expect(box.selectionStart).toBe("half a tho".length);
+    await type(box, "half a thought");
+    expect(onDraftChange).toHaveBeenLastCalledWith("half a thought");
   });
 });
