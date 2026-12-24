@@ -3610,8 +3610,13 @@ export function ScrapCollage({
             <span className="scrap-collage__title">{title}</span>
             <span className="scrap-collage__metadata">
               {scrap.item.kind} · {scrap.item.domain}
-              <br />
-              collected {formatCollectedDate(scrap.item.ts)}
+              {/* Example scraps were never collected, so they have no date. */}
+              {scrap.item.ts > 0 && (
+                <>
+                  <br />
+                  collected {formatCollectedDate(scrap.item.ts)}
+                </>
+              )}
               {scrapEncounters(scrap.item) > 1 &&
                 ` · seen ${scrapEncounters(scrap.item)} times`}
             </span>

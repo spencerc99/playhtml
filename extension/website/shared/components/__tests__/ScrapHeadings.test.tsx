@@ -235,6 +235,22 @@ describe("heading scraps in the collage", () => {
     expect(container.querySelector("img[src='x']")).toBeNull();
   });
 
+  it("says when a scrap was collected, except for an example that never was", () => {
+    const collected = (ts: number) => {
+      act(() => {
+        root.render(
+          <ScrapCollage
+            items={[{ ...heading(`h-${ts}`, "Pears"), ts }]}
+            seed={1}
+          />,
+        );
+      });
+      return container.querySelector(".scrap-collage__metadata")?.textContent;
+    };
+    expect(collected(Date.UTC(2026, 6, 15, 12))).toContain("collected Jul 15");
+    expect(collected(0)).toBe("heading · tidepool.example");
+  });
+
   it("backs a heading too pale for the paper in a dark shade, keeping its color", () => {
     act(() => {
       root.render(
