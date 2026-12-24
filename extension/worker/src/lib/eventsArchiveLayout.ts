@@ -6,7 +6,7 @@
  *
  * Every archived event is stored in three Parquet copies, each sorted for one reader:
  *
- * - `v1/day/YYYY/MM/DD.parquet`: one UTC day, newest first (ts DESC, id DESC). The
+ * - `v1/day/YYYY/MM/DD.parquet`: one UTC day, sorted by (type, ts DESC, id DESC). The
  *   archive page's day picker and any other time-bounded read.
  * - `v1/page/YYYY-MM/<h>.parquet`: one UTC month of events that have a url, split by
  *   the first hex digit `h` of md5(url), sorted by (url_hash, type, ts DESC, id DESC).
@@ -46,8 +46,12 @@ export const ARCHIVE_COLUMNS = [
 
 export type ArchiveColumn = (typeof ARCHIVE_COLUMNS)[number];
 
-/** Rows per row group. Smaller groups let a page or person read skip more. */
-export const DAY_ROW_GROUP_SIZE = 50_000;
+/**
+ * Rows per row group. Smaller groups let a read skip more. At 45M rows a month, 10k
+ * day groups read 1-2 MB for a day picker page where 50k read 3-7 MB, and the files
+ * came out smaller too.
+ */
+export const DAY_ROW_GROUP_SIZE = 10_000;
 export const SORTED_ROW_GROUP_SIZE = 20_000;
 
 export const HEX_DIGITS = "0123456789abcdef".split("");

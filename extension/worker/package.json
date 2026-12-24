@@ -16,8 +16,8 @@
   "dependencies": {
     "@playhtml/extension-types": "workspace:*",
     "@supabase/supabase-js": "^2.39.0",
+    "fzstd": "0.1.1",
     "hyparquet": "1.35.3",
-    "hyparquet-compressors": "1.1.5",
     "resend": "^6.9.2",
     "tldts": "^7.0.19"
   },

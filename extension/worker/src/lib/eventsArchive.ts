@@ -6,7 +6,7 @@ import {
   parquetReadObjects,
   type FileMetaData,
 } from "hyparquet";
-import { compressors } from "hyparquet-compressors";
+import { decompress as decompressZstd } from "fzstd";
 import {
   ARCHIVE_COLUMNS,
   ARCHIVE_STATE_KEY,
@@ -32,6 +32,16 @@ export interface ArchiveBucket {
   ): Promise<{ arrayBuffer?(): Promise<ArrayBuffer> } | null>;
   head(key: string): Promise<{ size: number; etag: string } | null>;
 }
+
+/**
+ * The archive is written with zstd only. fzstd is plain JavaScript: Workers refuse to
+ * compile WebAssembly at runtime, so hyparquet-compressors (snappy via wasm) would stop
+ * the whole Worker from starting.
+ */
+const ARCHIVE_COMPRESSORS = {
+  ZSTD: (input: Uint8Array, outputLength: number) =>
+    decompressZstd(input, new Uint8Array(outputLength)),
+};
 
 /** A file was replaced (by the site-delete rewrite) while a read held its old footer. */
 class StaleArchiveFile extends Error {}
@@ -278,7 +288,7 @@ export class EventsArchive {
       rowStart,
       rowEnd,
       columns: columns ?? [...ARCHIVE_COLUMNS],
-      compressors,
+      compressors: ARCHIVE_COMPRESSORS,
     })) as RawRow[];
   }
 
@@ -294,51 +304,119 @@ export class EventsArchive {
   }
 
   /**
+   * Whether a group can be skipped from its statistics alone, in a file sorted by
+   * (..., type, ts DESC, id DESC). `single` says every row of the group belongs to the
+   * part being read (one day, or one key). Returns "stop" when no later group can match.
+   */
+  private skipGroup(
+    handle: FileHandle,
+    group: number,
+    single: boolean,
+    type: string | null,
+    filled: Map<string, number>,
+    fromMs: number,
+    toMs: number,
+    limit: number,
+  ): "read" | "skip" | "stop" {
+    const bounds = this.tsBounds(handle, group);
+    if (bounds && (bounds.min > toMs || bounds.max < fromMs)) return "skip";
+    if (!single) return "read";
+    const typeStats = this.stats(handle, group, "type");
+    if (typeStats.min === null || typeStats.max === null) return "read";
+    if (type !== null) {
+      if (type < (typeStats.min as string)) return "stop";
+      if (type > (typeStats.max as string)) return "skip";
+      if ((filled.get(type) ?? 0) >= limit) return "stop";
+    } else if (
+      typeStats.min === typeStats.max &&
+      (filled.get(typeStats.min as string) ?? 0) >= limit
+    ) {
+      return "skip";
+    }
+    return "read";
+  }
+
+  /**
+   * Reads one group's rows that pass `accept`, at most `limit` per type counting what
+   * `filled` already holds. With `narrow`, reads only those columns first and skips the
+   * group when none of its rows could match.
+   */
+  private async collectGroup(
+    handle: FileHandle,
+    group: number,
+    keep: (raw: RawRow) => boolean,
+    narrow: string[] | null,
+    accept: (row: ArchiveRow & { tsMs: number }) => boolean,
+    filled: Map<string, number>,
+    out: (ArchiveRow & { tsMs: number })[],
+    limit: number,
+  ): Promise<void> {
+    if (narrow) {
+      const rows = await this.readGroup(handle, group, narrow);
+      if (!rows.some(keep)) return;
+    }
+    for (const raw of await this.readGroup(handle, group)) {
+      if (!keep(raw)) continue;
+      const rowType = asString(raw.type) ?? "";
+      if ((filled.get(rowType) ?? 0) >= limit) continue;
+      const row = toRow(raw);
+      if (!accept(row)) continue;
+      out.push(row);
+      filled.set(rowType, (filled.get(rowType) ?? 0) + 1);
+    }
+  }
+
+  /**
    * Rows of one key (a url hash in a page file, a participant in a person file) in a
-   * file sorted by (key, type, ts DESC, id DESC). Each type's rows come back newest
-   * first; at most `limit` rows per type pass the filters.
+   * file sorted by (key, type, ts DESC, id DESC): at most `limit` rows per type that
+   * pass the filters, each type's newest first.
    */
   private async readKeySpan(
     key: string,
     keyColumn: "url_hash" | "participant_id",
     keyValue: string,
     type: string | null,
+    fromMs: number,
+    toMs: number,
     accept: (row: ArchiveRow & { tsMs: number }) => boolean,
     limit: number,
-  ): Promise<Map<string, (ArchiveRow & { tsMs: number })[]>> {
-    const byType = new Map<string, (ArchiveRow & { tsMs: number })[]>();
+  ): Promise<(ArchiveRow & { tsMs: number })[]> {
+    const out: (ArchiveRow & { tsMs: number })[] = [];
     const handle = await this.open(key);
-    if (!handle) return byType;
+    if (!handle) return out;
+    const filled = new Map<string, number>();
+    const keep = (raw: RawRow) =>
+      raw[keyColumn] === keyValue && (type === null || raw.type === type);
     for (let group = 0; group < handle.metadata.row_groups.length; group += 1) {
       const keyStats = this.stats(handle, group, keyColumn);
       if (keyStats.min === null || keyStats.max === null) continue;
       if (keyValue < (keyStats.min as string)) break;
       if (keyValue > (keyStats.max as string)) continue;
-      if (
-        type !== null &&
-        keyStats.min === keyValue &&
-        keyStats.max === keyValue
-      ) {
-        const typeStats = this.stats(handle, group, "type");
-        if (typeStats.min !== null && typeStats.max !== null) {
-          if (type < (typeStats.min as string)) break;
-          if (type > (typeStats.max as string)) continue;
-        }
-      }
-      if (type !== null && (byType.get(type)?.length ?? 0) >= limit) break;
-      for (const raw of await this.readGroup(handle, group)) {
-        if (raw[keyColumn] !== keyValue) continue;
-        const rowType = asString(raw.type) ?? "";
-        if (type !== null && rowType !== type) continue;
-        const rows = byType.get(rowType) ?? [];
-        if (rows.length >= limit) continue;
-        const row = toRow(raw);
-        if (!accept(row)) continue;
-        rows.push(row);
-        byType.set(rowType, rows);
-      }
+      const single = keyStats.min === keyValue && keyStats.max === keyValue;
+      const verdict = this.skipGroup(
+        handle,
+        group,
+        single,
+        type,
+        filled,
+        fromMs,
+        toMs,
+        limit,
+      );
+      if (verdict === "stop") break;
+      if (verdict === "skip") continue;
+      await this.collectGroup(
+        handle,
+        group,
+        keep,
+        null,
+        accept,
+        filled,
+        out,
+        limit,
+      );
     }
-    return byType;
+    return out;
   }
 
   /**
@@ -439,13 +517,14 @@ export class EventsArchive {
             kind === "page" ? "url_hash" : "participant_id",
             keyValue,
             type,
+            fromMs,
+            toMs,
             accept,
             limit,
           );
         }),
       );
-      for (const span of spans)
-        for (const rows of span.values()) collected.push(...rows);
+      for (const rows of spans) collected.push(...rows);
       // Every older month holds only older rows, so a full page stops here.
       if (collected.length >= limit) break;
     }
@@ -460,40 +539,50 @@ export class EventsArchive {
     accept: (row: ArchiveRow & { tsMs: number }) => boolean,
     limit: number,
   ): Promise<ArchiveRow[]> {
-    const rows: ArchiveRow[] = [];
-    const filterColumns = ["ts", "id", "type", "domain", "participant_id"];
-    const filtered = query.type !== null || query.domain !== null;
+    const collected: (ArchiveRow & { tsMs: number })[] = [];
+    const keep = (raw: RawRow) =>
+      (query.type === null || raw.type === query.type) &&
+      (query.domain === null || raw.domain === query.domain);
+    // A domain is rarely the whole of a group, so check its narrow column first.
+    const narrow = query.domain !== null ? ["type", "domain"] : null;
     for (const day of daysNewestFirst(dayOfMs(fromMs), dayOfMs(toMs))) {
       const handle = await this.open(dayFileKey(day));
       if (!handle) continue;
+      // Day files are sorted by (type, ts DESC, id DESC).
+      const filled = new Map<string, number>();
       for (
         let group = 0;
         group < handle.metadata.row_groups.length;
         group += 1
       ) {
-        const bounds = this.tsBounds(handle, group);
-        if (bounds && bounds.min > toMs) continue;
-        if (bounds && bounds.max < fromMs) break;
-        if (filtered) {
-          // Read the narrow columns first and skip the group when nothing matches.
-          const narrow = await this.readGroup(handle, group, filterColumns);
-          const anyMatch = narrow.some(
-            (raw) =>
-              (query.type === null || raw.type === query.type) &&
-              (query.domain === null || raw.domain === query.domain),
-          );
-          if (!anyMatch) continue;
-        }
-        // Day files are sorted newest first, so the first rows that pass are the page.
-        for (const raw of await this.readGroup(handle, group)) {
-          const row = toRow(raw);
-          if (!accept(row)) continue;
-          rows.push(stripTs(row));
-          if (rows.length >= limit) return rows;
-        }
+        const verdict = this.skipGroup(
+          handle,
+          group,
+          true,
+          query.type,
+          filled,
+          fromMs,
+          toMs,
+          limit,
+        );
+        if (verdict === "stop") break;
+        if (verdict === "skip") continue;
+        await this.collectGroup(
+          handle,
+          group,
+          keep,
+          narrow,
+          accept,
+          filled,
+          collected,
+          limit,
+        );
       }
+      // This day's newest `limit` rows are in hand, and older days hold only older rows.
+      if (collected.length >= limit) break;
     }
-    return rows;
+    collected.sort(compareNewestFirst);
+    return collected.slice(0, limit).map(stripTs);
   }
 }
 

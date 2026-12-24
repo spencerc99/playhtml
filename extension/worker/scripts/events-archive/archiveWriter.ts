@@ -89,7 +89,7 @@ export async function countByDayAndType(
 }
 
 /** The ORDER BY each layout's files are written in. */
-export const DAY_ORDER = "ts DESC, id DESC";
+export const DAY_ORDER = "type, ts DESC, id DESC";
 export const PAGE_ORDER = "url_hash, type, ts DESC, id DESC";
 export const PERSON_ORDER = "participant_id, type, ts DESC, id DESC";
 export { COLUMN_LIST, sha256File };
