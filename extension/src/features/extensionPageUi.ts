@@ -8,6 +8,8 @@
 export const EXTENSION_HOST_SELECTOR =
   '[id^="we-were-online"], [id^="wewere-"], [id^="wwo-"], [id^="playhtml-historical-overlay"]';
 
+export const SATCHEL_HOST_ID = "we-were-online-satchel";
+
 /** Everything the extension adds to a page's light DOM: shadow hosts plus peer cursors. */
 const EXTENSION_PAGE_UI_SELECTOR = `${EXTENSION_HOST_SELECTOR}, .playhtml-cursor-other, #playhtml-cursor-styles`;
 
@@ -38,6 +40,14 @@ export function isExtensionPageUi(node: Node | null): boolean {
     registeredShadowRoots.has(element) ||
     element.closest(EXTENSION_PAGE_UI_SELECTOR) !== null
   );
+}
+
+/**
+ * True for a click in the satchel. An armed tool takes clicks before the page
+ * does, and must leave these alone so it can still be put away.
+ */
+export function isSatchelEvent(event: Event): boolean {
+  return event.target instanceof Element && event.target.id === SATCHEL_HOST_ID;
 }
 
 const NON_TEXT_INPUT_TYPES = new Set([

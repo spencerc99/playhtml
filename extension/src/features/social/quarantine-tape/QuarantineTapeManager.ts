@@ -2,6 +2,7 @@
 // ABOUTME: The local strip array is the session source of truth; the worker (via quarantine-api) is the store.
 
 import { injectShadow } from "../../../entrypoints/content/inject-ui";
+import { isSatchelEvent } from "../../extensionPageUi";
 import { getVerdict, postStrip, postRip } from "./quarantine-api";
 import {
   buildSharedDefs,
@@ -217,7 +218,7 @@ export class QuarantineTapeManager {
   };
 
   private onClick = (e: MouseEvent) => {
-    if (!this.equipped) return;
+    if (!this.equipped || isSatchelEvent(e)) return;
     const snap = snapToWall(e.clientX, e.clientY);
     if (!snap) return;
     e.preventDefault();

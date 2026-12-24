@@ -4,6 +4,7 @@
 import { createRoot } from "react-dom/client";
 import { createElement } from "react";
 import { injectShadow } from "../../entrypoints/content/inject-ui";
+import { SATCHEL_HOST_ID } from "../extensionPageUi";
 import { INVENTORY_CSS } from "./inventory.styles";
 import { Satchel } from "./Satchel";
 import { WieldCursor } from "./WieldCursor";
@@ -15,6 +16,7 @@ const FONT_URL =
 
 export function initInventorySurface(deps: GlobalFeatureDeps): () => void {
   const { host, shadow } = injectShadow({
+    hostId: SATCHEL_HOST_ID,
     hostStyle: "position:fixed;inset:0;pointer-events:none;z-index:2147483646;",
     css: INVENTORY_CSS,
     fontUrl: FONT_URL,
