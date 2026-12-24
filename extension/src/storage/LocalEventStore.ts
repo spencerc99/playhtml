@@ -19,6 +19,7 @@ import {
 } from "../collectors/scrapUtils";
 
 import { isImageContentHash } from "@movement/utils/scrapIdentity";
+import { keepAwake } from "./keepAwake";
 
 const DB_NAME = "collection_events_db";
 const DB_VERSION = 16;
@@ -483,7 +484,7 @@ export class LocalEventStore {
     if (this.isInitialized) return;
     if (this.initPromise) return this.initPromise;
 
-    this.initPromise = new Promise((resolve, reject) => {
+    const opened = new Promise<void>((resolve, reject) => {
       const request = indexedDB.open(DB_NAME, DB_VERSION);
       let upgradeBlocked = false;
 
@@ -787,6 +788,8 @@ export class LocalEventStore {
       };
     });
 
+    // An upgrade that rewrites a long history starts over when it is cut off.
+    this.initPromise = keepAwake(opened);
     return this.initPromise;
   }
 
@@ -803,23 +806,24 @@ export class LocalEventStore {
     if (this.statsBackfillComplete) return;
 
     if (!this.statsBackfillPromise) {
-      this.statsBackfillPromise = this.backfillSessionStats()
-        .then(async (rebuilt) => {
-          // Rebuilding session stats resets every domain's active-day count.
-          if (rebuilt) {
-            await this.rebuildAggregateDays();
-            await this.writeDaysBackfillState("complete");
-            this.daysBackfillComplete = true;
-          }
-          await this.flushEventsPendingStatsAfterBackfill();
-          // Mark complete in the same tick the queue empties, so a live event
-          // stored after this updates stats itself instead of joining the queue.
-          this.statsBackfillComplete = true;
-        })
-        .then(() => this.writeStatsBackfillState("complete"))
-        .finally(() => {
-          this.statsBackfillPromise = null;
-        });
+      this.statsBackfillPromise = keepAwake(
+        this.backfillSessionStats()
+          .then(async (rebuilt) => {
+            // Rebuilding session stats resets every domain's active-day count.
+            if (rebuilt) {
+              await this.rebuildAggregateDays();
+              await this.writeDaysBackfillState("complete");
+              this.daysBackfillComplete = true;
+            }
+            await this.flushEventsPendingStatsAfterBackfill();
+            // Mark complete in the same tick the queue empties, so a live event
+            // stored after this updates stats itself instead of joining the queue.
+            this.statsBackfillComplete = true;
+          })
+          .then(() => this.writeStatsBackfillState("complete")),
+      ).finally(() => {
+        this.statsBackfillPromise = null;
+      });
     }
 
     return this.statsBackfillPromise;
