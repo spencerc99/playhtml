@@ -728,8 +728,25 @@ function clamp(minimum: number, maximum: number, value: number): number {
   return Math.max(minimum, Math.min(maximum, value));
 }
 
+/** Characters drawn as wide as they are tall: Chinese, Japanese, Korean, emoji. */
+const FULL_WIDTH_CHARACTER =
+  /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\u{1f300}-\u{1faff}\u{20000}-\u{3fffd}]/u;
+/** How many letters of room one full-width character takes. */
+const FULL_WIDTH_LETTERS = 1.55;
+
+/** How much room words take on a line, counted in letters. */
+function letterCount(text: string): number {
+  let letters = 0;
+  for (const character of text) {
+    letters += FULL_WIDTH_CHARACTER.test(character)
+      ? FULL_WIDTH_LETTERS
+      : character.length;
+  }
+  return letters;
+}
+
 function estimateButtonWidth(text: string): number {
-  return clamp(100, 240, 48 + text.trim().length * 8);
+  return clamp(100, 240, 48 + letterCount(text.trim()) * 8);
 }
 
 /**
@@ -766,7 +783,7 @@ export function headingDisplayFontSize(
         )
       : MIN_HEADING_DISPLAY_FONT_SIZE;
 
-  const characterCount = text.trim().length;
+  const characterCount = letterCount(text.trim());
   if (characterCount === 0) return bandedSize;
 
   const widthBudget = Math.max(
@@ -791,7 +808,7 @@ function headingTileSize(item: Extract<ScrapItem, { kind: "heading" }>): {
 } {
   const fontSize = headingDisplayFontSize(item.styles, item.text);
   const textWidth =
-    item.text.trim().length * fontSize * HEADING_CHARACTER_ADVANCE;
+    letterCount(item.text.trim()) * fontSize * HEADING_CHARACTER_ADVANCE;
   const width = clamp(
     90,
     MAX_HEADING_TILE_WIDTH,
@@ -811,7 +828,7 @@ function headingHeightAtWidth(
 ): number {
   const fontSize = headingDisplayFontSize(item.styles, item.text, width);
   const textWidth =
-    item.text.trim().length * fontSize * HEADING_CHARACTER_ADVANCE;
+    letterCount(item.text.trim()) * fontSize * HEADING_CHARACTER_ADVANCE;
   const lineCount = Math.max(
     1,
     Math.ceil(textWidth / Math.max(1, width - HEADING_TILE_PADDING)),
