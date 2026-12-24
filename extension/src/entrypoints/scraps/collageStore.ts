@@ -304,4 +304,5 @@ function unreadableEntry(value: unknown, error: unknown): UnreadableCollage {
 
 export async function deleteCollage(id: string): Promise<void> {
   await withStore("readwrite", (store) => store.delete(id));
+  tellOtherPages(id);
 }

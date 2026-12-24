@@ -821,6 +821,8 @@ export function CollageStudio({
     ],
   );
   const firstChangeRef = useRef(true);
+  /** Set while the link goes with its deleted collage, which is no edit to store. */
+  const linkGoneRef = useRef(false);
   useEffect(() => {
     // The opening render is the collage as it already stands, not a change.
     if (firstChangeRef.current) {
@@ -829,6 +831,10 @@ export function CollageStudio({
     }
     // A shared collage is written as each edit settles, never saved here.
     if (shared) return;
+    if (linkGoneRef.current) {
+      linkGoneRef.current = false;
+      return;
+    }
     noteChange();
   }, [changeKey, noteChange, shared]);
 
@@ -872,7 +878,16 @@ export function CollageStudio({
     if (shared) return;
     const follow = async (id: string) => {
       const stored = await loadCollage(id);
-      if (!stored || !mountedRef.current) return;
+      if (!mountedRef.current) return;
+      if (!stored) {
+        // Deleted in another tab, which took its link down first. The pieces
+        // stay on the table, and only an edit stores them again, with no link.
+        if (!publicationRef.current) return;
+        unsharedIdRef.current = publicationRef.current.id;
+        linkGoneRef.current = true;
+        setPublication(undefined);
+        return;
+      }
       const { unwritten, onStoredElsewhere: reopen } = elsewhereRef.current;
       if (
         reopen &&

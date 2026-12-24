@@ -430,6 +430,20 @@ describe("a collage open in two tabs", () => {
     otherTab.close();
   });
 
+  it("tells other tabs when a collage is deleted", async () => {
+    await saveCollage(record());
+    const told: unknown[] = [];
+    const otherTab = new BroadcastChannel(CHANNEL);
+    otherTab.onmessage = (event: MessageEvent) => told.push(event.data);
+
+    await deleteCollage("collage_1");
+    await heardWithin();
+
+    expect(told).toEqual(["collage_1"]);
+    expect(await loadCollage("collage_1")).toBeNull();
+    otherTab.close();
+  });
+
   it("tells other tabs about every way a collage is stored", async () => {
     const told: unknown[] = [];
     const otherTab = new BroadcastChannel(CHANNEL);
