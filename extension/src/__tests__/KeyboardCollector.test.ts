@@ -300,6 +300,52 @@ describe("KeyboardCollector", () => {
     ]);
   });
 
+  it("records composed text once, not every step of composing it", async () => {
+    vi.mocked(browser.storage.local.get).mockImplementation(async () => ({
+      collection_keyboard_privacy_level: 100,
+    }));
+    const collector = new KeyboardCollector();
+    const emitted: KeyboardEventData[] = [];
+    collector.setEmitCallback((event) => {
+      emitted.push(event);
+    });
+    const input = appendInput();
+    collector.enable();
+    await vi.advanceTimersByTimeAsync(0);
+    input.dispatchEvent(new FocusEvent("focus", { bubbles: true }));
+    insertText(input, "a", "a");
+    const compose = (type: string, data = "") =>
+      input.dispatchEvent(new CompositionEvent(type, { bubbles: true, data }));
+    const update = (data: string, inputType = "insertCompositionText") => {
+      input.value = `a${data}`;
+      input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType, data }));
+    };
+
+    compose("compositionstart");
+    for (const text of ["n", "に", "にh", "にほ"]) update(text);
+    // A long pause over the candidate list does not split the word.
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(emitted).toEqual([]);
+    update("日本");
+    compose("compositionend", "日本");
+
+    // Safari's ending, then a composition the person cancels.
+    compose("compositionstart");
+    update("g");
+    update("", "deleteCompositionText");
+    update("語", "insertFromComposition");
+    compose("compositionend", "語");
+    compose("compositionstart");
+    update("x");
+    update("");
+    compose("compositionend");
+    await vi.advanceTimersByTimeAsync(5_000);
+    collector.disable();
+
+    expect(emitted).toHaveLength(1);
+    expect(emitted[0].sequence?.map((action) => action.text)).toEqual(["a日本語"]);
+  });
+
   it("removes storage change listeners when disabled", () => {
     const collector = new KeyboardCollector();
 

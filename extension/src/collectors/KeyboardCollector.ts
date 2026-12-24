@@ -65,6 +65,12 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
   private beforeUnloadHandler?: (e: Event) => void;
   private storageChangedHandler?: Parameters<typeof browser.storage.onChanged.addListener>[0];
 
+  private compositionHandler?: (e: CompositionEvent) => void;
+
+  // Text an input method (Japanese, Chinese, accents, ...) is still composing.
+  // Every update carries all of it, so it replaces what the last one added.
+  private composing: string = '';
+
   // Typing sequence tracking
   private sequence: TypingAction[] = [];
   private textBefore: string = '';
@@ -162,6 +168,11 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
       this.handleInput(e as InputEvent);
     };
 
+    this.compositionHandler = (e: CompositionEvent) => {
+      if (e.target !== this.focusedInput) return;
+      this.composing = e.type === 'compositionstart' ? e.data ?? '' : '';
+    };
+
     // Set up beforeunload handler to flush pending typing on page navigation
     this.beforeUnloadHandler = (e: Event) => {
       if (this.sequence.length > 0) {
@@ -174,6 +185,8 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
     document.addEventListener('blur', this.blurHandler, true);
     document.addEventListener('keydown', this.keydownHandler, true);
     document.addEventListener('input', this.inputHandler, true);
+    document.addEventListener('compositionstart', this.compositionHandler, true);
+    document.addEventListener('compositionend', this.compositionHandler, true);
     window.addEventListener('beforeunload', this.beforeUnloadHandler);
   }
 
@@ -197,6 +210,12 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
     if (this.inputHandler) {
       document.removeEventListener('input', this.inputHandler, true);
       this.inputHandler = undefined;
+    }
+
+    if (this.compositionHandler) {
+      document.removeEventListener('compositionstart', this.compositionHandler, true);
+      document.removeEventListener('compositionend', this.compositionHandler, true);
+      this.compositionHandler = undefined;
     }
 
     if (this.beforeUnloadHandler) {
@@ -437,11 +456,23 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
       return;
     }
 
-    // Handle regular text insertion (insertText, insertCompositionText)
+    // Handle text from an input method. Safari ends by deleting the composition
+    // and inserting the result (deleteCompositionText, insertFromComposition).
     if (
-      (inputType === 'insertText' || inputType === 'insertCompositionText') &&
-      data
+      inputType === 'insertCompositionText' ||
+      inputType === 'deleteCompositionText' ||
+      inputType === 'insertFromComposition'
     ) {
+      this.replaceComposition(data ?? '');
+      if (inputType === 'insertFromComposition') this.composing = '';
+      this.textBefore = this.getElementText(this.focusedInput);
+      this.lastKeydown = null;
+      this.resetDebounce();
+      return;
+    }
+
+    // Handle regular text insertion
+    if (inputType === 'insertText' && data) {
       this.addTypeAction(data);
       this.textBefore = this.getElementText(this.focusedInput);
       this.lastKeydown = null;
@@ -473,11 +504,27 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
     }
 
     this.debounceTimer = window.setTimeout(() => {
+      // Wait for the input method: its next update repeats this text.
+      if (this.composing && this.focusedInput) {
+        this.resetDebounce();
+        return;
+      }
       if (this.sequence.length > 0) {
         this.flushTypingEvent();
       }
       this.debounceTimer = null;
     }, DEBOUNCE_DELAY);
+  }
+
+  /** Swap the text being composed for its latest version. */
+  private replaceComposition(text: string): void {
+    const last = this.sequence[this.sequence.length - 1];
+    if (this.composing && last?.action === 'type' && last.text?.endsWith(this.composing)) {
+      last.text = last.text.slice(0, -this.composing.length);
+      if (!last.text && !text) this.sequence.pop();
+    }
+    if (text) this.addTypeAction(text);
+    this.composing = text;
   }
 
   /**
@@ -541,6 +588,7 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
     this.firstActionTime = 0;
     this.sequenceInput = null;
     this.sequencePrefix = '';
+    this.composing = '';
   }
 
   /**
