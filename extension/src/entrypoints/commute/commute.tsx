@@ -519,6 +519,7 @@ function LandscapeWindow({
   edge,
   stops,
   stopIndex,
+  serverNow,
 }: {
   currentStop: CommuteStop;
   platformStop: CommuteStop;
@@ -527,6 +528,7 @@ function LandscapeWindow({
   edge: "upper" | "lower";
   stops: CommuteStop[];
   stopIndex: number;
+  serverNow: number;
 }) {
   const passingSites = getPassingSceneryStops(
     stops,
@@ -556,7 +558,7 @@ function LandscapeWindow({
             <span className="passing-site__domain" title={stop.domain}>
               {stop.domain}
             </span>
-            <i>{formatStopAge(stop)} ago</i>
+            <i>{formatStopAge(stop, serverNow)} ago</i>
           </span>
         ))}
       <Platform
@@ -1305,6 +1307,7 @@ function Banner({
   currentStop,
   hasSeat,
   routeComplete,
+  serverNow,
   slowModePlatformPhase,
 }: {
   phase: CommutePhase;
@@ -1313,6 +1316,7 @@ function Banner({
   currentStop: CommuteStop;
   hasSeat: boolean;
   routeComplete: boolean;
+  serverNow: number;
   slowModePlatformPhase?: SlowModePlatformPhase;
 }) {
   let message: React.ReactNode;
@@ -1366,7 +1370,7 @@ function Banner({
     mobileMessage = `stopped · ${secondsLeft}s`;
   } else if (phase === "arriving") {
     message = `now arriving at ${stopName}`;
-    aside = `last visited ${formatStopAge(currentStop)} ago`;
+    aside = `last visited ${formatStopAge(currentStop, serverNow)} ago`;
     mobileMessage = "arriving";
   } else {
     message = `${secondsLeft} ${
@@ -1604,11 +1608,10 @@ function InternetCommute({
     return () => window.clearInterval(timer);
   }, []);
 
+  const serverNow = clockNow + serverTimeOffsetMs;
   const elapsedSeconds = Math.max(
     0,
-    Math.floor(
-      (clockNow + serverTimeOffsetMs - assignment.createdAt) / 1_000,
-    ),
+    Math.floor((serverNow - assignment.createdAt) / 1_000),
   );
   const sharedRouteTiming = getCommuteTiming(
     elapsedSeconds,
@@ -1715,6 +1718,7 @@ function InternetCommute({
           }
           hasSeat={hasSeat}
           routeComplete={timing.complete}
+          serverNow={serverNow}
           slowModePlatformPhase={slowModePlatformPhase}
         />
 
@@ -1779,6 +1783,7 @@ function InternetCommute({
               edge="upper"
               stops={sceneryStops}
               stopIndex={timing.stopIndex}
+              serverNow={serverNow}
             />
             <CommuteCar
               id="internet-commute-car"
@@ -1819,6 +1824,7 @@ function InternetCommute({
               edge="lower"
               stops={sceneryStops}
               stopIndex={timing.stopIndex}
+              serverNow={serverNow}
             />
           </CommuteStage>
         )}
