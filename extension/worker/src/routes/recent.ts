@@ -331,7 +331,14 @@ const PUBLIC_URL_DATA_KEYS = ['url', 'from_url', 'canonical_url', 'favicon_url']
  * which only the participant's own signed restore returns.
  */
 export function toPublicEvent(event: CollectionEvent): CollectionEvent {
-  const source = (event.data ?? {}) as Record<string, unknown>;
+  // Ingest only requires `data` to be truthy, so a stored row can hold a
+  // string or number; such data carries nothing a reader can use and is
+  // dropped rather than letting `in` throw on it.
+  const raw: unknown = event.data;
+  const source: Record<string, unknown> =
+    typeof raw === 'object' && raw !== null && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
   let data = source;
   if (PUBLIC_URL_DATA_KEYS.some((key) => key in source) || 'state' in source) {
     const { state, ...rest } = source;

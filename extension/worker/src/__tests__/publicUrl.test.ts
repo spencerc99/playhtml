@@ -13,6 +13,8 @@ describe('sanitizePublicUrl', () => {
     ['https://m.youtube.com/watch?v=dQw4w9WgXcQ', 'https://m.youtube.com/watch?v=dQw4w9WgXcQ'],
     ['https://notyoutube.com/watch?v=dQw4w9WgXcQ', 'https://notyoutube.com/watch'],
     ['https://www.youtube.com/results?search_query=private', 'https://www.youtube.com/results'],
+    ['https://www.youtube.com/embed/x?v=dQw4w9WgXcQ', 'https://www.youtube.com/embed/x'],
+    ['https://www.youtube.com/watch?v=not-an-id-secret-token', 'https://www.youtube.com/watch'],
   ])('cleans %s', (input, expected) => {
     expect(sanitizePublicUrl(input)).toBe(expected);
   });

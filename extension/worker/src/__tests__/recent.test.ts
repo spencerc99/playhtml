@@ -515,6 +515,30 @@ describe('public URLs in GET /events/recent', () => {
     expect(youtube.data).toEqual({ event: 'move' });
   });
 
+  it('answers 200 when a stored row has non-object data', async () => {
+    fakeEventTables({
+      events: {
+        data: [
+          { ...makeRow(0), data: 'a stored string' },
+          { ...makeRow(1), data: 42 },
+          { ...makeRow(2), url: 'https://example.com/a?token=secret' },
+        ],
+        error: null,
+      },
+      pageMeta: () => ({ data: [], error: null }),
+      participants: { data: [], error: null },
+    });
+
+    const response = await handleRecent(
+      new Request('https://worker.example/events/recent?type=cursor'),
+      env,
+    );
+    expect(response.status).toBe(200);
+    const events = (await response.json()) as Array<{ data: unknown; meta: { url: string } }>;
+    expect(events.map((event) => event.data)).toEqual([{}, {}, { event: 'move' }]);
+    expect(events[2].meta.url).toBe('https://example.com/a');
+  });
+
   it('keeps full URLs for internal callers of loadRecentEvents', async () => {
     const stored = 'https://example.com/search?q=kept';
     fakeEventTables({
