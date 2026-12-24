@@ -77,6 +77,13 @@ interface StripRow {
   rips_required: number | null;
 }
 
+type StandingFields = Pick<StripRow, 'rips' | 'rips_required'>;
+
+/** Mirrors isFullyTorn in the extension's quarantine-tape/types.ts. */
+function isFullyTorn({ rips, rips_required }: StandingFields): boolean {
+  return rips_required !== null && rips.length >= rips_required;
+}
+
 interface StripDTO {
   id: string;
   type: TapeType;
@@ -256,15 +263,16 @@ export async function handleQuarantineRip(request: Request, env: Env): Promise<R
     // page's standing-strip count changes underneath it.
     let ripsRequired = strip.rips_required;
     if (ripsRequired === null) {
-      const { count, error: countErr } = await supabase
+      const { data: strips, error: stripsErr } = await supabase
         .from('quarantine_strips')
-        .select('id', { count: 'exact', head: true })
+        .select('rips, rips_required')
         .eq('url', strip.url);
-      if (countErr) {
-        console.error('[Quarantine] rip strip count failed:', countErr);
+      if (stripsErr) {
+        console.error('[Quarantine] rip strip count failed:', stripsErr);
         return jsonResponse(503, { error: 'Store temporarily unavailable' });
       }
-      ripsRequired = (count ?? 0) >= SET_THRESHOLD ? SET_THRESHOLD : 1;
+      const standing = (strips as StandingFields[]).filter((s) => !isFullyTorn(s));
+      ripsRequired = standing.length >= SET_THRESHOLD ? SET_THRESHOLD : 1;
     }
 
     const nextRips = [...rips, { by, at: Date.now(), pos }];
