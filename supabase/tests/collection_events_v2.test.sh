@@ -156,10 +156,17 @@ reads=(
   "public.participant_events_page('pk_0', 'navigation', $cursor, $cursor_id, 15)"
   "public.participant_events_page('pk_unknown', 'cursor')"
 )
+# Cursor colors live in participants, keyed by the full pid string; the Worker joins
+# them onto rows by participant_id, so the same pids must come back in every phase.
+run_sql "create table if not exists public.participants (pid text primary key, cursor_color text)" >/dev/null
+run_sql "insert into public.participants values ('pk_0', '#ff6600'), ('pk_1', '#3366ff') on conflict do nothing" >/dev/null
 read_all() {
   local out=""
   for read in "${reads[@]}"; do
     out+="$(as_worker "select coalesce(string_agg(to_jsonb(r)::text, ',' order by r.ts desc, r.id desc), 'none') || ' n=' || count(*) from $read r")"$'\n'
+  done
+  for read in "public.recent_events_page(p_limit => 1000)" "public.participant_events_page('pk_0', 'cursor')" "public.page_events_page($hashes, 'cursor')"; do
+    out+="colors $(run_sql "select string_agg(r.id || ':' || coalesce(p.cursor_color, 'none'), ',' order by r.ts desc, r.id desc) from $read r left join public.participants p on p.pid = r.participant_id")"$'\n'
   done
   # Rows with equal timestamps come back in either order; the Worker uses these as a set.
   out+="$(as_worker "select string_agg(distinct r, ',') || ' n=' || count(*) from public.recent_participant_ids('-infinity', 20) r")"
@@ -174,6 +181,9 @@ if [[ "$legacy_reads" != "$v2_reads" ]]; then
   echo "reads differ between collection_events and collection_events_v2" >&2
   exit 1
 fi
+# Colors came back for the participants that have one, in both phases.
+colors="$(grep '^colors' <<<"$v2_reads")"
+[[ "$colors" == *':#ff6600'* && "$colors" == *':#3366ff'* && "$colors" == *':none'* ]] || { echo "colors missing: ${colors:0:300}" >&2; exit 1; }
 # The reads actually returned rows, and every column came back.
 assert_equals "1000" "$(as_worker "select count(*) from public.recent_events_page()")"
 assert_equals "a.example|https://a.example/two?x=1|Australia/Hobart|1001" "$(as_worker "select domain || '|' || url || '|' || timezone || '|' || viewport_width from public.recent_events_page(p_participant_id => 'pk_1') where id = 'a00001'")"
