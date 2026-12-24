@@ -1,6 +1,6 @@
 // ABOUTME: Drives the real PartyServer load and alarm paths to verify breaker behavior.
 // ABOUTME: Asserts rooms stay available while failed work backs off or is disabled.
-import { beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import * as awarenessProtocol from "y-protocols/awareness";
@@ -3577,6 +3577,57 @@ describe("waking from the stored document copy", () => {
     expect(versionReadCount).toBe(1);
     expect(documentReadCount).toBe(1);
     expect(woken.document.getMap("play").size).toBeGreaterThan(0);
+  });
+
+  describe("with a single load attempt", () => {
+    beforeEach(() => {
+      workerEnv.SUPABASE_LOAD_ATTEMPTS = "1";
+      workerEnv.DOCUMENT_COPY_LOOKUP_TIMEOUT_MS = "20";
+    });
+    afterEach(() => {
+      workerEnv.SUPABASE_LOAD_ATTEMPTS = "3";
+      delete workerEnv.DOCUMENT_COPY_LOOKUP_TIMEOUT_MS;
+      delete workerEnv.SUPABASE_LOAD_TIMEOUT_MS;
+      beforeDocumentRead = null;
+    });
+
+    test("an unreadable copy still leaves the download its attempt", async () => {
+      const { storage } = await openedRoom();
+      const get = storage.get.bind(storage);
+      storage.get = async (key) => {
+        if (key.startsWith("documentCopy:")) throw new Error("storage error");
+        return get(key);
+      };
+
+      const woken = restartRoom(storage);
+      await startRoom(woken);
+
+      expect(documentReadCount).toBe(1);
+      expect(woken.persistenceMode.kind).toBe("available");
+      expect(woken.document.getMap("play").size).toBeGreaterThan(0);
+    });
+
+    test("a version check that never answers leaves the download its full time", async () => {
+      const { storage } = await openedRoom();
+      // Shorter than the lookup and the download together.
+      workerEnv.DOCUMENT_COPY_LOOKUP_TIMEOUT_MS = "150";
+      workerEnv.SUPABASE_LOAD_TIMEOUT_MS = "200";
+      let reads = 0;
+      beforeDocumentRead = () => {
+        reads += 1;
+        return reads === 1
+          ? new Promise(() => {})
+          : new Promise((resolve) => setTimeout(resolve, 100));
+      };
+
+      const woken = restartRoom(storage);
+      await startRoom(woken);
+
+      expect(versionReadCount).toBe(1);
+      expect(documentReadCount).toBe(1);
+      expect(woken.persistenceMode.kind).toBe("available");
+      expect(woken.document.getMap("play").size).toBeGreaterThan(0);
+    });
   });
 
   test("a save still succeeds when the copy cannot be written", async () => {

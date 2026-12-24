@@ -44,6 +44,7 @@ import {
   DEFAULT_QUARANTINE_FAILURE_THRESHOLD,
   DEFAULT_FAILURE_BACKOFF_MS,
   DEFAULT_FAILURE_BACKOFF_MAX_MS,
+  DEFAULT_DOCUMENT_COPY_LOOKUP_TIMEOUT_MS,
   DEFAULT_SUPABASE_LOAD_ATTEMPTS,
   DEFAULT_SUPABASE_LOAD_RETRY_DELAY_MS,
   DEFAULT_SUPABASE_LOAD_TIMEOUT_MS,
@@ -126,6 +127,7 @@ import {
   formatPersistenceFailureLog,
   getErrorMessage,
   retryWithinTimeout,
+  withTimeout,
   type PersistenceMode,
 } from "./persistenceMode";
 import { getConnectionCloseDiagnostic } from "./connectionDiagnostics";
@@ -648,6 +650,13 @@ export class PartyServer extends YServer {
     return { violation: decision.violation };
   }
 
+  private getDocumentCopyLookupTimeoutMs(): number {
+    return readPositiveNumberEnv(
+      "DOCUMENT_COPY_LOOKUP_TIMEOUT_MS",
+      DEFAULT_DOCUMENT_COPY_LOOKUP_TIMEOUT_MS
+    );
+  }
+
   private getSupabaseLoadTimeoutMs(): number {
     return readPositiveNumberEnv(
       "SUPABASE_LOAD_TIMEOUT_MS",
@@ -987,6 +996,26 @@ export class PartyServer extends YServer {
       console.warn(
         `[PartyServer] Could not update the stored document copy for room=${this.name}: ${getErrorMessage(error)}`
       );
+    }
+  }
+
+  // An error or a slow answer only means the document gets downloaded. It must
+  // not use up the download's own time and retries.
+  private async findCurrentDocumentCopy(): Promise<string | null> {
+    const timeoutMs = this.getDocumentCopyLookupTimeoutMs();
+    try {
+      return await withTimeout(
+        (signal) => this.readCurrentDocumentCopy(signal),
+        {
+          timeoutMs,
+          errorMessage: `Document copy lookup timed out after ${timeoutMs}ms`,
+        }
+      );
+    } catch (error) {
+      console.warn(
+        `[PartyServer] Could not use the stored document copy for room=${this.name}, downloading instead: ${getErrorMessage(error)}`
+      );
+      return null;
     }
   }
 
@@ -2286,7 +2315,11 @@ export class PartyServer extends YServer {
     // increment survives and the next start counts it.
     const loadAttempts = await this.circuitBreaker.beginRiskyOperation("load");
 
-    // Load the document from Supabase on first connection
+    // Skipped after a failed load, in case the copy is what failed.
+    const copiedDocument =
+      loadAttempts === 1 ? await this.findCurrentDocumentCopy() : null;
+
+    // Otherwise load the document from Supabase, with its full time and retries
     const timeoutMs = this.getSupabaseLoadTimeoutMs();
     const attempts = this.getSupabaseLoadAttempts();
     const retryDelayMs = this.getSupabaseLoadRetryDelayMs();
@@ -2294,51 +2327,47 @@ export class PartyServer extends YServer {
     let successfulAttempt = 1;
     let successfulAttemptElapsedMs = 0;
     let downloadedVersion: string | null = null;
-    const result = await retryWithinTimeout(
-      async (signal, attempt) => {
-        const attemptStartedAt = Date.now();
-        successfulAttempt = attempt;
-        // A retry skips the copy, in case the copy is what failed.
-        const copiedDocument =
-          attempt === 1 && loadAttempts === 1
-            ? await this.readCurrentDocumentCopy(signal)
-            : null;
-        if (copiedDocument !== null) {
+    const downloadDocument = () =>
+      retryWithinTimeout(
+        async (signal, attempt) => {
+          const attemptStartedAt = Date.now();
+          successfulAttempt = attempt;
+          const queryResult = await supabase
+            .from("documents")
+            .select(`document, ${DOCUMENT_VERSION_COLUMN}`)
+            .eq("name", this.name)
+            .abortSignal(signal)
+            .maybeSingle();
           successfulAttemptElapsedMs = Date.now() - attemptStartedAt;
-          return { data: { document: copiedDocument } };
-        }
-        const queryResult = await supabase
-          .from("documents")
-          .select(`document, ${DOCUMENT_VERSION_COLUMN}`)
-          .eq("name", this.name)
-          .abortSignal(signal)
-          .maybeSingle();
-        successfulAttemptElapsedMs = Date.now() - attemptStartedAt;
-        if (queryResult.error) {
-          throw new Error(queryResult.error.message);
-        }
-        if (queryResult.data) {
-          downloadedVersion = queryResult.data.version;
-        }
-        return { data: queryResult.data };
-      },
-      {
-        attempts,
-        timeoutMs,
-        retryDelayMs,
-        errorMessage: `Supabase document load timed out after ${timeoutMs}ms`,
-        onRetry: ({ attempt, elapsedMs, retryAfterMs, error }) => {
-          const timing = elapsedMs >= 1000 ? ` after ${elapsedMs}ms` : "";
-          console.warn(
-            `[PartyServer] Supabase document load attempt ${attempt}/${attempts} failed${timing} for room=${this.name}; ` +
-              `retrying in ${retryAfterMs}ms: ${getErrorMessage(error)}`
-          );
+          if (queryResult.error) {
+            throw new Error(queryResult.error.message);
+          }
+          if (queryResult.data) {
+            downloadedVersion = queryResult.data.version;
+          }
+          return { data: queryResult.data };
         },
-      }
-    ).catch((error) => {
-      this.enterTransientPersistenceMode(error);
-      return null;
-    });
+        {
+          attempts,
+          timeoutMs,
+          retryDelayMs,
+          errorMessage: `Supabase document load timed out after ${timeoutMs}ms`,
+          onRetry: ({ attempt, elapsedMs, retryAfterMs, error }) => {
+            const timing = elapsedMs >= 1000 ? ` after ${elapsedMs}ms` : "";
+            console.warn(
+              `[PartyServer] Supabase document load attempt ${attempt}/${attempts} failed${timing} for room=${this.name}; ` +
+                `retrying in ${retryAfterMs}ms: ${getErrorMessage(error)}`
+            );
+          },
+        }
+      ).catch((error) => {
+        this.enterTransientPersistenceMode(error);
+        return null;
+      });
+    const result =
+      copiedDocument !== null
+        ? { data: { document: copiedDocument } }
+        : await downloadDocument();
 
     if (result === null) {
       await this.schedulePersistenceRecovery(loadAttempts);
