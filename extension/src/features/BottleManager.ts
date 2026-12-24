@@ -68,6 +68,7 @@ export interface BottleRenderRequest {
 const STORAGE_LAST_SEEN = "bottle:lastSeen:v1";
 const MAX_VISIBLE_BOTTLES = 3;
 const EMPTY_BOTTLE_PROBABILITY = 0.3;
+const PAGE_SETTLE_MS = [100, 500, 1500, 3000, 6000];
 
 /** Optional metadata attached to a sealed note beyond its text. */
 export interface SealMeta {
@@ -86,6 +87,7 @@ export class BottleManager {
   private channel: PageDataChannel<BottlePageData> | null = null;
   private renderCallback: RenderCallback | null = null;
   private cleanups: (() => void)[] = [];
+  private settleTimers: ReturnType<typeof setTimeout>[] = [];
 
   // Whether to show an empty bottle at all. The probability roll is made once
   // per page load and kept sticky: re-rolling each render (fires on channel
@@ -142,8 +144,18 @@ export class BottleManager {
       this.channel?.destroy();
     });
 
-    // Initial render after a tick so the host page DOM has settled
-    setTimeout(() => this.render(), 100);
+    this.renderAsPageSettles();
+  }
+
+  /**
+   * A bottle only shows once the content it sits beside exists, and pages often
+   * build that content after loading. Look again over the first few seconds.
+   */
+  private renderAsPageSettles(): void {
+    for (const timer of this.settleTimers) clearTimeout(timer);
+    this.settleTimers = PAGE_SETTLE_MS.map((ms) =>
+      setTimeout(() => this.render(), ms),
+    );
   }
 
   /**
@@ -295,6 +307,7 @@ export class BottleManager {
   destroy(): void {
     for (const c of this.cleanups) c();
     this.cleanups = [];
+    for (const timer of this.settleTimers) clearTimeout(timer);
     this.channel = null;
     this.renderCallback = null;
   }
