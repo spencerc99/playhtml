@@ -40,6 +40,7 @@ import {
   getAccumulationEvictions,
   useCursorTrails,
 } from "../hooks/useCursorTrails";
+import { freezeInk } from "../hooks/useInkCanvas";
 import { useAccumulatedEvents } from "../hooks/useAccumulatedEvents";
 import { useKeyboardTyping } from "../hooks/useKeyboardTyping";
 import { useViewportScroll } from "../hooks/useViewportScroll";
@@ -499,6 +500,9 @@ interface MovementCanvasProps {
   };
 }
 
+/** Pixels in a saved picture per pixel on the page. */
+const CAPTURE_SCALE = 2;
+
 export const MovementCanvas: React.FC<MovementCanvasProps> = ({
   installationRecordings,
   events,
@@ -918,11 +922,13 @@ export const MovementCanvas: React.FC<MovementCanvasProps> = ({
     await new Promise<void>((resolve) =>
       requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
     );
+    let unfreeze: (() => void) | undefined;
     try {
       const html2canvas = (await import("html2canvas")).default;
+      unfreeze = freezeInk(containerRef.current, CAPTURE_SCALE);
       const canvas = await html2canvas(containerRef.current, {
         backgroundColor: getComputedStyle(containerRef.current).backgroundColor,
-        scale: 2,
+        scale: CAPTURE_SCALE,
       });
       const link = document.createElement("a");
       const vizLabel = formatVizLabel(activeVisualizations);
@@ -931,6 +937,7 @@ export const MovementCanvas: React.FC<MovementCanvasProps> = ({
       link.click();
       playShutterSound();
     } finally {
+      unfreeze?.();
       setCaptureCleanOverride(false);
     }
   }, [selectedDays, activeVisualizations]);

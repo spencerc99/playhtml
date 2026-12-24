@@ -45,6 +45,32 @@ export interface InkCanvasRefs {
   viewRef: MutableRefObject<Rect>;
 }
 
+const pictures = new WeakMap<Element, (scale: number) => HTMLCanvasElement>();
+
+/**
+ * Puts a plain picture in place of every trail canvas inside `root`, for tools
+ * that copy the page: a WebGL canvas reads as blank outside its own frame.
+ * `scale` is picture pixels per page pixel. Returns what undoes it.
+ */
+export function freezeInk(root: Element, scale: number): () => void {
+  const frozen = [...root.querySelectorAll<HTMLCanvasElement>("canvas")].flatMap(
+    (canvas) => {
+      const picture = pictures.get(canvas)?.(scale);
+      if (!picture) return [];
+      picture.style.cssText = canvas.style.cssText;
+      canvas.after(picture);
+      canvas.style.display = "none";
+      return [{ canvas, picture }];
+    },
+  );
+  return () => {
+    for (const { canvas, picture } of frozen) {
+      picture.remove();
+      canvas.style.display = "";
+    }
+  };
+}
+
 export function useInkCanvas(options: UseInkCanvasOptions): InkCanvasRefs {
   const { hostRef, allowSoftware } = options;
   const latest = useRef(options);
@@ -71,6 +97,13 @@ export function useInkCanvas(options: UseInkCanvasOptions): InkCanvasRefs {
       return;
     }
     inkRef.current = ink;
+    pictures.set(canvas, (scale) =>
+      ink.snapshot(
+        viewRef.current,
+        host.clientWidth * scale,
+        host.clientHeight * scale,
+      ),
+    );
     latest.current.onReady(ink);
     const { handleRef } = latest.current;
     if (handleRef) {
