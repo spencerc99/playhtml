@@ -294,7 +294,7 @@ function EveryTrail() {
     `${rate.fps} fps`,
     `${rate.slowestMs} ms slowest`,
     `${onPage.toLocaleString()} trails`,
-    stats && `${stats.moving.toLocaleString()} moving`,
+    stats && `${stats.moving.toLocaleString()} redrawn`,
     stats && `${Math.round(stats.megabytes)} MB`,
   ].filter(Boolean);
 
