@@ -7,7 +7,6 @@ import { createSupabaseClient, type Env } from '../lib/supabase';
 import { loadParticipantColors } from '../lib/participantColors';
 import { getEarlierEventFilter } from '../lib/eventCursorFilter';
 import { parseOptionalIsoDate, parseOptionalPositiveInt } from '../lib/requestInput';
-import { hideSecretTyping } from '../lib/secretTyping';
 import { parseUrlHashes } from '../../../src/utils/pageEventUrls';
 import {
   buildPageRef,
@@ -311,10 +310,7 @@ export async function loadRecentEvents(
 
   if (error) return { events: null, error };
 
-  const allEvents = (await toCollectionEvents(supabase, rows)).map((event) => ({
-    ...event,
-    data: hideSecretTyping(event.type, event.data, event.meta.url),
-  }));
+  const allEvents = await toCollectionEvents(supabase, rows);
 
   // Applied after the page_metadata_history join: drops events with no
   // metadata row (e.g. older events ingested before page_metadata_history existed).
