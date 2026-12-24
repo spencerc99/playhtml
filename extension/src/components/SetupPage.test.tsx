@@ -69,7 +69,10 @@ const carriedSetup: ExportedSetup = {
   newTab: true,
 };
 
-async function exportFile(setup?: ExportedSetup): Promise<File> {
+async function exportFile(
+  setup?: ExportedSetup,
+  person = importedPerson,
+): Promise<File> {
   const pages = [
     [
       { id: "one", type: "cursor" },
@@ -82,22 +85,22 @@ async function exportFile(setup?: ExportedSetup): Promise<File> {
     contents: {
       history: 2,
       you: true,
-      youColor: "#aa3366",
-      youId: importedPerson.public.publicKey,
+      youColor: person.public.playerStyle.colorPalette[0],
+      youId: person.public.publicKey,
       ...(setup ? { setup: true } : {}),
     },
     readEventPage: async () => pages.shift() ?? null,
-    identity: importedPerson.public,
-    you: importedPerson,
+    identity: person.public,
+    you: person,
     setup,
   });
   return new File([await blob.arrayBuffer()], "we-were-online.json.gz");
 }
 
-async function pickFile(container: HTMLElement, file: File) {
+async function pickFile(container: HTMLElement, ...files: File[]) {
   const input = container.querySelector<HTMLInputElement>('input[type="file"]');
   if (!input) throw new Error("Missing file input");
-  Object.defineProperty(input, "files", { value: [file], configurable: true });
+  Object.defineProperty(input, "files", { value: files, configurable: true });
   await act(async () => {
     input.dispatchEvent(new Event("change", { bubbles: true }));
   });
@@ -276,6 +279,40 @@ describe("SetupPage", () => {
         expect.objectContaining({ onboarding_complete: "true" }),
       );
       expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      cleanup(root, container);
+    }
+  });
+
+  it("becomes the person the preview showed when two files hold different ones", async () => {
+    vi.mocked(browser.runtime.sendMessage).mockResolvedValue({
+      success: true,
+      imported: 2,
+      alreadyHeld: 0,
+      scrapsAdded: false,
+    });
+    const { container, root } = await renderSetup();
+
+    try {
+      await click(container, "Import your data");
+      await pickFile(
+        container,
+        await exportFile(),
+        await exportFile(undefined, {
+          ...importedPerson,
+          public: { ...importedPerson.public, publicKey: "pk_someone_else" },
+        }),
+      );
+      await eventually(() =>
+        expect(container.textContent).toContain("pk_impo…person"),
+      );
+      await click(container, "Import");
+      await eventually(() =>
+        expect(container.textContent).toContain("Imported 4 events."),
+      );
+      expect(vi.mocked(saveStoredPlayerIdentity).mock.calls).toEqual([
+        [importedPerson],
+      ]);
     } finally {
       cleanup(root, container);
     }

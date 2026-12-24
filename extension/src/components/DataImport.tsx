@@ -392,7 +392,12 @@ export function useDataImport({
               rowsRead.collages++;
             }
           } else if (item.section === "you") {
-            if (choices.you && (await importIdentity(item.value))) {
+            // Of several files, the preview shows the first one's identity.
+            if (
+              choices.you &&
+              !becameYou &&
+              (await importIdentity(item.value))
+            ) {
               becameYou = true;
               await onBecameYou?.();
             }
