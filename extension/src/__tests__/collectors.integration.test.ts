@@ -321,6 +321,29 @@ describe("Collector Integration", () => {
       addEventSpy.mockRestore();
     });
 
+    it("collects again after a pause, also when turned off and on meanwhile", async () => {
+      const cursorCollector = new CursorCollector();
+      manager.registerCollector(cursorCollector);
+      const createEvent = vi.spyOn(manager.getEventBuffer(), "createEvent");
+      await manager.setMode("cursor", "local");
+
+      manager.pauseAll();
+      await manager.setMode("cursor", "off");
+      manager.resumeAll();
+      await manager.setMode("cursor", "local");
+      simulateMouseMove(100, 100);
+      await advanceTime(250);
+      expect(createEvent).toHaveBeenCalled();
+
+      createEvent.mockClear();
+      await manager.setMode("cursor", "off");
+      manager.pauseAll();
+      await manager.setMode("cursor", "local");
+      simulateMouseMove(300, 300);
+      await advanceTime(250);
+      expect(createEvent).not.toHaveBeenCalled();
+    });
+
     it("creates events with correct type and data", async () => {
       const cursorCollector = new CursorCollector();
       manager.registerCollector(cursorCollector);
