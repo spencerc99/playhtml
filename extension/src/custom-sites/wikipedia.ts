@@ -385,9 +385,13 @@ export async function initWikipedia(deps: CustomSiteDeps): Promise<() => void> {
   // closure that dims unfocused cursors.
   const unfocusedPeers = new Set<string>();
 
+  // Someone with two tabs here is one person to everyone else, and their tabs'
+  // `focused` values overwrite each other. `active` exists only on the tab in
+  // use, so it always wins over a background tab's `focused: false`.
   function broadcastFocused() {
     const focused = document.hasFocus() && document.visibilityState === "visible";
     deps.presence.setMyPresence("focused", focused);
+    deps.presence.setMyPresence("active", focused ? true : null);
   }
 
   if (deps.cursorClient) {
@@ -402,20 +406,23 @@ export async function initWikipedia(deps: CustomSiteDeps): Promise<() => void> {
       },
     });
 
-    const unsubFocused = deps.presence.onPresenceChange("focused", (presences) => {
+    const updateUnfocusedPeers = (presences: Map<string, PresenceView>) => {
       const myPid = deps.presence.getMyIdentity().publicKey;
       unfocusedPeers.clear();
       presences.forEach((view, pid) => {
         if (pid === myPid) return;
-        const raw = (view as Record<string, unknown>).focused;
+        const { focused, active } = view as Record<string, unknown>;
         // Treat missing/undefined as focused (be lenient — peer may not broadcast)
-        if (raw === false) unfocusedPeers.add(pid);
+        if (focused === false && active !== true) unfocusedPeers.add(pid);
       });
       // Re-apply styles so peers that came back into focus get their dim cleared
       // and peers that just blurred get dimmed.
       cursorClient.refreshCursorStyles?.();
-    });
-    cleanups.push(unsubFocused);
+    };
+    cleanups.push(
+      deps.presence.onPresenceChange("focused", updateUnfocusedPeers),
+      deps.presence.onPresenceChange("active", updateUnfocusedPeers),
+    );
 
     broadcastFocused();
     window.addEventListener("focus", broadcastFocused);
