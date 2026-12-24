@@ -3,9 +3,18 @@
 
 import { buttonIconStyle } from "@movement/utils/buttonIcon";
 
+/**
+ * What an XML document cannot hold at all, escaped or not: control characters
+ * a page left in its text, and half of a character cut in two. One of them
+ * would keep the whole collage from being drawn.
+ */
+const NOT_IN_XML =
+  /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ud800-\udfff\ufffe\uffff]/gu;
+
 /** Escapes a value for use as XML text or inside a double-quoted attribute. */
 export function escapeXml(value: string): string {
   return value
+    .replace(NOT_IN_XML, "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")

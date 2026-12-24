@@ -33,6 +33,17 @@ describe("escapeXml", () => {
     expect(escapeXml("&amp;")).toBe("&amp;amp;");
   });
 
+  it("leaves out what no XML document can hold", () => {
+    const cutInTwo = "\u{1f388}".slice(0, 1);
+    const text = `Tide\u0008 table\u0000 ${cutInTwo}\u{1f388}`;
+    expect(escapeXml(text)).toBe("Tide table \u{1f388}");
+    const heading = { text, styles: {} };
+    expect(isWellFormed(headingBodyMarkup(heading, 20, 1.15))).toBe(true);
+    expect(() =>
+      foreignObjectDataUrl({ body: escapeXml(text), width: 10, height: 10 }),
+    ).not.toThrow();
+  });
+
   it("leaves ordinary text alone", () => {
     expect(escapeXml("Add to cart")).toBe("Add to cart");
   });
