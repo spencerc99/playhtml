@@ -1,7 +1,7 @@
 // ABOUTME: Regression tests for content-script page-lifecycle teardown/restore wiring.
 // ABOUTME: Verifies bfcache restore, listeners that are not one-shot, and the same-document navigation message.
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { EXTENSION_INSTALL_ATTRIBUTE } from "../utils/extensionInstallMarker";
 
 const storageGet = vi.hoisted(() => vi.fn());
@@ -30,12 +30,17 @@ vi.mock("webextension-polyfill", () => ({
   },
 }));
 
+const managers = vi.hoisted((): { flushForUnload: Mock }[] => []);
+
 vi.mock("../collectors/CollectorManager", () => ({
   CollectorManager: class {
+    constructor() {
+      managers.push(this);
+    }
     registerCollector = vi.fn();
     setSiteOff = vi.fn().mockResolvedValue(undefined);
     init = vi.fn().mockResolvedValue(undefined);
-    stopAll = vi.fn();
+    flushForUnload = vi.fn(() => Promise.resolve());
     pauseAll = vi.fn();
     resumeAll = vi.fn();
     getCollectorStatuses = vi.fn(() => []);
@@ -85,6 +90,7 @@ describe("content page-lifecycle wiring", () => {
       return Promise.resolve({});
     });
 
+    managers.length = 0;
     storageSet.mockReset();
     storageSet.mockResolvedValue(undefined);
 
@@ -202,5 +208,23 @@ describe("content page-lifecycle wiring", () => {
 
     expect(keepsChannelOpen).toBe(true);
     expect(sendResponse).toHaveBeenCalledWith({ success: true });
+  });
+
+  it("flushes collected events every time the page may be going away", async () => {
+    const contentScript = (await import("../entrypoints/content")).default as {
+      main: () => void;
+    };
+    contentScript.main();
+
+    await vi.waitFor(() => {
+      window.dispatchEvent(new Event("beforeunload"));
+      expect(managers[0]?.flushForUnload).toHaveBeenCalled();
+    });
+    const { flushForUnload } = managers[0];
+    flushForUnload.mockClear();
+    window.dispatchEvent(new Event("beforeunload"));
+    window.dispatchEvent(new PageTransitionEvent("pagehide"));
+
+    expect(flushForUnload).toHaveBeenCalledTimes(2);
   });
 });

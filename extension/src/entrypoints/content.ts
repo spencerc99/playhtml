@@ -1416,9 +1416,13 @@ export default defineContentScript({
         }
 
         // Best-effort final flush; browsers may not wait for async unload work.
-        window.addEventListener("beforeunload", () => {
-          void collectorManager?.stopAll().catch(console.error);
-        }, { once: true });
+        // beforeunload leaves time for the upload; pagehide picks up what was
+        // collected while the next page was still loading.
+        const flushForUnload = () => {
+          void collectorManager?.flushForUnload().catch(console.error);
+        };
+        window.addEventListener("beforeunload", flushForUnload);
+        window.addEventListener("pagehide", flushForUnload);
         if (VERBOSE) {
           console.log(
             "[Collections] Collector manager initialized successfully",

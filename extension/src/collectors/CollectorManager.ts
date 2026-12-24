@@ -302,20 +302,17 @@ export class CollectorManager {
   }
 
   /**
-   * Stop all enabled collectors, then flush buffered events.
+   * Send everything collected so far, for a page that may be about to go away.
+   * Collectors keep running: the page can also stay (a download or mail link,
+   * "Stay on page") or come back from the back/forward cache.
    * Browser unload callers should treat this as best effort.
    */
-  async stopAll(): Promise<void> {
-    this.stopInstallationPaceWatch?.();
-    this.stopInstallationPaceWatch = null;
-    const stoppingCollectors: BaseCollector<any>[] = [];
-    for (const collector of this.collectors.values()) {
-      if (collector.isEnabled()) {
-        collector.disable();
-        stoppingCollectors.push(collector);
-      }
-    }
-    await Promise.all(stoppingCollectors.map((collector) => collector.waitForPendingEvents()));
+  async flushForUnload(): Promise<void> {
+    const running = Array.from(this.collectors.values()).filter((collector) =>
+      collector.isEnabled(),
+    );
+    for (const collector of running) collector.drainPendingEvents();
+    await Promise.all(running.map((collector) => collector.waitForPendingEvents()));
     await this.eventBuffer.manualFlush();
   }
 

@@ -157,6 +157,10 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
     window.addEventListener('beforeunload', this.beforeUnloadHandler);
   }
 
+  drainPendingEvents(): void {
+    if (this.sequence.length > 0) this.flushTypingEvent();
+  }
+
   stop(): void {
     // Remove event listeners
     if (this.focusHandler) {
