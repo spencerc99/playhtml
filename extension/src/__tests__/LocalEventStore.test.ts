@@ -1975,6 +1975,24 @@ describe("LocalEventStore pending uploads", () => {
     ]);
   });
 
+  it("never queues another browser's history for upload when importing it", async () => {
+    const store = createStore();
+
+    await store.addImportedEventBatch([event("kept-private-there", "cursor")]);
+
+    await expect(store.getPendingEvents(100)).resolves.toEqual([]);
+  });
+
+  it("does not queue sent events again when their own export is imported", async () => {
+    const store = createStore();
+    await store.addEvents([event("already-sent", "cursor")]);
+    await store.markEventsAsUploaded(["already-sent"]);
+
+    await store.addImportedEventBatch(await store.getAllEvents());
+
+    await expect(store.getPendingEvents(100)).resolves.toEqual([]);
+  });
+
   it("reads every event exactly once across export pages", async () => {
     const store = createStore();
     const ids = Array.from({ length: 7 }, (_, i) => `page-event-${i}`);

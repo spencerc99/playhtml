@@ -1432,6 +1432,13 @@ export default defineBackground(() => {
               .sendMessage({ type: 'SCRAP_PHOTOS_UPDATED' })
               .catch(() => {})
           }
+          // The imported person's color and beta features apply right away
+          // instead of on the next hourly refresh.
+          if (message.becameYou) {
+            initializeIdentityServices().catch((e) =>
+              console.warn('[Background] refreshing the imported identity failed:', e),
+            )
+          }
           reply({ success: true })
         } catch (e) {
           console.error('[Background] FINISH_IMPORT error:', e)
