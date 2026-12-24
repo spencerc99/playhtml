@@ -29,3 +29,4 @@ extension/website/public/changelog/media/ and reference them here:
 - Deleting a scrap or a site's data also removes its saved pictures, and deleted scraps no longer come back.
 - Collage links are kept if you leave the studio while a collage is being shared, and the same collage open in two tabs no longer overwrites itself.
 - Setup finishes even when the network does not respond.
+- Collages you share no longer include the private part of the addresses your scraps came from. A few source links may open a more general page.
