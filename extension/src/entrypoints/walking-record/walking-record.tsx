@@ -245,8 +245,10 @@ function WalkingRecordEntryPage() {
   ]);
 
   useEffect(() => {
+    // Refreshing also recomputes the range, so a page left open past the end
+    // of its week moves on to the new one.
     const refreshCurrentPeriod = () => {
-      if (document.visibilityState === "visible" && range.endTs > Date.now()) {
+      if (document.visibilityState === "visible" && periodOffset === 0) {
         setRefreshSequence((current) => current + 1);
       }
     };
@@ -255,7 +257,7 @@ function WalkingRecordEntryPage() {
     return () => {
       document.removeEventListener("visibilitychange", refreshCurrentPeriod);
     };
-  }, [range.endTs]);
+  }, [periodOffset]);
 
   useEffect(() => {
     const summaries = summarizeWalkingRecordPeriods(
