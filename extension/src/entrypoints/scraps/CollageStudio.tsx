@@ -3490,6 +3490,7 @@ export function CollageStudio({
                       return;
                     }
                     unsharedIdRef.current = publication?.id ?? null;
+                    setNotice(null);
                     setPublication(undefined);
                   }}
                   onProblem={(text) => setNotice({ tone: "problem", text })}
