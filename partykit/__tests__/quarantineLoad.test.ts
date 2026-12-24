@@ -3762,6 +3762,70 @@ describe("sending the document as a client connects", () => {
     expect(receive(client.sent).shared).toBe("edited-while-pending");
   });
 
+  // What a client that merged everything in `sent` answers the server with.
+  function replyWithDocumentFrom(sent: unknown[]): Uint8Array {
+    const doc = new Y.Doc();
+    receive(sent, doc);
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, 0);
+    syncProtocol.writeSyncStep2(encoder, doc);
+    return encoding.toUint8Array(encoder);
+  }
+
+  function restoredDocument(): string {
+    const doc = new Y.Doc();
+    doc.getMap("play").set("shared", "restored");
+    return encodeDoc(doc);
+  }
+
+  test("a client sent the document before a reset cannot bring it back", async () => {
+    const room = createLoadedRoom(SERVER_EPOCH);
+    room.document.getMap("play").set("deleted-by-reset", true);
+    const client = await join(room, "new", "&needsDocument=1");
+    expect(receive(client.sent).documents).toBe(1);
+
+    await room.restoreFromSnapshot(restoredDocument(), { bumpEpoch: true });
+    // Encoded while the client was still empty.
+    await room.onMessage(client.connection, syncStep1(new Y.Doc()));
+    await room.onMessage(
+      client.connection,
+      replyWithDocumentFrom(client.sent)
+    );
+
+    expect(client.connection.state.__playhtmlAdmission).toBe("held");
+    expect(customMessages(client.sent)).toContainEqual(
+      expect.objectContaining({ type: "room-reset" })
+    );
+    expect(room.document.getMap("play").toJSON()).toEqual({
+      shared: "restored",
+    });
+  });
+
+  test("a client connecting in the middle of a reset is not sent the old document", async () => {
+    const room = createLoadedRoom(SERVER_EPOCH);
+    // The new epoch is visible before the live document is replaced.
+    const epochSet = createDeferred();
+    const finishReset = createDeferred();
+    const setResetEpoch = room.setResetEpoch.bind(room);
+    room.setResetEpoch = async (epoch: number) => {
+      await setResetEpoch(epoch);
+      epochSet.resolve();
+      await finishReset.promise;
+    };
+    const reset = room.restoreFromSnapshot(restoredDocument(), {
+      bumpEpoch: true,
+    });
+    await epochSet.promise;
+
+    const client = await join(room, "mid-reset", "&needsDocument=1");
+    expect(receive(client.sent).documents).toBe(0);
+
+    finishReset.resolve();
+    await reset;
+    await room.onMessage(client.connection, syncStep1(new Y.Doc()));
+    expect(receive(client.sent).shared).toBe("restored");
+  });
+
   test("a client that picks up old history from another tab is still held", async () => {
     const room = createLoadedRoom(SERVER_EPOCH);
     const client = await join(room, "second-tab", "&needsDocument=1");

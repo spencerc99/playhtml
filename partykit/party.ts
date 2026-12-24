@@ -140,6 +140,7 @@ const ACCEPTED_RESET_EPOCH_STATE_KEY = "__playhtmlAcceptedResetEpoch";
 const MESSAGE_LIMIT_STATE_KEY = "__playhtmlMessageLimit";
 const CONNECTION_OPENED_AT_STATE_KEY = "__playhtmlConnectionOpenedAt";
 const CONNECTION_ADMISSION_STATE_KEY = "__playhtmlAdmission";
+const SENT_DOCUMENT_RESET_EPOCH_STATE_KEY = "__playhtmlSentDocumentResetEpoch";
 
 // "pending": opened with a stale reset epoch, waiting for its first sync
 // message to show whether it carries document history.
@@ -150,6 +151,7 @@ type ConnectionAdmission = "pending" | "held";
 type PartyServerConnectionState = Record<string, unknown> & {
   [ACCEPTED_RESET_EPOCH_STATE_KEY]?: number | null;
   [CONNECTION_ADMISSION_STATE_KEY]?: ConnectionAdmission;
+  [SENT_DOCUMENT_RESET_EPOCH_STATE_KEY]?: number | null;
   [MESSAGE_LIMIT_STATE_KEY]?: MessageLimitState;
   [CONNECTION_OPENED_AT_STATE_KEY]?: number;
 };
@@ -2026,23 +2028,57 @@ export class PartyServer extends YServer {
       this.pendingConnectionUrls.set(connectionId, ctx.request.url);
       // Still pending even if it says it has nothing: another tab can hand it
       // old history before its first message.
-      if (needsDocument) this.sendDocumentOnConnect(connection);
+      if (needsDocument) {
+        this.sendDocumentOnConnect(connection, serverResetEpoch);
+      }
       return;
     }
 
     await this.admitConnection(connection, ctx, serverResetEpoch);
-    if (needsDocument) this.sendDocumentOnConnect(connection);
+    if (needsDocument) {
+      this.sendDocumentOnConnect(connection, serverResetEpoch);
+    }
   }
 
   // A client that says it has nothing gets the document with the connection,
   // rather than a round trip later when its request for it arrives.
-  private sendDocumentOnConnect(connection: Party.Connection): void {
+  private sendDocumentOnConnect(
+    connection: Party.Connection,
+    resetEpoch: number | null
+  ): void {
+    // A reset sets the new epoch before it replaces the live document, so the
+    // two may not match right now. The client's own request gets the answer.
+    if (this.documentMaintenanceInProgress) return;
+
+    // Kept with the socket so it survives hibernation.
+    const documentConnection =
+      connection as Party.Connection<PartyServerConnectionState>;
+    documentConnection.setState((previousState) => ({
+      ...previousState,
+      [SENT_DOCUMENT_RESET_EPOCH_STATE_KEY]: resetEpoch,
+    }));
     connection.send(
       createSyncStep2Message(Y.encodeStateAsUpdate(this.document))
     );
     this.sentDocumentOnConnect.set(
       connection.id,
       Y.encodeStateVector(this.document)
+    );
+  }
+
+  // True when the room was reset after this connection was sent the document.
+  // Its first sync message can still look empty, because the client may have
+  // encoded it before that document arrived.
+  private wasSentDocumentBeforeReset(
+    connection: Party.Connection,
+    serverResetEpoch: number | null
+  ): boolean {
+    const sentResetEpoch = (
+      connection as Party.Connection<PartyServerConnectionState>
+    ).state?.[SENT_DOCUMENT_RESET_EPOCH_STATE_KEY];
+    return (
+      sentResetEpoch !== undefined &&
+      this.isEpochStale(sentResetEpoch, serverResetEpoch)
     );
   }
 
@@ -2079,7 +2115,10 @@ export class PartyServer extends YServer {
     if (decision === "wait") return true;
 
     const serverResetEpoch = await this.getResetEpoch();
-    if (decision === "reject") {
+    if (
+      decision === "reject" ||
+      this.wasSentDocumentBeforeReset(connection, serverResetEpoch)
+    ) {
       if (serverResetEpoch === null) {
         throw new Error(
           `[PartyServer] Pending connection ${connection.id} has no room reset epoch to hold it against`
