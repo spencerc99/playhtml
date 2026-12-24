@@ -24,6 +24,7 @@ import { isImageContentHash } from "@movement/utils/scrapIdentity";
 import { keepAwake } from "./keepAwake";
 
 import {
+  MAX_SESSION_MS,
   ScreenTimeSessions,
   type ScreenTimeSession,
 } from "./screenTimeSessions";
@@ -2431,7 +2432,12 @@ export class LocalEventStore {
       const transaction = this.db.transaction([STORE_NAME], "readonly");
       const store = transaction.objectStore(STORE_NAME);
       const tsIndex = store.index("ts");
-      const range = IDBKeyRange.bound(startTs, endTs);
+      // Screen time also needs the page events around the period, so a page
+      // open across its first or last midnight keeps its time.
+      const range = IDBKeyRange.bound(
+        startTs - MAX_SESSION_MS,
+        endTs + MAX_SESSION_MS,
+      );
       const request = tsIndex.openCursor(range);
       const events: CollectionEvent[] = [];
       const sampledCursorWindows = new Set<string>();
@@ -2456,7 +2462,7 @@ export class LocalEventStore {
       request.onsuccess = () => {
         const cursor = request.result;
         if (!cursor) {
-          const sessions = screenTime.between();
+          const sessions = screenTime.between(startTs, endTs);
           const visitedDomains = new Set(
             sessions.map((session) => extractDomain(session.url)),
           );
@@ -2477,6 +2483,10 @@ export class LocalEventStore {
 
         const storedEvent = cursor.value as StoredCollectionEvent;
         if (storedEvent.type === "navigation") screenTime.add(storedEvent);
+        if (storedEvent.ts < startTs || storedEvent.ts > endTs) {
+          cursor.continue();
+          return;
+        }
         const event = toCollectionEvent(storedEvent);
 
         if (event.type === "navigation") {
@@ -2854,12 +2864,17 @@ export class LocalEventStore {
   ): Promise<ScreenTimeResult> {
     await this.ensureInitialized();
 
-    const navEvents = await this.queryByType("navigation", options);
+    const { startTs, endTs } = options;
+    // Pages open across either bound pair up with events beyond it.
+    const navEvents = await this.queryByType("navigation", {
+      ...(startTs === undefined ? {} : { startTs: startTs - MAX_SESSION_MS }),
+      ...(endTs === undefined ? {} : { endTs: endTs + MAX_SESSION_MS }),
+    });
     navEvents.sort((a, b) => a.ts - b.ts);
 
     const screenTime = new ScreenTimeSessions();
     for (const event of navEvents) screenTime.add(event);
-    const sessions = screenTime.between();
+    const sessions = screenTime.between(startTs, endTs);
 
     const totalMs = sessions.reduce((sum, s) => sum + s.durationMs, 0);
     return { totalMs, sessions };

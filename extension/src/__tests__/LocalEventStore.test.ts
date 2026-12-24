@@ -1036,6 +1036,39 @@ describe("LocalEventStore walking record events", () => {
     });
   });
 
+  it("counts a page open across the end of the period once, where it began", async () => {
+    const store = createStore();
+    const minute = 60_000;
+    const midnight = 24 * 60 * minute;
+    await store.addEvents([
+      {
+        ...event("late-focus", "navigation"),
+        ts: midnight - 30 * minute,
+        data: { event: "focus" },
+      },
+      {
+        ...event("late-blur", "navigation"),
+        ts: midnight + 30 * minute,
+        data: { event: "blur" },
+      },
+    ]);
+    const before = { startTs: 0, endTs: midnight - 1 };
+    const after = { startTs: midnight, endTs: 2 * midnight - 1 };
+    const session = {
+      url: "https://example.com/page",
+      focusTs: midnight - 30 * minute,
+      blurTs: midnight + 30 * minute,
+      durationMs: 60 * minute,
+    };
+
+    const first = await store.getWalkingRecordEvents(before);
+    expect(first.sessions).toEqual([session]);
+    expect(first.events.map(({ id }) => id)).toEqual(["late-focus"]);
+    expect((await store.getWalkingRecordEvents(after)).sessions).toEqual([]);
+    expect((await store.getScreenTime(before)).sessions).toEqual([session]);
+    expect((await store.getScreenTime(after)).sessions).toEqual([]);
+  });
+
   it("compresses interaction events into active browsing windows", async () => {
     const store = createStore();
     await store.addEvents([
