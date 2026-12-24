@@ -10,12 +10,14 @@ import {
   LEGIBILITY_KEY,
   REDACTION_CHAR,
   parseLegibility,
+  redactSequencePII,
   redactWithLegibility,
 } from '../utils/keyboardRedaction';
 import { PasswordFieldMemory, isContactField, isSecretField } from '../utils/sensitiveFields';
 
 const PRIVACY_LEVEL_KEY = LEGIBILITY_KEY;
 const FILTER_SUBSTRINGS_KEY = 'collection_keyboard_filter_substrings';
+const MAX_PREFIX_LENGTH = 100;
 const DEBOUNCE_DELAY = 5000; // 5 seconds - longer to handle gaps between typing sessions
 
 /**
@@ -48,6 +50,9 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
   // The field the pending sequence was typed in, and whether it only keeps cadence
   private sequenceInput: HTMLElement | null = null;
   private cachedIsContactField: boolean = false;
+  // The end of what the field held before the pending sequence. Never recorded;
+  // it lets a word or address split across two sequences still be recognized.
+  private sequencePrefix: string = '';
 
   // Track last focused element to accumulate sequences across focus/blur cycles
   private lastElementKey: string | null = null; // selector + position identifier
@@ -383,6 +388,7 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
       inputType === 'insertLink' ||
       inputType === 'insertHorizontalRule'
     ) {
+      this.textBefore = this.getElementText(this.focusedInput);
       return;
     }
 
@@ -392,6 +398,7 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
       inputType === 'insertFromDrop' ||
       inputType === 'insertFromPasteAsQuotation'
     ) {
+      this.textBefore = this.getElementText(this.focusedInput);
       return;
     }
 
@@ -482,6 +489,7 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
     
     if (this.firstActionTime === 0) {
       this.firstActionTime = now;
+      this.sequencePrefix = this.textBefore.slice(-MAX_PREFIX_LENGTH);
     }
 
     // Check if last action is also type - group them
@@ -509,6 +517,7 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
     
     if (this.firstActionTime === 0) {
       this.firstActionTime = now;
+      this.sequencePrefix = this.textBefore.slice(-MAX_PREFIX_LENGTH);
     }
 
     // Check if last action is also backspace - group them
@@ -531,6 +540,7 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
     this.sequence = [];
     this.firstActionTime = 0;
     this.sequenceInput = null;
+    this.sequencePrefix = '';
   }
 
   /**
@@ -555,44 +565,26 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
       return;
     }
 
-    // Check if the full typed text contains any filter substrings
-    const fullText = this.sequence.reduce((text, action) => {
-      if (action.action === 'type' && action.text) {
-        return text + action.text;
-      } else if (action.action === 'backspace' && action.deletedCount) {
-        return text.slice(0, -action.deletedCount);
-      }
-      return text;
-    }, '').toLowerCase(); // Case-insensitive matching
-
-    const containsFilteredSubstring = this.filterSubstrings.some(substring =>
-      fullText.includes(substring.toLowerCase())
+    // Null when a filtered word showed up at any point, even if deleted again
+    const safeTexts = redactSequencePII(
+      this.sequence,
+      this.filterSubstrings,
+      this.sequencePrefix,
     );
-
-    let sequence = null;
-
-    if (containsFilteredSubstring) {
-      // Redact entire sequence if it contains a filtered substring
-      sequence = this.sequence.map(action => {
-        const redacted: TypingAction = { ...action };
-        if (action.text) {
-          redacted.text = REDACTION_CHAR.repeat(action.text.length);
-        }
-        return redacted;
-      });
-    } else {
-      sequence = this.sequence.map((action, idx) => {
-        const redacted: TypingAction = { ...action };
-        if (action.text) {
-          redacted.text = redactWithLegibility(
-            action.text,
-            this.cachedIsContactField ? 0 : this.legibilityPct,
-            this.redactionSeed + idx,
-          );
-        }
-        return redacted;
-      });
-    }
+    const legibility = this.cachedIsContactField ? 0 : this.legibilityPct;
+    const sequence = this.sequence.map((action, idx) => {
+      const redacted: TypingAction = { ...action };
+      if (action.text) {
+        redacted.text = safeTexts
+          ? redactWithLegibility(
+              safeTexts[idx] ?? '',
+              legibility,
+              this.redactionSeed + idx,
+            )
+          : REDACTION_CHAR.repeat(action.text.length);
+      }
+      return redacted;
+    });
 
     const typeData: KeyboardEventData = {
       x: this.cachedPosition.x,

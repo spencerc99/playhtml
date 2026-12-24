@@ -267,6 +267,39 @@ describe("KeyboardCollector", () => {
     });
   });
 
+  it("redacts a filtered word that was typed and then deleted", async () => {
+    vi.mocked(browser.storage.local.get).mockImplementation(async () => ({
+      collection_keyboard_privacy_level: 100,
+      collection_keyboard_filter_substrings: ["hunter2"],
+    }));
+    const collector = new KeyboardCollector();
+    const emitted: KeyboardEventData[] = [];
+    collector.setEmitCallback((event) => {
+      emitted.push(event);
+    });
+    const input = appendInput();
+    collector.enable();
+    await vi.advanceTimersByTimeAsync(0);
+    input.dispatchEvent(new FocusEvent("focus", { bubbles: true }));
+    insertText(input, "a hunter2", "a hunter2");
+    input.value = "a ";
+    input.dispatchEvent(
+      new InputEvent("input", {
+        bubbles: true,
+        inputType: "deleteWordBackward",
+      }),
+    );
+    insertText(input, "a b", "b");
+    await vi.advanceTimersByTimeAsync(5_000);
+    collector.disable();
+
+    expect(emitted[0].sequence?.map((action) => action.text)).toEqual([
+      "█████████",
+      undefined,
+      "█",
+    ]);
+  });
+
   it("removes storage change listeners when disabled", () => {
     const collector = new KeyboardCollector();
 
