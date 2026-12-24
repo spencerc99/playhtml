@@ -116,6 +116,29 @@ describe("chat-handle", () => {
     });
   });
 
+  it("keeps the current name when a reroll gets nothing from Wikipedia", async () => {
+    const { data } = setupStorage();
+    data[STORAGE_KEY] = "Sea otter";
+    globalThis.fetch = vi
+      .fn()
+      .mockResolvedValue({ ok: false, status: 429 } as Response) as typeof fetch;
+
+    await expect(rerollWikipediaHandle()).resolves.toBe("Sea otter");
+    expect(data[STORAGE_KEY]).toBe("Sea otter");
+  });
+
+  it("tries for a name again on the next visit after a failed first roll", async () => {
+    const { data } = setupStorage();
+    globalThis.fetch = vi
+      .fn()
+      .mockRejectedValue(new Error("net down")) as typeof fetch;
+    await expect(getOrCreateWikipediaHandle()).resolves.toBe("Anonymous");
+
+    globalThis.fetch = mockFetchOnce("Sea otter") as typeof fetch;
+    await expect(getOrCreateWikipediaHandle()).resolves.toBe("Sea otter");
+    expect(data[STORAGE_KEY]).toBe("Sea otter");
+  });
+
   it("creates one name when multiple tabs initialize together", async () => {
     let resolveFetch!: (response: Response) => void;
     const fetchMock = vi.fn(
