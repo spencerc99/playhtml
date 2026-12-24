@@ -7,14 +7,23 @@ import {
   isPlainPrimaryClick,
 } from "../custom-sites/wikipedia";
 
-function chatPresence(id: string, text: string) {
-  return { chat: { id, text } };
+function chatPresence(id: string, text: string, ts = Date.now()) {
+  return { chat: { id, text, ts } };
 }
 
 describe("createChatEchoTracker", () => {
   it("does not echo messages that peers already held when the page loaded", () => {
     const take = createChatEchoTracker();
-    expect(take(new Map([["peer-a", chatPresence("m1", "hello")]]))).toEqual([]);
+    expect(take(new Map([["peer-a", chatPresence("m1", "hello")]]))).toEqual(
+      [],
+    );
+  });
+
+  it("does not echo an old message that arrives just after the page loaded", () => {
+    const take = createChatEchoTracker();
+    take(new Map());
+    const old = chatPresence("m1", "hello", Date.now() - 30_000);
+    expect(take(new Map([["peer-a", old]]))).toEqual([]);
   });
 
   it("echoes a new message once even when later batches still carry it", () => {
@@ -42,7 +51,9 @@ describe("createChatEchoTracker", () => {
     const take = createChatEchoTracker();
     take(new Map());
     const one = (id: string, text: string) =>
-      take(new Map([["peer-a", chatPresence(id, text)]])).map(({ text }) => text);
+      take(new Map([["peer-a", chatPresence(id, text)]])).map(
+        ({ text }) => text,
+      );
 
     expect(one("m1", "first")).toEqual(["first"]);
     expect(one("m2", "second")).toEqual(["second"]);

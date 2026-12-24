@@ -79,12 +79,15 @@ describe("EmoteBroadcaster", () => {
 
   it("does not replay emotes from before arriving", () => {
     const old = { emotes: { id: "old", emoteId: "wave", ts: 1 } } as any;
-    const next = { emotes: { id: "new", emoteId: "dance", ts: 2 } } as any;
+    const late = { emotes: { id: "late", emoteId: "spin", ts: 2 } } as any;
+    const next = { emotes: { id: "new", emoteId: "dance", ts: now } } as any;
     const fake = makeFakePresence();
     fake.api.getPresences = () => new Map([["peer", old]]);
     const seen: string[] = [];
     new EmoteBroadcaster(fake.api as any, (_pid, e) => seen.push(e.emoteId));
     fake.fire("emotes", new Map([["peer", old]]));
+    // Someone presence only tells us about once it has connected.
+    fake.fire("emotes", new Map([["other", late]]));
     fake.fire("emotes", new Map([["peer", next]]));
     expect(seen).toEqual(["dance"]);
   });

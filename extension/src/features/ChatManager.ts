@@ -3,6 +3,7 @@
 
 import type { PresenceAPI, PresenceView } from "@playhtml/common";
 import { containsProfanity } from "@movement/profanity";
+import { createArrivalCheck } from "./arrival";
 import { getOrCreateHandle, onHandleChange, rerollHandle, setHandle } from "./chat-handle";
 
 const CHAT_CHANNEL = "chat";
@@ -94,6 +95,8 @@ export class ChatManager {
   // (missing any earlier messages a peer overwrote). Chat stays live-session
   // only — we mark replayed ids as seen so they don't double-append later.
   private seededInitialSnapshot = false;
+  // The snapshot can also come in after the replay, once presence connects.
+  private isFromBeforeArrival = createArrivalCheck();
 
   constructor(
     private presence: PresenceAPI,
@@ -272,6 +275,10 @@ export class ChatManager {
       const color = view.playerIdentity?.playerStyle?.colorPalette?.[0] ?? "#8a8279";
       for (const message of messagesIn((view as Record<string, unknown>)[CHAT_CHANNEL])) {
         if (this.seenIds.has(message.id)) continue;
+        if (this.isFromBeforeArrival(message.ts)) {
+          this.seenIds.add(message.id);
+          continue;
+        }
         this.appendMessage({ ...message, pid, color, isMe: false });
         if (!this.state.isOpen) unreadFromBatch = true;
       }

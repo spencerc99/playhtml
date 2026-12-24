@@ -3,6 +3,7 @@
 
 import type { PresenceView } from "@playhtml/common";
 import type { CustomSiteDeps } from "./index";
+import { createArrivalCheck } from "../features/arrival";
 import { FollowManager } from "../features/FollowManager";
 import { isSameArticle } from "../features/followDestination";
 import { isTypingEvent, registerExtensionShadowRoot } from "../features/extensionPageUi";
@@ -280,12 +281,14 @@ export function isPlainPrimaryClick(
 /**
  * Returns a filter over chat presence batches that yields each message id
  * once, like ChatManager: the first (subscribe-time replay) batch only records
- * what peers already hold, and later batches skip messages already echoed.
+ * what peers already hold, and later batches skip messages already echoed or
+ * sent before this page opened.
  */
 export function createChatEchoTracker(): (
   presences: Map<string, unknown>,
 ) => Array<{ pid: string; text: string; view: unknown }> {
   const echoedIds = new Set<string>();
+  const isFromBeforeArrival = createArrivalCheck();
   let seeded = false;
   return (presences) => {
     const seeding = !seeded;
@@ -295,12 +298,17 @@ export function createChatEchoTracker(): (
       const raw = (view as Record<string, unknown> | null)?.chat;
       if (!raw || typeof raw !== "object") return;
       const message = raw as Record<string, unknown>;
-      if (typeof message.text !== "string" || typeof message.id !== "string") {
+      if (
+        typeof message.text !== "string" ||
+        typeof message.id !== "string" ||
+        typeof message.ts !== "number"
+      ) {
         return;
       }
       if (echoedIds.has(message.id)) return;
       echoedIds.add(message.id);
-      if (!seeding) echoes.push({ pid, text: message.text, view });
+      if (seeding || isFromBeforeArrival(message.ts)) return;
+      echoes.push({ pid, text: message.text, view });
     });
     return echoes;
   };
