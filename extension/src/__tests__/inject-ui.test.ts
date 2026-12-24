@@ -12,3 +12,9 @@ it("keeps injected UI when the page swaps its body", () => {
   expect(host.isConnected).toBe(true);
   host.remove();
 });
+
+it("reads left to right on a right-to-left page", () => {
+  const { host } = injectShadow();
+  expect(host.dir).toBe("ltr");
+  host.remove();
+});

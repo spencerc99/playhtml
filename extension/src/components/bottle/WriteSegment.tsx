@@ -93,6 +93,7 @@ export function WriteSegment({
         </div>
         <textarea
           className="mbs-writeField"
+          dir="auto"
           value={text}
           onChange={(e) => setText(e.target.value)}
           placeholder="what brought you here? what do you want this place to know?"

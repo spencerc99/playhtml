@@ -32,6 +32,8 @@ export function injectShadow(options: ShadowOptions = {}): {
   const { hostStyle, css, fontUrl, hostId } = options;
 
   const host = document.createElement("div");
+  // Our text is English; a right-to-left page would flip its punctuation.
+  host.dir = "ltr";
   if (hostId) host.id = hostId;
   if (hostStyle) host.style.cssText = hostStyle;
 
