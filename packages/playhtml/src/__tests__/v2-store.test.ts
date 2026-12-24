@@ -589,6 +589,34 @@ describe("V2Store", () => {
     ]);
   });
 
+  it("does not add an increment to one that was already sent", async () => {
+    type Counter = { count: number };
+    const snapshot = initialSnapshot();
+    snapshot.state.play.second = { count: 5 };
+    const { store, transport } = createStore(new StoreTransport(), snapshot);
+    const [first] = store.mutate<Counter>("play", "second", (draft) => {
+      draft.count += 1;
+    });
+    store.flushOutgoing();
+    const [second] = store.mutate<Counter>("play", "second", (draft) => {
+      draft.count += 1;
+    });
+
+    expect(second.mutationId).toBeGreaterThan(first.mutationId);
+    expect(transport.sent).toEqual([
+      expect.objectContaining({
+        mutationId: first.mutationId,
+        operation: expect.objectContaining({ type: "increment", delta: 1 }),
+      }),
+    ]);
+    expect(
+      store.getPendingOperations().map(({ operation }) => operation),
+    ).toEqual([
+      expect.objectContaining({ type: "increment", delta: 1 }),
+      expect.objectContaining({ type: "increment", delta: 1 }),
+    ]);
+  });
+
   it("does not add an increment across a waiting set of the same field", () => {
     type Counter = { count: number };
     const snapshot = initialSnapshot();
