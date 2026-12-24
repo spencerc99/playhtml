@@ -2869,11 +2869,12 @@ export class LocalEventStore {
 
   /**
    * Add a batch of events using ID upserts and canonical scrap deduplication.
-   * Incrementally updates aggregates for accepted events.
+   * Incrementally updates aggregates for accepted events. With keepHeld, an
+   * event already stored under the same id is left as it is.
    */
   async addEvents(
     events: CollectionEvent[],
-    options: { updateStats?: boolean } = {},
+    options: { updateStats?: boolean; keepHeld?: boolean } = {},
   ): Promise<CollectionEvent[]> {
     await this.ensureInitialized();
 
@@ -2965,6 +2966,8 @@ export class LocalEventStore {
             getKeyRequest.onsuccess = () => {
               if (getKeyRequest.result === undefined) {
                 insertedEvents.push(event);
+              } else if (options.keepHeld) {
+                return;
               }
               evtStore.put(event);
               keysStore.put(eventKey(event));
@@ -3050,6 +3053,11 @@ export class LocalEventStore {
    * Store one batch of a larger import without touching aggregates. Returns the
    * newly stored events. Call finishImport once the last batch is in, or after
    * the import fails partway.
+   *
+   * Imported events are marked as uploaded. The browser that recorded them
+   * already sent what was shared there, and the file doesn't say which of the
+   * rest was kept private, so none of it is sent from here. Events already
+   * held keep their own upload state.
    */
   async addImportedEventBatch(
     events: CollectionEvent[],
@@ -3058,7 +3066,10 @@ export class LocalEventStore {
     // second rebuild while the import is still storing batches.
     await this.ensureSessionStatsBackfilled();
     await this.ensureAggregateDaysBackfilled();
-    const stored = await this.addEvents(events, { updateStats: false });
+    const stored = await this.addEvents(
+      events.map((event) => ({ ...event, uploaded: true })),
+      { updateStats: false, keepHeld: true },
+    );
     if (stored.length > 0 && !this.importStatsStale) {
       // Persist the gap so the next start rebuilds if this import never finishes.
       await this.writeStatsBackfillState("running");
@@ -3118,9 +3129,7 @@ export class LocalEventStore {
 
   /** Store server-restored history as uploaded before rebuilding aggregates. */
   async addRestoredEvents(events: CollectionEvent[]): Promise<void> {
-    await this.addImportedEvents(
-      events.map((event) => ({ ...event, uploaded: true })),
-    );
+    await this.addImportedEvents(events);
   }
 
   private static emptyAggregate(

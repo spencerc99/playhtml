@@ -32,6 +32,8 @@ export interface ExportContents {
   /** Their public ID, so an import can show who it is. */
   youId?: string;
   youName?: string;
+  /** Whether it carries setup choices: what is collected and shared. */
+  setup?: boolean;
 }
 
 /** The part of an export before its events. */

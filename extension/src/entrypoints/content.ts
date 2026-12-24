@@ -52,6 +52,7 @@ import {
 import { watchInstallationContent } from "./content/installationContent";
 import { MILESTONE_TOASTS_ENABLED_KEY } from "../milestones/state";
 import { getSiteLevel, watchSiteLevel } from "../storage/siteSettings";
+import { createLiveCursorClient } from "../features/liveCursorClient";
 
 // Scraps are local-only, so normalize any unsupported stored mode before the
 // collector starts.
@@ -96,6 +97,7 @@ export default defineContentScript({
       private emoteCleanup: (() => void) | null = null;
       private peerTapCleanup: (() => void) | null = null;
       private customSiteCleanup: (() => void) | null = null;
+      private liveCursorCleanup: (() => void) | null = null;
       // The extension's own playhtml instance, lazily inited. Shared between the
       // cursor-site path and the headless every-page path for social experiments.
       private playhtmlInstance: typeof import("playhtml").playhtml | null = null;
@@ -1152,6 +1154,7 @@ export default defineContentScript({
         }
 
         const { playhtml } = await import("playhtml");
+        const startPath = window.location.pathname;
         await playhtml.init({
           defaultRoomOptions: customSiteSettings?.defaultRoomOptions,
           cursors: {
@@ -1160,12 +1163,24 @@ export default defineContentScript({
             coordinateMode: "absolute",
           },
         });
+        // Wikipedia redirects rewrite the address soon after load. playhtml
+        // only starts watching the address once it has connected, so a change
+        // before then would leave us in a different room from everyone who
+        // came by the article's real address.
+        if (window.location.pathname !== startPath) {
+          await playhtml.handleNavigation();
+        }
         this.playhtmlInstance = playhtml;
         this.listenForPresenceCount();
 
         // Domain-specific features (link glow, follow, nav broadcast) reuse the
         // instance just inited above.
         if (enableCursors) {
+          const live = playhtml.cursorClient
+            ? createLiveCursorClient(() => playhtml.cursorClient)
+            : null;
+          const cursorClient = live?.client ?? null;
+          this.liveCursorCleanup = live?.destroy ?? null;
           try {
             // Retain the cleanup so its presence-room socket and listeners are
             // torn down on unload/invalidation instead of leaking per navigation.
@@ -1173,7 +1188,7 @@ export default defineContentScript({
               createPageData: playhtml.createPageData,
               createPresenceRoom: playhtml.createPresenceRoom,
               presence: playhtml.presence,
-              cursorClient: playhtml.cursorClient,
+              cursorClient,
               playerColor:
                 this.presencePlayerIdentity?.playerStyle.colorPalette[0] ??
                 "#4a9a8a",
@@ -1184,7 +1199,6 @@ export default defineContentScript({
           // Emote wheel rides the same cursor layer; peers are only present
           // where cursors are enabled, so it lives inside this block. Gated
           // behind its feature gate while it is still in progress.
-          const cursorClient = playhtml.cursorClient;
           const emotesEnabled = await isFeatureEnabled("EMOTES");
           if (cursorClient && emotesEnabled) {
             try {
@@ -1239,6 +1253,8 @@ export default defineContentScript({
       teardown() {
         this.customSiteCleanup?.();
         this.customSiteCleanup = null;
+        this.liveCursorCleanup?.();
+        this.liveCursorCleanup = null;
         this.emoteCleanup?.();
         this.emoteCleanup = null;
         this.peerTapCleanup?.();

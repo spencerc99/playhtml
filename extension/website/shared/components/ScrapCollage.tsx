@@ -1413,6 +1413,8 @@ export function buildPackedField(
     width: width - PACKED_INSET * 2,
     seed,
     wordSize: (item) => itemSize(item, 0, seed + hashString(item.key)),
+    // The field grows a chunk at a time; scraps already placed keep their spots.
+    sizeBlock: PACKED_CHUNK,
     ...(groupOf ? { visitOf: groupOf, visitGap: PACKED_GROUP_GAP } : {}),
   });
   if (packing.scraps.length === 0) return { height: 0, layout: [] };

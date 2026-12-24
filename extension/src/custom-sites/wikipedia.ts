@@ -4,13 +4,18 @@
 import type { PresenceView } from "@playhtml/common";
 import type { CustomSiteDeps } from "./index";
 import { FollowManager } from "../features/FollowManager";
+import { isSameArticle } from "../features/followDestination";
 import { registerExtensionShadowRoot } from "../features/extensionPageUi";
 
 const LOBBY_HEARTBEAT_MS = 60_000;
+// How long a link click stays announced if the page never goes away, such as
+// when the navigation is stopped.
+const NAVIGATING_TO_MS = 10_000;
 
 export interface WikiPresenceFields {
   navigatingTo?: { url: string; title: string } | null;
   following?: string | null;
+  focused?: boolean;
   online?: true | null;
   page?: {
     url: string;
@@ -244,9 +249,11 @@ function isEditableTarget(el: HTMLElement | null): boolean {
 }
 
 // Matches /wiki/ArticleName but not /wiki/Special: /wiki/Talk: etc.
+// Only this Wikipedia: these links come from other people and get opened.
 export function isWikiArticleUrl(url: string): boolean {
   try {
     const parsed = new URL(url, location.origin);
+    if (parsed.origin !== location.origin) return false;
     return /\/wiki\//.test(parsed.pathname) && !/\/wiki\/[A-Za-z_]+:/.test(parsed.pathname);
   } catch {
     return false;
@@ -317,24 +324,6 @@ export async function initWikipedia(deps: CustomSiteDeps): Promise<() => void> {
   glowManager.init();
   cleanups.push(() => glowManager.destroy());
 
-  // Follow manager
-  const followManager = new FollowManager(deps.presence);
-  followManager.init();
-  cleanups.push(() => followManager.destroy());
-
-  // Wire proximity detection into the cursor client
-  if (deps.cursorClient) {
-    deps.cursorClient.configure({
-      proximityThreshold: 250,
-      onProximityEntered: (identity: any, positions: any) => {
-        followManager.onProximityEntered(identity, positions);
-      },
-      onProximityLeft: (connectionId: string) => {
-        followManager.onProximityLeft(connectionId);
-      },
-    });
-  }
-
   // Domain-wide lobby for cross-page awareness
   let lobbyPresence = deps.presence; // fallback to page presence if lobby unavailable
   if (typeof deps.createPresenceRoom === "function") {
@@ -371,16 +360,24 @@ export async function initWikipedia(deps: CustomSiteDeps): Promise<() => void> {
     window.addEventListener("focus", publishLobbyPage);
     window.addEventListener("pagehide", clearLobbyPresence);
     document.addEventListener("visibilitychange", publishLobbyPage);
+    // A redirect settled on its real address.
+    document.addEventListener("playhtml:navigated", publishLobbyPage);
     lobbyPresence = lobby.presence;
     cleanups.push(() => {
       window.clearInterval(lobbyHeartbeat);
       window.removeEventListener("focus", publishLobbyPage);
       window.removeEventListener("pagehide", clearLobbyPresence);
       document.removeEventListener("visibilitychange", publishLobbyPage);
+      document.removeEventListener("playhtml:navigated", publishLobbyPage);
       clearLobbyPresence();
       lobby.destroy();
     });
   }
+
+  // Follow manager
+  const followManager = new FollowManager(deps.presence, lobbyPresence);
+  followManager.init();
+  cleanups.push(() => followManager.destroy());
 
   // === Tab-focus dimming for remote cursors ===
   // Broadcast our own focused state so peers can dim our cursor when our tab
@@ -424,10 +421,12 @@ export async function initWikipedia(deps: CustomSiteDeps): Promise<() => void> {
     window.addEventListener("focus", broadcastFocused);
     window.addEventListener("blur", broadcastFocused);
     document.addEventListener("visibilitychange", broadcastFocused);
+    document.addEventListener("playhtml:navigated", broadcastFocused);
     cleanups.push(() => {
       window.removeEventListener("focus", broadcastFocused);
       window.removeEventListener("blur", broadcastFocused);
       document.removeEventListener("visibilitychange", broadcastFocused);
+      document.removeEventListener("playhtml:navigated", broadcastFocused);
     });
   }
 
@@ -564,6 +563,8 @@ export async function initWikipedia(deps: CustomSiteDeps): Promise<() => void> {
       const url = new URL(link.href);
       if (url.origin !== location.origin) return;
       if (!isWikiArticleUrl(url.href)) return;
+      // Section links stay on this page, so there is nowhere to follow to.
+      if (isSameArticle(url.href, location.href)) return;
 
       if (followManager.hasFollowers()) {
         // Delay navigation so followers see the navigatingTo awareness update
@@ -575,6 +576,9 @@ export async function initWikipedia(deps: CustomSiteDeps): Promise<() => void> {
         setTimeout(() => {
           window.location.href = url.href;
         }, 200);
+        setTimeout(() => {
+          deps.presence.setMyPresence("navigatingTo", null);
+        }, NAVIGATING_TO_MS);
       }
     } catch { /* ignore invalid URLs */ }
   };

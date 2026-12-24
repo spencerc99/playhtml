@@ -114,6 +114,9 @@ export const DEFAULT_FAILURE_BACKOFF_MS = (() => {
 export const DEFAULT_FAILURE_BACKOFF_MAX_MS = (() => {
   return 60 * 60 * 1000 * 24;
 })();
+// Checking a room's stored document copy normally takes one tiny query. Past
+// this, downloading the document is the better bet.
+export const DEFAULT_DOCUMENT_COPY_LOOKUP_TIMEOUT_MS = 2_000;
 // Explicit load failures may retry, but all attempts share one upstream deadline.
 export const DEFAULT_SUPABASE_LOAD_TIMEOUT_MS = (() => {
   return 15_000;
