@@ -1470,11 +1470,12 @@ export default defineContentScript({
     // pageshow with event.persisted === true means the page was restored from
     // the bfcache with its script state intact but its resources released on
     // pagehide; re-establish the collaborative features so the resumed page
-    // isn't left with dead collaboration. teardown is idempotent, so a
-    // beforeunload+pagehide pair before a real unload is harmless.
+    // isn't left with dead collaboration.
+    //
+    // beforeunload is no signal here: it also fires for mail links, downloads,
+    // and "Stay on page", where the page lives on and nothing would restore it.
     const teardownExtension = () => extensionInstance?.teardown();
     window.addEventListener("pagehide", teardownExtension);
-    window.addEventListener("beforeunload", teardownExtension);
     window.addEventListener("pageshow", (event: PageTransitionEvent) => {
       if (event.persisted) {
         void extensionInstance?.reinitCollaboration();

@@ -24,3 +24,4 @@ extension/website/public/changelog/media/ and reference them here:
 - Pages keep collecting your trails after you go back to them, download a file, or click an email link.
 - The paper texture behind the trails shows in Firefox again.
 - On Wikipedia, people who have gone to another page no longer stay in the count of who is here.
+- The people count and chat on Wikipedia no longer disappear after you click an email link.

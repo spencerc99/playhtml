@@ -53,7 +53,7 @@ vi.mock("../collectors/CollectorManager", () => ({
     registerCollector = vi.fn();
     setSiteOff = vi.fn().mockResolvedValue(undefined);
     init = vi.fn().mockResolvedValue(undefined);
-    flushForUnload = vi.fn(() => Promise.resolve());
+    flushForUnload = async () => {};
     pauseAll = vi.fn();
     resumeAll = vi.fn();
     getCollectorStatuses = vi.fn(() => []);
@@ -115,6 +115,17 @@ describe("Wikipedia launch contract", () => {
     vi.unstubAllGlobals();
   });
 
+  async function start(cleanup: () => void) {
+    initWikipedia.mockImplementation(async () => cleanup);
+    const contentScript = (await import("../entrypoints/content")).default as {
+      main: () => void;
+    };
+    contentScript.main();
+  }
+
+  const pageTransition = (type: string) =>
+    window.dispatchEvent(new PageTransitionEvent(type, { persisted: true }));
+
   it("initializes Wikipedia when COPRESENCE experiment access is unavailable", async () => {
     expect(window.location.hostname).toBe("en.wikipedia.org");
 
@@ -139,5 +150,20 @@ describe("Wikipedia launch contract", () => {
       },
       { timeout: 3_000 },
     );
+  });
+
+  it("keeps running when a navigation is cancelled", async () => {
+    const cleanup = vi.fn();
+    await start(cleanup);
+    await vi.waitFor(() => expect(maybeInjectAnnouncementToast).toHaveBeenCalled(), {
+      timeout: 3_000,
+    });
+
+    // Mail links, downloads, and "Stay on page" stop here: no pagehide follows.
+    window.dispatchEvent(new Event("beforeunload"));
+    expect(cleanup).not.toHaveBeenCalled();
+
+    pageTransition("pagehide");
+    expect(cleanup).toHaveBeenCalledOnce();
   });
 });
