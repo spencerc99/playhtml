@@ -564,6 +564,40 @@ describe("SetupPage", () => {
     }
   });
 
+  it("starts from the choices saved before when it is opened again", async () => {
+    vi.mocked(browser.storage.local.get).mockResolvedValue({
+      collection_mode_cursor: "local",
+      collection_mode_navigation: "local",
+      collection_mode_viewport: "local",
+      collection_mode_keyboard: "off",
+      collection_keyboard_privacy_level: 100,
+      newtab_takeover_enabled: false,
+    });
+    const { container, root } = await renderSetup();
+
+    try {
+      await click(container, "Get started");
+      expect(container.textContent).toContain(
+        "collector choices: cursor local, keyboard off",
+      );
+      await click(container, "Continue");
+      expect(browser.storage.local.set).toHaveBeenCalledWith(
+        expect.objectContaining({
+          collection_mode_cursor: "local",
+          collection_mode_keyboard: "off",
+          collection_keyboard_privacy_level: 100,
+        }),
+      );
+      await click(container, "Finish setup");
+      expect(browser.storage.local.set).toHaveBeenCalledWith({
+        onboarding_complete: "true",
+        newtab_takeover_enabled: false,
+      });
+    } finally {
+      cleanup(root, container);
+    }
+  });
+
   it("shows direct step navigation only with the dev query parameter", async () => {
     const regular = await renderSetup();
     expect(
