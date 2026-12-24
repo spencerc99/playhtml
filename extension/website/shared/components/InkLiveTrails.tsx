@@ -2,6 +2,7 @@
 // ABOUTME: Same props as LiveTrails, which it hands over to when WebGL2 isn't available.
 
 import React, { memo, useEffect, useRef, useState } from "react";
+import { canDrawInk } from "../ink/InkCanvas";
 import { InkLivePlayback, type LiveHead } from "../ink/inkLivePlayback";
 import { useCinematicCamera } from "../hooks/useCinematicCamera";
 import { useInkCanvas, type InkProps } from "../hooks/useInkCanvas";
@@ -21,6 +22,13 @@ export type InkLiveTrailsProps = Omit<
   "keepSettled" | "startDrawn"
 > &
   InkProps;
+
+/** How many people's trails to keep growing at once. On the GPU, one past the
+ * cap stays on the page as ink; as SVG it goes, because each one that stays
+ * slows every frame. */
+export function maxGrowingTrails(): number {
+  return canDrawInk() ? 300 : 60;
+}
 
 export const InkLiveTrails: React.FC<InkLiveTrailsProps> = memo((props) => {
   const [unavailable, setUnavailable] = useState(false);

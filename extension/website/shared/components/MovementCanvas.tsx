@@ -10,8 +10,8 @@ import React, {
 } from "react";
 import { CollectionEvent } from "../types";
 import { Controls } from "./Controls";
-import { AnimatedTrails } from "./AnimatedTrails";
-import { LiveTrails } from "./LiveTrails";
+import { InkTrails } from "./InkTrails";
+import { InkLiveTrails, maxGrowingTrails } from "./InkLiveTrails";
 import { LiveIndicator } from "./LiveIndicator";
 import { SoundEngine } from "../sound/SoundEngine";
 import { attachSoundWakeListeners } from "../sound/soundWake";
@@ -1202,11 +1202,12 @@ export const MovementCanvas: React.FC<MovementCanvasProps> = ({
   // In live mode, accumulate each trail's full point history so trails don't
   // shrink/shift/vanish as their earliest events age off the stream cap. The
   // archive's event set is fixed, so it bypasses accumulation. A group's events
-  // are freed when its trail has fully faded out (LiveTrails reports the id).
+  // are freed when its trail has finished and no longer needs them
+  // (InkLiveTrails reports the id).
   const evictIdsRef = useRef<Set<string>>(new Set());
   const trailEvents = useAccumulatedEvents(filteredEvents, {
     enabled: live,
-    maxGroups: 60,
+    maxGroups: maxGrowingTrails(),
     evictIdsRef,
   });
   const activeTrailEvents = hasCursorViz ? trailEvents : EMPTY_EVENTS;
@@ -2037,7 +2038,7 @@ export const MovementCanvas: React.FC<MovementCanvasProps> = ({
                   : `opacity ${archiveFallback.fadeMs}ms ease-in-out`,
               }}
             >
-              <AnimatedTrails
+              <InkTrails
                 cinematic={cinematicConfig}
                 cinematicNextSignal={cinematicNextSignal}
                 trailStates={renderedArchiveFallbackTrailStates}
@@ -2054,7 +2055,7 @@ export const MovementCanvas: React.FC<MovementCanvasProps> = ({
 
         {showTrails &&
           (live ? (
-            <LiveTrails
+            <InkLiveTrails
               key={`live-trails-${filtersKey((settings.filters as FilterChip[] | undefined) ?? [])}`}
               trailStates={trailStates}
               visible={!(followsCursor && archiveFallback?.visible &&
@@ -2068,7 +2069,7 @@ export const MovementCanvas: React.FC<MovementCanvasProps> = ({
               settings={trailAnimationSettings}
             />
           ) : (
-            <AnimatedTrails
+            <InkTrails
               key={`trails-${filtersKey((settings.filters as FilterChip[] | undefined) ?? [])}`}
               trailStates={renderedTrailStates}
               timeRange={timeRange}

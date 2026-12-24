@@ -27,12 +27,14 @@ const CHOICES = {
   source: ["made up", "real", "live"],
   style: ["color", "monochrome"],
   drawnBy: ["gpu", "svg"],
+  start: ["full", "empty"],
 } as const;
 
 interface Controls {
   source: (typeof CHOICES.source)[number];
   style: (typeof CHOICES.style)[number];
   drawnBy: (typeof CHOICES.drawnBy)[number];
+  start: (typeof CHOICES.start)[number];
   trails: number;
   moving: number;
   speed: number;
@@ -46,6 +48,7 @@ const DEFAULTS: Controls = {
   source: "made up",
   style: "color",
   drawnBy: "gpu",
+  start: "full",
   trails: 3000,
   moving: 60,
   speed: 1,
@@ -73,6 +76,7 @@ function readControls(): Controls {
     source: choice("source"),
     style: choice("style"),
     drawnBy: choice("drawnBy"),
+    start: choice("start"),
     trails: number("trails", 1, 50_000),
     moving: number("moving", 1, 5000),
     speed: number("speed", 0, 20),
@@ -296,12 +300,13 @@ function EveryTrail() {
     cinematic: follow ? DEFAULT_CINEMATIC_CONFIG : null,
     showClickRipples: true,
   };
+  const startDrawn = controls.start === "full";
   const ink = { handleRef, getView, allowSoftware };
   const loop = {
     ...shared,
     trailStates: playlist.trails,
     timeRange,
-    windowSize: moving * 2,
+    windowSize: Math.min(60, moving * 2),
     keepFinishedTrails: true,
     maxKeptTrails: Infinity,
   };
@@ -319,7 +324,11 @@ function EveryTrail() {
         {source === "live" ? (
           <Live key={`live-${screens}`} {...crowd} {...(usesGpu ? ink : {})} />
         ) : (
-          <Loop {...loop} {...(usesGpu ? ink : {})} />
+          <Loop
+            key={controls.start}
+            {...loop}
+            {...(usesGpu ? { ...ink, startDrawn } : {})}
+          />
         )}
       </div>
 
@@ -394,6 +403,14 @@ function EveryTrail() {
               value={controls.drawnBy}
               onChange={(drawnBy) => change({ drawnBy })}
             />
+            {source !== "live" && usesGpu && (
+              <Choice
+                label="page starts"
+                options={CHOICES.start}
+                value={controls.start}
+                onChange={(start) => change({ start })}
+              />
+            )}
             <label className="row">
               <span>follow a cursor</span>
               <input

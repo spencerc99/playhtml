@@ -22,6 +22,8 @@ const CATCH_UP_MS = 6;
 const LATE_CLICK_MS = 1000;
 /** The end of a finished stroke narrows to its taper over this long. */
 const TAPER_MS = 400;
+/** About how many points smoothing turns each of a trail's points into. */
+const SMOOTHED_POINTS_PER_POINT = 2.5;
 /** Share of the page's paper that all the resting ink together may hide. */
 const MAX_RESTING_COVER = 0.72;
 
@@ -263,6 +265,11 @@ export class InkPlayback {
       if (atRest) toRest.push(index);
     });
 
+    const points = trails.reduce(
+      (sum, state) => sum + state.variedPoints.length,
+      0,
+    );
+    this.ink.reserve(points * SMOOTHED_POINTS_PER_POINT);
     this.trails = trails;
     this.ledger = ledger;
     this.slots = slots;
@@ -277,12 +284,11 @@ export class InkPlayback {
   setStyle(renderer: TrailRenderer, settings: InkPlaybackSettings): void {
     const before = this.settings;
     const recolored = renderer !== this.renderer;
+    const resized = settings.strokeWidth !== before.strokeWidth;
     this.renderer = renderer;
     this.settings = settings;
     this.applyRippleStyle();
-    if (recolored || settings.strokeWidth !== before.strokeWidth) {
-      this.applyStrokeStyle();
-    }
+    if (recolored || resized) this.applyStrokeStyle();
     if (settings.trailOpacity !== before.trailOpacity) {
       this.ink.scaleRested(settings.trailOpacity / before.trailOpacity);
     }
@@ -293,10 +299,12 @@ export class InkPlayback {
         if (this.ledger.isAtRest(index)) this.restClicks(index);
       });
     }
-    this.updateRestingOpacity();
+    if (resized || settings.trailOpacity !== before.trailOpacity) {
+      this.updateRestingOpacity();
+    }
   }
 
-  /** Puts every trail on the page at rest, for a page that opens paused. */
+  /** Puts every trail on the page at rest, as if the loop had already played. */
   showAll(): void {
     this.trails.forEach((_, index) => {
       if (this.ledger.isAtRest(index)) return;

@@ -5,6 +5,7 @@ import {
   COPY_FRAGMENT,
   COPY_VERTEX,
   FLOATS_PER_RIPPLE,
+  POINTS_WIDTH,
   RIPPLE_FRAGMENT,
   RIPPLE_VERTEX,
   SPRITE_FRAGMENT,
@@ -147,6 +148,50 @@ export function deleteSurface(
   gl.deleteTexture(surface.texture);
 }
 
+function dataTexture(gl: WebGL2RenderingContext): WebGLTexture {
+  const texture = gl.createTexture()!;
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return texture;
+}
+
+/** Moves the points to a taller texture. They are copied on the GPU: sending
+ * tens of megabytes again would stall the page. */
+export function growPoints(gpu: Gpu, rows: number): void {
+  const { gl } = gpu;
+  const points = dataTexture(gl);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32UI, POINTS_WIDTH, rows);
+  if (gpu.pointRows > 0) {
+    const source = gl.createFramebuffer()!;
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, source);
+    gl.framebufferTexture2D(
+      gl.READ_FRAMEBUFFER,
+      gl.COLOR_ATTACHMENT0,
+      gl.TEXTURE_2D,
+      gpu.points,
+      0,
+    );
+    gl.copyTexSubImage2D(
+      gl.TEXTURE_2D,
+      0,
+      0,
+      0,
+      0,
+      0,
+      POINTS_WIDTH,
+      gpu.pointRows,
+    );
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+    gl.deleteFramebuffer(source);
+  }
+  gl.deleteTexture(gpu.points);
+  gpu.points = points;
+  gpu.pointRows = rows;
+}
+
 /** Builds every program, buffer and texture the renderer needs. */
 export function createGpu(gl: WebGL2RenderingContext): Gpu {
   const instanced = (attributes: number) => {
@@ -162,18 +207,9 @@ export function createGpu(gl: WebGL2RenderingContext): Gpu {
     gl.bindVertexArray(null);
     return { vao, buffer };
   };
-  const dataTexture = () => {
-    const texture = gl.createTexture()!;
-    gl.bindTexture(gl.TEXTURE_2D, texture);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    return texture;
-  };
   const ripples = instanced(FLOATS_PER_RIPPLE / 4);
   const spriteArrays = instanced(2);
-  const spriteTexture = dataTexture();
+  const spriteTexture = dataTexture(gl);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
   gl.texStorage2D(
@@ -208,9 +244,9 @@ export function createGpu(gl: WebGL2RenderingContext): Gpu {
     spriteVao: spriteArrays.vao,
     spriteBuffer: spriteArrays.buffer,
     spriteTexture,
-    points: dataTexture(),
+    points: dataTexture(gl),
     pointRows: 0,
-    table: dataTexture(),
+    table: dataTexture(gl),
     tableRows: 0,
     tileDepth,
     light: null,

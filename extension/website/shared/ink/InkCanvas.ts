@@ -35,6 +35,7 @@ import {
   createGpu,
   createSurface,
   deleteSurface,
+  growPoints,
   type Gpu,
   type Surface,
 } from "./inkGpu";
@@ -164,6 +165,8 @@ const MOVING_ORDER = 2 ** 20;
 const ACTIVE_ORDER = MOVING_ORDER + 2 ** 19;
 const MAX_RESTED = MOVING_ORDER;
 
+const DEFAULT_MAX_POINTS = 8_000_000;
+
 const OVERVIEW_TILES = 12;
 const MIN_TILES = 64;
 const MAX_TILES = 480;
@@ -176,6 +179,9 @@ const SLOW_FRAME_MS = 24;
 const SNAPSHOT_PX = 1024;
 /** Extra reach around a stroke's points: ink wobble and antialiasing. */
 const REACH_PAD_PX = 2.5;
+/** Rings opening at once. Each covers a lot of pixels, so past this the oldest
+ * go straight to where they end up. */
+const MAX_OPENING_RIPPLES = 400;
 /** Ink fainter than this is kept at 16 bits per channel. In 8 bits, thousands
  * of very faint strokes over each other round off to flat, wrong colors. */
 const FAINT_OPACITY = 0.12;
@@ -185,6 +191,32 @@ function grown(array: Float32Array, length: number): Float32Array {
   const next = new Float32Array(Math.max(length, array.length * 2));
   next.set(array);
   return next;
+}
+
+const contextOptions = (allowSoftware: boolean): WebGLContextAttributes => ({
+  alpha: true,
+  antialias: false,
+  depth: true,
+  premultipliedAlpha: true,
+  powerPreference: "high-performance",
+  failIfMajorPerformanceCaveat: !allowSoftware,
+});
+
+let supported: boolean | undefined;
+
+/** Whether this browser can draw trails on the GPU. */
+export function canDrawInk(): boolean {
+  if (supported !== undefined) return supported;
+  try {
+    const gl = document
+      .createElement("canvas")
+      .getContext("webgl2", contextOptions(false));
+    supported = Boolean(gl);
+    gl?.getExtension("WEBGL_lose_context")?.loseContext();
+  } catch {
+    supported = false;
+  }
+  return supported;
 }
 
 export class InkCanvas {
@@ -260,14 +292,10 @@ export class InkCanvas {
   ): InkCanvas | null {
     let gl: WebGL2RenderingContext | null = null;
     try {
-      gl = canvas.getContext("webgl2", {
-        alpha: true,
-        antialias: false,
-        depth: true,
-        premultipliedAlpha: true,
-        powerPreference: "high-performance",
-        failIfMajorPerformanceCaveat: !options.allowSoftware,
-      });
+      gl = canvas.getContext(
+        "webgl2",
+        contextOptions(options.allowSoftware ?? false),
+      );
     } catch {
       // Some privacy modes throw instead of returning null.
     }
@@ -336,6 +364,13 @@ export class InkCanvas {
     });
     this.epoch++;
     this.lastFrameKey = "";
+  }
+
+  /** Makes room for this many points up front, so memory doesn't have to grow
+   * while trails are playing. */
+  reserve(points: number): void {
+    const { maxPoints = DEFAULT_MAX_POINTS } = this.options;
+    this.ensurePoints(Math.min(points, maxPoints));
   }
 
   /** `bluntStart` is for a stroke that carries on from the end of another. */
@@ -509,6 +544,10 @@ export class InkCanvas {
       openAt: now + Math.max(0, rings - 1) * ringDelayMs + opening,
       replay,
     });
+    if (this.liveRipples.length > MAX_OPENING_RIPPLES) {
+      const oldest = this.liveRipples.shift()!;
+      if (!oldest.replay) this.addRestedRipple(oldest);
+    }
   }
 
   /** Puts a click's rings on the page fully open. */
@@ -795,7 +834,7 @@ export class InkCanvas {
   /** Past the memory limit the oldest finished strokes give up their geometry.
    * Their ink stays wherever a tile already holds it. */
   private makeRoom(points: number): void {
-    const limit = this.options.maxPoints ?? 8_000_000;
+    const limit = this.options.maxPoints ?? DEFAULT_MAX_POINTS;
     if (this.allocator.extent + points <= limit) return;
     let freed = 0;
     for (let i = 0; i < this.ready && freed < limit / 20; i++) {
@@ -864,37 +903,23 @@ export class InkCanvas {
     const { from, to } = this.dirtyPoints;
     if (to <= from) return;
     gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, gpu.points);
     const rows = this.pointWords.length / (POINTS_WIDTH * WORDS_PER_POINT);
-    if (rows > gpu.pointRows) {
-      gl.texImage2D(
-        gl.TEXTURE_2D,
-        0,
-        gl.RGBA32UI,
-        POINTS_WIDTH,
-        rows,
-        0,
-        gl.RGBA_INTEGER,
-        gl.UNSIGNED_INT,
-        this.pointWords,
-      );
-      gpu.pointRows = rows;
-    } else {
-      const firstRow = Math.floor(from / POINTS_WIDTH);
-      const lastRow = Math.floor((to - 1) / POINTS_WIDTH);
-      gl.texSubImage2D(
-        gl.TEXTURE_2D,
-        0,
-        0,
-        firstRow,
-        POINTS_WIDTH,
-        lastRow - firstRow + 1,
-        gl.RGBA_INTEGER,
-        gl.UNSIGNED_INT,
-        this.pointWords,
-        firstRow * POINTS_WIDTH * WORDS_PER_POINT,
-      );
-    }
+    if (rows > gpu.pointRows) growPoints(gpu, rows);
+    gl.bindTexture(gl.TEXTURE_2D, gpu.points);
+    const firstRow = Math.floor(from / POINTS_WIDTH);
+    const lastRow = Math.floor((to - 1) / POINTS_WIDTH);
+    gl.texSubImage2D(
+      gl.TEXTURE_2D,
+      0,
+      0,
+      firstRow,
+      POINTS_WIDTH,
+      lastRow - firstRow + 1,
+      gl.RGBA_INTEGER,
+      gl.UNSIGNED_INT,
+      this.pointWords,
+      firstRow * POINTS_WIDTH * WORDS_PER_POINT,
+    );
     this.dirtyPoints = { from: Infinity, to: 0 };
   }
 

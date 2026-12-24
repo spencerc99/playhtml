@@ -29,7 +29,8 @@ import { PaperGrainLayer } from "./PaperGrainLayer";
 import { usePhoneLayout } from "../entrypoints/scraps/phoneLayout";
 
 // Import visualization components from movement
-import { AnimatedTrails } from "@movement/components/AnimatedTrails";
+import { InkTrails } from "@movement/components/InkTrails";
+import type { InkTrailsHandle } from "@movement/hooks/useInkCanvas";
 import {
   AnimatedClicks,
   type ScheduledClick,
@@ -133,6 +134,7 @@ export function HistoricalOverlay({
     height: window.innerHeight,
   });
   const containerRef = useRef<HTMLDivElement>(null);
+  const inkRef = useRef<InkTrailsHandle | null>(null);
 
   const [filterMode, setFilterMode] = useState<FilterMode>("auto");
   const [forceServerBackfill, setForceServerBackfill] = useState(false);
@@ -643,16 +645,16 @@ export function HistoricalOverlay({
         console.error("[HistoricalOverlay] Capture failed:", response.error);
         return;
       }
-      const svgEl = containerRef.current?.querySelector(
-        ".trails-svg",
-      ) as SVGSVGElement | null;
-      if (!svgEl) {
-        console.error("[HistoricalOverlay] Could not find .trails-svg element");
+      const trails =
+        inkRef.current?.snapshot(window.innerWidth, window.innerHeight) ??
+        containerRef.current?.querySelector<SVGSVGElement>(".trails-svg");
+      if (!trails) {
+        console.error("[HistoricalOverlay] No trails to export");
         return;
       }
       await compositePagePortrait(
         response.dataUrl,
-        svgEl,
+        trails,
         pagePortraitFilename(domain),
       );
     } catch (err) {
@@ -665,8 +667,8 @@ export function HistoricalOverlay({
   // Always use position: fixed to avoid:
   // 1. Extending the page's scrollable area (position: absolute inflates scroll height)
   // 2. Containment issues when an ancestor has position/overflow set
-  // In doc mode, AnimatedTrails updates its SVG viewBox imperatively each frame
-  // to track window.scrollX/scrollY, making trails appear glued to the page.
+  // In doc mode, InkTrails follows window.scrollX/scrollY each frame, making
+  // trails appear glued to the page.
   const overlayStyles: React.CSSProperties = {
     position: "fixed",
     top: 0,
@@ -1160,7 +1162,8 @@ export function HistoricalOverlay({
       {!loading && events.length > 0 && (
         <>
           {settings.showCursorTrails && (
-            <AnimatedTrails
+            <InkTrails
+              handleRef={inkRef}
               trailStates={trailStates}
               timeRange={timeRange}
               showClickRipples={!settings.showCursorClicks}

@@ -11,13 +11,21 @@ import { getTrailRenderer } from "../styles/trailRenderers";
 import { startPlaybackLoop, type PlaybackFrame } from "../utils/playbackLoop";
 import { AnimatedTrails, type AnimatedTrailsProps } from "./AnimatedTrails";
 
-export type InkTrailsProps = AnimatedTrailsProps & InkProps;
+export interface InkTrailsProps extends AnimatedTrailsProps, InkProps {
+  /** Every trail is on the page from the start, and the loop plays over them. */
+  startDrawn?: boolean;
+}
 
 export const InkTrails: React.FC<InkTrailsProps> = memo((props) => {
   const [unavailable, setUnavailable] = useState(false);
   if (unavailable) {
-    const { handleRef: _handle, getView: _view, allowSoftware: _, ...rest } =
-      props;
+    const {
+      handleRef: _handle,
+      getView: _view,
+      allowSoftware: _allow,
+      startDrawn: _drawn,
+      ...rest
+    } = props;
     return <AnimatedTrails {...rest} />;
   }
   return <GpuTrails {...props} onUnavailable={() => setUnavailable(true)} />;
@@ -75,6 +83,7 @@ function GpuTrails(props: InkTrailsProps & { onUnavailable: () => void }) {
     latest.current.soundEngine?.reset();
     latest.current.trailPositions?.clear();
 
+    if (latest.current.startDrawn) playback.showAll();
     let played = false;
     let frozenAt = 0;
     const soundFrames: TrailSoundFrame[] = [];
