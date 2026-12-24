@@ -47,6 +47,11 @@ export abstract class BaseCollector<T = unknown> {
    */
   protected drainPendingEvents(): void {}
   
+  /** Emit what is still debounced, so it counts as collected before a change. */
+  flushPending(): void {
+    if (this.enabled) this.drainPendingEvents();
+  }
+
   /**
    * Enable this collector
    */

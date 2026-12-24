@@ -32,7 +32,8 @@ export type UnattributedEvent = Omit<CollectionEvent, 'meta'> & {
   meta: Omit<CollectionEvent['meta'], 'pid'> & { pid?: string };
 };
 
-type HeldEvent = UnattributedEvent & { uploaded: false };
+/** `uploaded` is set from the start on events that must stay on this device. */
+type HeldEvent = UnattributedEvent & { uploaded: boolean };
 
 function shouldStoreWithoutDelay(event: UnattributedEvent): boolean {
   return (
@@ -85,9 +86,12 @@ export class EventBuffer {
   /**
    * Add an event — stores it in the background service worker and schedules a flush
    */
-  async addEvent(event: UnattributedEvent): Promise<void> {
+  async addEvent(
+    event: UnattributedEvent,
+    { keepLocal = false }: { keepLocal?: boolean } = {},
+  ): Promise<void> {
     if (this.disposed) return;
-    const eventWithFlag: HeldEvent = { ...event, uploaded: false };
+    const eventWithFlag: HeldEvent = { ...event, uploaded: keepLocal };
 
     this.pendingEvents.push(eventWithFlag);
     this.dropOverflow();
@@ -230,7 +234,7 @@ export class EventBuffer {
 
     const held = this.pendingEvents.splice(0, this.pendingEvents.length);
     const events = held.map(
-      (event): CollectionEvent & { uploaded: false } => {
+      (event): CollectionEvent & { uploaded: boolean } => {
         const pid = event.meta.pid ?? participantId;
         if (!pid) throw new Error('[EventBuffer] Event has no participant ID');
         return { ...event, meta: { ...event.meta, pid } };

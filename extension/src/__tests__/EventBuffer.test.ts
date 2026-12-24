@@ -97,6 +97,18 @@ describe("EventBuffer", () => {
     });
   });
 
+  it("stores an event kept local as already settled, so it is never uploaded", async () => {
+    const buffer = new EventBuffer();
+
+    await buffer.addEvent(testEvent("private"), { keepLocal: true });
+    await buffer.flushBatch();
+
+    expect(browser.runtime.sendMessage).toHaveBeenNthCalledWith(1, {
+      type: "STORE_EVENTS",
+      events: [expect.objectContaining({ id: "private", uploaded: true })],
+    });
+  });
+
   it("stores cursor click events without waiting for the storage timer", async () => {
     const buffer = new EventBuffer();
 

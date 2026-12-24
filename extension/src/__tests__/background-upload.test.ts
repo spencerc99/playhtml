@@ -116,12 +116,15 @@ describe("background upload flushing", () => {
     expect(response).toEqual({ success: true });
     expect(store.getPendingEvents).toHaveBeenCalledWith(500);
     expect(uploadEvents).toHaveBeenCalledWith([navigationEvent]);
-    expect(store.markEventsAsUploaded).toHaveBeenCalledWith([
-      "event-1",
-      "scrap-1",
-      "me-1",
-      "off-1",
+    // Kept-local events are settled first, so a failing upload never leaves
+    // them waiting to be sent under a later setting.
+    expect(store.markEventsAsUploaded.mock.calls).toEqual([
+      [["scrap-1", "me-1", "off-1"]],
+      [["event-1"]],
     ]);
+    expect(store.markEventsAsUploaded.mock.invocationCallOrder[0]).toBeLessThan(
+      uploadEvents.mock.invocationCallOrder[0],
+    );
   });
 
   it("runs one drain at a time and one follow-up drain for requests during a drain", async () => {

@@ -10,7 +10,9 @@ import {
   collectionModeStorageKey,
   isCollectionMode,
   normalizeCollectionMode,
+  type CollectionMode,
 } from './modes';
+import type { SiteLevel } from '../storage/siteSettings';
 import { CursorCollector } from './CursorCollector';
 import {
   INSTALLATION_PACE,
@@ -32,9 +34,10 @@ export class CollectorManager {
   private eventBuffer: EventBuffer;
   private initialized = false;
   private stopInstallationPaceWatch: (() => void) | null = null;
-  // True while the person has turned collection off for this site. Collectors
-  // stay stopped, but mode changes are still saved so they apply elsewhere.
-  private siteOff = false;
+  // While this site is off, collectors stay stopped, but mode changes are still
+  // saved so they apply elsewhere.
+  private siteLevel: SiteLevel = 'everyone';
+  private sharedTypes = new Set<CollectionEventType>();
   private shutDown = false;
 
   constructor() {
@@ -99,12 +102,7 @@ export class CollectorManager {
         const stored = result[collectionModeStorageKey(type)];
         // Only act if a recognized mode is stored; leave the rest to loadEnabledCollectors
         if (!isCollectionMode(stored)) continue;
-        const mode = normalizeCollectionMode(type, stored);
-        if (mode === 'off') {
-          await this.disableCollector(type as CollectionEventType);
-        } else {
-          await this.enableCollector(type as CollectionEventType);
-        }
+        await this.setMode(type, normalizeCollectionMode(type, stored));
       }
     } catch (e) {
       if (VERBOSE) {
@@ -125,9 +123,11 @@ export class CollectorManager {
     // Set up event emission callback
     collector.setEmitCallback(async (data) => {
       if (this.shutDown) return;
+      // Decided now, so sharing turned on later never reaches back to this.
+      const keepLocal = !this.isShared(collector.type);
       try {
         const event = await this.eventBuffer.createEvent(collector.type, data);
-        await this.eventBuffer.addEvent(event);
+        await this.eventBuffer.addEvent(event, { keepLocal });
         if (VERBOSE) {
           console.log(`[CollectorManager] Event collected: ${collector.type}`, event.id);
         }
@@ -141,6 +141,23 @@ export class CollectorManager {
     }
   }
 
+  /** Whether what this collector sees on this site may leave the device. */
+  private isShared(type: CollectionEventType): boolean {
+    return this.siteLevel === 'everyone' && this.sharedTypes.has(type);
+  }
+
+  /**
+   * Follow a collector's mode. Anything it still holds, like a word being
+   * typed, is kept under the mode it was collected in.
+   */
+  async setMode(type: CollectionEventType, mode: CollectionMode): Promise<void> {
+    this.collectors.get(type)?.flushPending();
+    if (mode === 'shared') this.sharedTypes.add(type);
+    else this.sharedTypes.delete(type);
+    if (mode === 'off') await this.disableCollector(type);
+    else await this.enableCollector(type);
+  }
+
   /**
    * Enable a collector
    */
@@ -151,7 +168,7 @@ export class CollectorManager {
     }
     const collector = this.collectors.get(type);
     if (collector) {
-      if (!this.siteOff) collector.enable();
+      if (this.siteLevel !== 'off') collector.enable();
       await this.saveCollectorState(type, true);
       if (VERBOSE) {
         console.log(`[CollectorManager] Collector ${type} enabled successfully`);
@@ -213,7 +230,7 @@ export class CollectorManager {
       
       // Apply saved state to all registered collectors
       for (const [type, collector] of this.collectors.entries()) {
-        if (enabledCollectors[type] && !this.siteOff && !this.shutDown) {
+        if (enabledCollectors[type] && this.siteLevel !== 'off' && !this.shutDown) {
           collector.enable();
         } else {
           collector.disable();
@@ -225,16 +242,18 @@ export class CollectorManager {
   }
   
   /**
-   * Turn collection off or back on for the current site. Call before init()
-   * so nothing starts on a site that is off. Turning off stops every collector
-   * without touching the saved per-collector settings; turning back on
-   * restores them.
+   * Follow the current site's level. Call before init() so nothing starts on a
+   * site that is off. Turning off stops every collector without touching the
+   * saved per-collector settings; turning back on restores them. "just-me"
+   * keeps collecting, but what is collected never leaves the device.
    */
-  async setSiteOff(off: boolean): Promise<void> {
-    if (this.siteOff === off) return;
-    this.siteOff = off;
+  async setSiteLevel(level: SiteLevel): Promise<void> {
+    if (this.siteLevel === level) return;
+    const wasOff = this.siteLevel === 'off';
+    for (const collector of this.collectors.values()) collector.flushPending();
+    this.siteLevel = level;
     if (!this.initialized) return;
-    if (off) {
+    if (level === 'off') {
       const stopping: BaseCollector<any>[] = [];
       for (const collector of this.collectors.values()) {
         if (collector.isEnabled()) {
@@ -243,14 +262,10 @@ export class CollectorManager {
         }
       }
       await Promise.all(stopping.map((c) => c.waitForPendingEvents()));
-    } else {
+    } else if (wasOff) {
       await this.applyModesFromStorage();
       await this.loadEnabledCollectors();
     }
-  }
-
-  isSiteOff(): boolean {
-    return this.siteOff;
   }
 
   /**

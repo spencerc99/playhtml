@@ -4,6 +4,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { CollectorManager } from "../collectors/CollectorManager";
 import { CursorCollector } from "../collectors/CursorCollector";
+import { KeyboardCollector } from "../collectors/KeyboardCollector";
 import { NavigationCollector } from "../collectors/NavigationCollector";
 import { ViewportCollector } from "../collectors/ViewportCollector";
 import { EventBuffer } from "../storage/EventBuffer";
@@ -117,7 +118,7 @@ describe("Collector Integration", () => {
       manager.registerCollector(cursorCollector);
       manager.registerCollector(navigationCollector);
 
-      await manager.setSiteOff(true);
+      await manager.setSiteLevel("off");
       await manager.init();
 
       expect(cursorCollector.isEnabled()).toBe(false);
@@ -131,7 +132,7 @@ describe("Collector Integration", () => {
       await manager.enableCollector("cursor");
       expect(cursorCollector.isEnabled()).toBe(false);
 
-      await manager.setSiteOff(false);
+      await manager.setSiteLevel("everyone");
       expect(cursorCollector.isEnabled()).toBe(true);
       expect(navigationCollector.isEnabled()).toBe(true);
     });
@@ -143,9 +144,69 @@ describe("Collector Integration", () => {
       await manager.init();
       expect(cursorCollector.isEnabled()).toBe(true);
 
-      await manager.setSiteOff(true);
+      await manager.setSiteLevel("off");
       expect(cursorCollector.isEnabled()).toBe(false);
       expect(storageData.collection_enabled_collectors).toEqual({ cursor: true });
+    });
+  });
+
+  describe("what stays on this device", () => {
+    const click = async () =>
+      simulateClick(100, 100, 50, 0, createTestElement("button"));
+
+    it("settles each event by the choices at the time it was collected", async () => {
+      storageData.collection_mode_cursor = "local";
+      manager.registerCollector(new CursorCollector());
+      await manager.init();
+      const addEvent = vi.spyOn(manager.getEventBuffer(), "addEvent");
+
+      await click();
+      await manager.setMode("cursor", "shared");
+      await click();
+      await manager.setSiteLevel("just-me");
+      await click();
+      await manager.setSiteLevel("everyone");
+      await click();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(
+        addEvent.mock.calls
+          .filter(([event]) => (event.data as { event: string }).event === "click")
+          .map(([, options]) => options?.keepLocal),
+      ).toEqual([true, false, true, false]);
+    });
+
+    it("keeps a word typed before sharing was turned on", async () => {
+      storageData.collection_mode_keyboard = "local";
+      manager.registerCollector(new KeyboardCollector());
+      (browser.storage as any).onChanged = {
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+      };
+      vi.spyOn(window, "getComputedStyle").mockReturnValue({
+        backgroundColor: "rgb(255, 255, 255)",
+      } as CSSStyleDeclaration);
+      await manager.init();
+      const input = createTestElement("input", { id: "note" }) as HTMLInputElement;
+      input.dispatchEvent(new FocusEvent("focus", { bubbles: true }));
+      input.value = "private";
+      input.dispatchEvent(
+        new InputEvent("input", {
+          bubbles: true,
+          inputType: "insertText",
+          data: "private",
+        }),
+      );
+      const addEvent = vi.spyOn(manager.getEventBuffer(), "addEvent");
+
+      await manager.setMode("keyboard", "shared");
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(addEvent).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "keyboard" }),
+        { keepLocal: true },
+      );
+      vi.mocked(window.getComputedStyle).mockRestore();
     });
   });
 
@@ -351,7 +412,7 @@ describe("Collector Integration", () => {
         return Promise.resolve({ success: true });
       });
 
-      await manager.enableCollector("cursor");
+      await manager.setMode("cursor", "shared");
 
       const target = createTestElement("button", { id: "stop-click-target" });
       await simulateClick(100, 100, 50, 0, target);

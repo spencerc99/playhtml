@@ -1400,11 +1400,9 @@ export default defineContentScript({
 
         // A site the person turned off starts nothing, so check before init.
         const manager = collectorManager;
-        await manager.setSiteOff(
-          (await getSiteLevel(window.location.hostname)) === "off",
-        );
+        await manager.setSiteLevel(await getSiteLevel(window.location.hostname));
         watchSiteLevel(window.location.hostname, (level) => {
-          void manager.setSiteOff(level === "off").catch(console.error);
+          void manager.setSiteLevel(level).catch(console.error);
         });
 
         // Initialize manager (loads saved enabled state)
@@ -1674,11 +1672,7 @@ export default defineContentScript({
             // Only collectors registered on this page can change mode here.
             if (!collectorManager.getCollector(type)) continue;
             const mode = normalizeCollectionMode(type, changes[key]?.newValue);
-            if (mode === "off") {
-              collectorManager.disableCollector(type).catch(console.error);
-            } else {
-              collectorManager.enableCollector(type).catch(console.error);
-            }
+            collectorManager.setMode(type, mode).catch(console.error);
           }
         });
       } catch (e) {

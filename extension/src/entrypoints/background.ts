@@ -392,14 +392,19 @@ async function drainPendingUploads(): Promise<void> {
       return mode === 'shared'
     })
 
-    if (uploadable.length > 0) {
-      await uploadEvents(uploadable)
+    // Settled before the upload, which can fail for hours: an event kept local
+    // now must not be sent when the person starts sharing later.
+    const uploadableIds = new Set(uploadable.map((e) => e.id))
+    const keptLocal = pending.filter((e) => !uploadableIds.has(e.id))
+    if (keptLocal.length > 0) {
+      await store.markEventsAsUploaded(keptLocal.map((e) => e.id))
     }
+    if (uploadable.length === 0) return
 
-    // Mark all pending events uploaded. Local-mode events and batches the
-    // worker rejected outright are marked too: they stay in local history
-    // but are not sent again.
-    await store.markEventsAsUploaded(pending.map((e) => e.id))
+    await uploadEvents(uploadable)
+    // Batches the worker rejected outright are marked too: they stay in local
+    // history but are not sent again.
+    await store.markEventsAsUploaded([...uploadableIds])
   } catch (e) {
     console.error('[Background] flushPendingUploads error:', e)
   }

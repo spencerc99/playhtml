@@ -255,6 +255,10 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
     this.lastKeydown = null;
   }
 
+  protected drainPendingEvents(): void {
+    if (this.sequence.length > 0) this.flushTypingEvent();
+  }
+
   /**
    * Initialize legibility percent from storage (read once, cache in memory).
    * Migrates legacy "abstract" | "full" values to the numeric range.
