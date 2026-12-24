@@ -22,8 +22,10 @@ function sanitizeForUpload(events: CollectionEvent[]): CollectionEvent[] {
     // Navigation events also carry window.location.href in their payload:
     // data.url on popstate and data.from_url on beforeunload.
     if (event.type === 'navigation') {
-      const data = event.data as NavigationEventData;
-      if (typeof data.url === 'string' || typeof data.from_url === 'string') {
+      // Older versions also saved the page's own history state, which can hold
+      // anything the site keeps there, like drafts or tokens.
+      const { state, ...data } = event.data as NavigationEventData & { state?: unknown };
+      if (state !== undefined || typeof data.url === 'string' || typeof data.from_url === 'string') {
         const cleaned: NavigationEventData = { ...data };
         if (typeof data.url === 'string') cleaned.url = stripFragment(data.url);
         if (typeof data.from_url === 'string') cleaned.from_url = stripFragment(data.from_url);

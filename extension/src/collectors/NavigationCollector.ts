@@ -93,7 +93,7 @@ export class NavigationCollector extends BaseCollector<NavigationEventData> {
     };
     
     // Popstate handler (back/forward navigation)
-    this.popstateHandler = (e: PopStateEvent) => {
+    this.popstateHandler = () => {
       if (this.isDuplicate('popstate')) {
         return;
       }
@@ -101,7 +101,6 @@ export class NavigationCollector extends BaseCollector<NavigationEventData> {
       this.emitDiscreteEvent({
         event: 'popstate',
         url: window.location.href,
-        state: e.state,
         ...this.getPageSnapshot(window.location.href),
       });
       

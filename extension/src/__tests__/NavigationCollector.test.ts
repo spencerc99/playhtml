@@ -165,7 +165,7 @@ describe("NavigationCollector", () => {
   });
 
   describe("popstate event", () => {
-    it("emits popstate event with URL and state", () => {
+    it("emits popstate event with URL, without the page history state", () => {
       collector.enable();
       emitCallback.mockClear(); // Ignore synthetic initial focus.
 
@@ -194,7 +194,8 @@ describe("NavigationCollector", () => {
       const call = emitCallback.mock.calls[0][0] as NavigationEventData;
       expect(call.event).toBe("popstate");
       expect(call.url).toBe("https://example.com/page?page=2");
-      expect(call.state).toEqual(mockState);
+      // Sites keep drafts and tokens there, and it may not even serialize.
+      expect(call).not.toHaveProperty("state");
       expect(call.page_ref).toBeTruthy();
       expect(call.canonical_url).toContain("https://example.com/page?page=2");
     });
@@ -209,7 +210,7 @@ describe("NavigationCollector", () => {
       expect(emitCallback).toHaveBeenCalledTimes(1);
       const call = emitCallback.mock.calls[0][0] as NavigationEventData;
       expect(call.event).toBe("popstate");
-      expect(call.state).toBeNull();
+      expect(call).not.toHaveProperty("state");
     });
   });
 

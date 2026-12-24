@@ -56,6 +56,24 @@ describe("uploadEvents", () => {
     expect(event.meta.url).toBe("https://example.com/page#token=secret");
   });
 
+  it("leaves out page history state saved by an older version", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(new Response(JSON.stringify({ inserted: 1, duplicates: 0 }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await uploadEvents([
+      {
+        ...makeEvent("https://example.com/a"),
+        type: "navigation",
+        data: { event: "popstate", state: { draft: "dear diary" } },
+      } as unknown as CollectionEvent,
+    ]);
+
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
+    expect(body.events[0].data).toEqual({ event: "popstate" });
+  });
+
   it("strips the hash from navigation data.url and data.from_url", async () => {
     const fetchMock = vi
       .fn()
