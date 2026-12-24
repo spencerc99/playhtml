@@ -28,10 +28,14 @@ const DIM_FADE_MS = 1200;
 const RECENT_MS = 60_000;
 const MAX_RECENT = 60;
 const SINK_MS = 8000;
-/** With more than this many sinking at once they go faster, down to a second
- * each, so a crowd never leaves thousands of strokes to redraw every frame. */
-const EASY_SINKING = 150;
+/** With more than this many waiting to settle, or sinking, they do it faster,
+ * so a crowd never leaves thousands of strokes to redraw every frame. */
+const EASY_CROWD = 150;
+const MIN_SETTLE_MS = 2500;
 const MIN_SINK_MS = 1000;
+
+const hurried = (ms: number, leastMs: number, count: number) =>
+  Math.max(leastMs, ms * Math.min(1, EASY_CROWD / Math.max(1, count)));
 const TAPER_MS = 400;
 
 /** One stretch of a person's trail. Coming back after a rest starts another. */
@@ -103,7 +107,10 @@ export class InkLivePlayback {
   private restedInk = 0;
   private pageArea = 0;
   private strokesStarted = 0;
+  /** How many strokes last frame were sinking, or done and waiting for more. */
   private sinking = 0;
+  private waiting = 0;
+  private settleMs = SETTLE_MS;
   private lastClockMs: number | null = null;
 
   constructor(
@@ -175,13 +182,12 @@ export class InkLivePlayback {
     const finished: string[] = [];
     this.heads.length = 0;
     this.cursors.length = 0;
-    const sinkMs = Math.max(
-      MIN_SINK_MS,
-      SINK_MS * Math.min(1, EASY_SINKING / Math.max(1, this.sinking)),
-    );
+    const sinkMs = hurried(SINK_MS, MIN_SINK_MS, this.sinking);
     const sinkStep = (clockMs - (this.lastClockMs ?? clockMs)) / sinkMs;
     this.lastClockMs = clockMs;
+    this.settleMs = hurried(SETTLE_MS, MIN_SETTLE_MS, this.waiting);
     this.sinking = 0;
+    this.waiting = 0;
 
     for (const [id, entry] of this.entries) {
       const tracing = this.advance(entry, clockMs);
@@ -297,7 +303,7 @@ export class InkLivePlayback {
     entry.progress = Math.min(1, (clockMs - entry.seenAt) / entry.drawMs);
     if (entry.progress < 1) return true;
     entry.caughtUpAt ??= clockMs;
-    if (entry.left || clockMs - entry.caughtUpAt >= SETTLE_MS) {
+    if (entry.left || clockMs - entry.caughtUpAt >= this.settleMs) {
       for (const segment of entry.segments) {
         if (segment.settledAt === null) this.settle(segment, clockMs);
       }
@@ -324,6 +330,7 @@ export class InkLivePlayback {
     entry.segments = entry.segments.filter((segment) => {
       const { slot, from, to, settledAt } = segment;
       if (settledAt === null) {
+        if (entry.progress >= 1) this.waiting++;
         this.ink.drawActiveStroke(slot, {
           to: Math.min(1, (entry.progress * last - from) / (to - from)),
           opacity: trailOpacity,

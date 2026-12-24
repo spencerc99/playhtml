@@ -1162,32 +1162,35 @@ export function HistoricalOverlay({
       {!loading && events.length > 0 && (
         <>
           {settings.showCursorTrails && (
-            <InkTrails
-              handleRef={inkRef}
-              trailStates={trailStates}
-              timeRange={timeRange}
-              showClickRipples={!settings.showCursorClicks}
-              windowSize={settings.maxConcurrentTrails * 3}
-              keepFinishedTrails
-              documentSpace={settings.documentSpace}
-              soundEngine={soundEnabled ? soundEngine : null}
-              settings={{
-                strokeWidth: settings.strokeWidth,
-                trailOpacity: settings.trailOpacity,
-                animationSpeed: settings.animationSpeed,
-                clickMinRadius: 10,
-                clickMaxRadius: 80,
-                clickCoreRadius: 3,
-                clickMinDuration: 500,
-                clickMaxDuration: 2500,
-                clickExpansionDuration: 12300,
-                clickStrokeWidth: 4,
-                clickOpacity: 0.3,
-                clickNumRings: 6,
-                clickRingDelayMs: 360,
-                clickAnimationStopPoint: 0.45,
-              }}
-            />
+            // Out of the page screenshot: the saved image draws them itself.
+            <div style={{ visibility: capturing ? "hidden" : undefined }}>
+              <InkTrails
+                handleRef={inkRef}
+                trailStates={trailStates}
+                timeRange={timeRange}
+                showClickRipples={!settings.showCursorClicks}
+                windowSize={settings.maxConcurrentTrails * 3}
+                keepFinishedTrails
+                documentSpace={settings.documentSpace}
+                soundEngine={soundEnabled ? soundEngine : null}
+                settings={{
+                  strokeWidth: settings.strokeWidth,
+                  trailOpacity: settings.trailOpacity,
+                  animationSpeed: settings.animationSpeed,
+                  clickMinRadius: 10,
+                  clickMaxRadius: 80,
+                  clickCoreRadius: 3,
+                  clickMinDuration: 500,
+                  clickMaxDuration: 2500,
+                  clickExpansionDuration: 12300,
+                  clickStrokeWidth: 4,
+                  clickOpacity: 0.3,
+                  clickNumRings: 6,
+                  clickRingDelayMs: 360,
+                  clickAnimationStopPoint: 0.45,
+                }}
+              />
+            </div>
           )}
 
           {settings.showCursorClicks && (

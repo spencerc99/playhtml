@@ -20,3 +20,4 @@ extension/website/public/changelog/media/ and reference them here:
 -->
 
 - Following someone on Wikipedia now scrolls all the way to where they are, keeps up with them when they click ahead, search, go back, or open an article in a new tab, and no longer drops them while their page is loading. Pressing F next to someone now works every time.
+- Cursor trails on a page all stay on screen, and stay smooth however many there are. Saved images no longer show each cursor twice.
