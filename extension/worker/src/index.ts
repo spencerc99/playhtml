@@ -55,6 +55,7 @@ import {
 } from './lib/publicReadAccess';
 import { decodePathSegment } from './lib/requestInput';
 import type { Env } from './lib/supabase';
+import { handleEventsArchiveCheck } from './routes/eventsArchiveCheck';
 
 export { LiveEventsHub } from './live/LiveEventsHub';
 export { CommuteTrainDispatcherObject } from './commuteTrainDispatcherObject';
@@ -134,6 +135,10 @@ export default {
     if (path === '/commute/review' && request.method === 'GET') {
       if (!isAllowedOrigin(request)) return forbiddenResponse();
       return handleCommuteReview(request, env);
+    }
+
+    if (path === '/admin/events-archive/check' && request.method === 'GET') {
+      return handleEventsArchiveCheck(request, env);
     }
 
     if (path === '/admin/internet-places' && request.method === 'GET') {
