@@ -1,10 +1,11 @@
 // ABOUTME: Tests saving, reading, listing, and deleting collages in local IndexedDB.
 // ABOUTME: Runs against a real IndexedDB implementation, not a stubbed store.
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Blob as StructuredCloneableBlob } from "node:buffer";
 import {
   IDBKeyRange as fakeIDBKeyRange,
+  IDBObjectStore as FakeIDBObjectStore,
   indexedDB as fakeIndexedDB,
 } from "fake-indexeddb";
 import type { ScrapItem } from "@movement/components/ScrapCollage";
@@ -314,6 +315,21 @@ describe("collageStore", () => {
     await deleteCollage("drop");
     expect((await listCollages()).map((item) => item.id)).toEqual(["keep"]);
     expect(await loadCollage("drop")).toBeNull();
+  });
+
+  it("fails a save the browser could not write to disk", async () => {
+    const put = FakeIDBObjectStore.prototype.put;
+    // A full disk fails the transaction after the request itself succeeded.
+    const spy = vi
+      .spyOn(FakeIDBObjectStore.prototype, "put")
+      .mockImplementationOnce(function (this: IDBObjectStore, value: unknown) {
+        const request = put.call(this as never, value as never) as IDBRequest;
+        request.addEventListener("success", () => this.transaction.abort());
+        return request as never;
+      } as never);
+    await expect(saveCollage(record({ id: "unsaved" }))).rejects.toThrow();
+    spy.mockRestore();
+    expect(await loadCollage("unsaved")).toBeNull();
   });
 
   it("returns an empty list when nothing has been saved", async () => {

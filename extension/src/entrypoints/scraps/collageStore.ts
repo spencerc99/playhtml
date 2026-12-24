@@ -41,7 +41,9 @@ async function withStore<T>(
     return await new Promise<T>((resolve, reject) => {
       const transaction = db.transaction(STORE_NAME, mode);
       const request = run(transaction.objectStore(STORE_NAME));
-      request.onsuccess = () => resolve(request.result);
+      // Only a finished transaction is on disk: a full disk fails it after the
+      // request itself succeeded.
+      transaction.oncomplete = () => resolve(request.result);
       request.onerror = () =>
         reject(request.error ?? new Error("Collage database request failed"));
       transaction.onabort = () =>
