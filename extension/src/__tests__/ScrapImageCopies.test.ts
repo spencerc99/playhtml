@@ -9,6 +9,7 @@ import {
 } from "fake-indexeddb";
 import {
   closeImageCopies,
+  deleteImageCopies,
   hasImageCopy,
   pinCollageSources,
   readImageCopies,
@@ -250,5 +251,30 @@ describe("ScrapImageCopies", () => {
     expect(await readImageCopyMeta("backfill-done")).toBeUndefined();
     await writeImageCopyMeta("backfill-done", true);
     expect(await readImageCopyMeta("backfill-done")).toBe(true);
+  });
+});
+
+describe("deleting copies", () => {
+  it("deletes the named images, but not bytes another image still uses", async () => {
+    await store("https://a.example/1.png", "one", 10);
+    await store("https://a.example/2.png", "two", 10);
+    await store("https://b.example/2.png", "two", 10);
+
+    await deleteImageCopies(["https://a.example/1.png", "https://a.example/2.png"]);
+
+    expect(await hasImageCopy("https://a.example/1.png")).toBe(false);
+    expect(await hasImageCopy("https://a.example/2.png")).toBe(false);
+    expect((await readImageCopies(["https://b.example/2.png"])).size).toBe(1);
+  });
+
+  it("keeps what a saved collage holds, even when deleting all", async () => {
+    await store("https://a.example/1.png", "one", 10);
+    await store("https://a.example/2.png", "two", 10);
+    await pinCollageSources("collage", ["https://a.example/2.png"]);
+
+    await deleteImageCopies("all");
+
+    expect(await hasImageCopy("https://a.example/1.png")).toBe(false);
+    expect((await readImageCopies(["https://a.example/2.png"])).size).toBe(1);
   });
 });

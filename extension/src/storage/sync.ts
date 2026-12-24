@@ -36,6 +36,9 @@ function sanitizeForUpload(events: CollectionEvent[]): CollectionEvent[] {
   });
 }
 
+/** A request that never ends would hold back every later upload and deletion. */
+const UPLOAD_TIMEOUT_MS = 60_000;
+
 /**
  * Upload events to Cloudflare Worker API
  * 
@@ -63,6 +66,7 @@ export async function uploadEvents(events: CollectionEvent[]): Promise<void> {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({ events: sanitizedEvents }),
+      signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
     });
   } catch (error) {
     console.error('[Sync] Failed to reach worker at', WORKER_URL, ':', error);

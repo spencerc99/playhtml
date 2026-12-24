@@ -8,6 +8,8 @@ import type { ScrapSource } from '@movement/utils/scrapPhotoGroups'
 import { LocalEventStore } from '../storage/LocalEventStore'
 import { ImageFingerprints } from '../storage/imageFingerprints'
 import { ImageCopier } from '../storage/ImageCopier'
+import { deleteImageCopies } from '../storage/ScrapImageCopies'
+import { clearWalkingRecordCache } from '../history/walkingRecordCache'
 import type {
   QueryOptions,
   WalkingRecordTraceTarget,
@@ -46,6 +48,7 @@ import {
   getPlayerProfile,
   getPublicPlayerIdentity,
   getStoredPlayerIdentity,
+  forgetDiscoveredSites,
   recordDiscoveredSite,
 } from '../storage/playerIdentity'
 import { syncStoredPlayerColor } from '../storage/playerColor'
@@ -370,7 +373,25 @@ function flushPendingUploads(): Promise<void> {
   return uploadFlushFollowUp
 }
 
+let uploadHolds = 0
+
+/**
+ * Runs a deletion with no upload under way, so an event already read for
+ * uploading can't reach the server after its deletion there.
+ */
+async function withUploadsHeld<T>(run: () => Promise<T>): Promise<T> {
+  uploadHolds++
+  try {
+    await uploadFlush
+    return await run()
+  } finally {
+    uploadHolds--
+    void flushPendingUploads()
+  }
+}
+
 async function drainPendingUploads(): Promise<void> {
+  if (uploadHolds > 0) return
   try {
     const pending = await store.getPendingEvents(500)
     if (pending.length === 0) return
@@ -1238,9 +1259,17 @@ export default defineBackground(() => {
     }
 
     if (message.type === 'CLEAR_ALL_EVENTS') {
-      store
-        .clearAll()
-        .then(() => reply({ success: true }))
+      withUploadsHeld(() => store.clearAll())
+        .then(async () => {
+          await Promise.all([
+            clearWalkingRecordCache(),
+            forgetDiscoveredSites(() => true),
+            deleteImageCopies('all').catch((e) =>
+              console.warn('[Background] could not delete image copies:', e),
+            ),
+          ])
+          reply({ success: true })
+        })
         .catch((e) => {
           console.error('[Background] CLEAR_ALL_EVENTS error:', e)
           reply({ success: false })
@@ -1474,20 +1503,30 @@ export default defineBackground(() => {
       }
       ;(async () => {
         try {
-          // Server first: if it fails, the local copy is still there to retry from.
-          let serverDeleted = 0
-          const identity = await getStoredPlayerIdentity()
-          if (identity) {
-            serverDeleted = await deleteSiteEventsFromServer(
-              {
-                publicKey: identity.public.publicKey,
-                privateKey: identity.privateKey,
-              },
-              host,
-            )
-          }
-          const { deleted, scrapIds } = await store.deleteEventsForSite(
-            (domain) => siteCovers(host, domain),
+          const { serverDeleted, deleted, scrapIds, imageSrcs } =
+            await withUploadsHeld(async () => {
+              // Server first: if it fails, the local copy is still there to
+              // retry from.
+              let serverDeleted = 0
+              const identity = await getStoredPlayerIdentity()
+              if (identity) {
+                serverDeleted = await deleteSiteEventsFromServer(
+                  {
+                    publicKey: identity.public.publicKey,
+                    privateKey: identity.privateKey,
+                  },
+                  host,
+                )
+              }
+              const local = await store.deleteEventsForSite((domain) =>
+                siteCovers(host, domain),
+              )
+              return { serverDeleted, ...local }
+            })
+          await clearWalkingRecordCache()
+          await forgetDiscoveredSites((domain) => siteCovers(host, domain))
+          await deleteImageCopies(imageSrcs).catch((e) =>
+            console.warn('[Background] could not delete image copies:', e),
           )
           if (scrapIds.length > 0) {
             await recordScrapDeletions(scrapIds).catch((e) =>

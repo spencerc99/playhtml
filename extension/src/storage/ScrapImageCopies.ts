@@ -405,6 +405,42 @@ export async function trimImageCopies(
   );
 }
 
+/**
+ * Deletes the copies of these image URLs, or of all of them, except those a
+ * saved collage holds. A copy stays while another URL still points at it.
+ */
+export async function deleteImageCopies(
+  srcs: readonly string[] | "all",
+): Promise<void> {
+  if (srcs.length === 0) return;
+  await transact(
+    [COPIES, BLOBS, PREVIEWS, SOURCES, PINS],
+    "readwrite",
+    async (transaction) => {
+      const pins = (await requestResult(
+        transaction.objectStore(PINS).getAll(),
+      )) as CollagePin[];
+      const sources = transaction.objectStore(SOURCES);
+      const rows = (await requestResult(sources.getAll())) as SourceRow[];
+      const pinned = pinnedSources(pins);
+      const wanted = srcs === "all" ? null : new Set(srcs);
+      const goes = (row: SourceRow) =>
+        !pinned.has(row.src) && (!wanted || wanted.has(row.src));
+      const held = new Set(
+        rows.filter((row) => !goes(row)).map((row) => row.hash),
+      );
+      for (const row of rows) {
+        if (!goes(row)) continue;
+        sources.delete(row.src);
+        if (held.has(row.hash)) continue;
+        transaction.objectStore(COPIES).delete(row.hash);
+        transaction.objectStore(BLOBS).delete(row.hash);
+        transaction.objectStore(PREVIEWS).delete(row.hash);
+      }
+    },
+  );
+}
+
 export async function readImageCopyMeta(key: string): Promise<unknown> {
   return transact([META], "readonly", async (transaction) => {
     const row = (await requestResult(

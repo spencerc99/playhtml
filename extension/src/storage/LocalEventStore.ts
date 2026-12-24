@@ -439,6 +439,13 @@ function extractDomain(url: string | null): string {
   return extractDomainUtil(url);
 }
 
+export interface SiteDeletion {
+  deleted: number;
+  scrapIds: string[];
+  /** Images collected only on the deleted site. */
+  imageSrcs: string[];
+}
+
 /**
  * LocalEventStore provides domain-based querying of stored collection events
  * Works alongside EventBuffer for historical data access
@@ -3562,16 +3569,16 @@ export class LocalEventStore {
    * Permanently deletes every event whose page is on one of the sites the
    * matcher accepts (it gets the event's domain, without "www."), then
    * recounts the stats so totals no longer include them. Returns how many
-   * events were removed and the ids of any scraps among them.
+   * events were removed, and the scraps and images among them.
    */
   async deleteEventsForSite(
     matchesDomain: (domain: string) => boolean,
-  ): Promise<{ deleted: number; scrapIds: string[] }> {
+  ): Promise<SiteDeletion> {
     await this.ensureInitialized();
     await this.ensureSessionStatsBackfilled();
     await this.ensureAggregateDaysBackfilled();
 
-    const result = await new Promise<{ deleted: number; scrapIds: string[] }>(
+    const result = await new Promise<SiteDeletion>(
       (resolve, reject) => {
         if (!this.db) {
           reject(new Error("Database not initialized"));
@@ -3579,6 +3586,8 @@ export class LocalEventStore {
         }
         let deleted = 0;
         const scrapIds: string[] = [];
+        const deletedImages = new Set<string>();
+        const keptImages = new Set<string>();
         const transaction = this.db.transaction(
           [STORE_NAME, EVENT_KEYS_STORE_NAME],
           "readwrite",
@@ -3592,7 +3601,15 @@ export class LocalEventStore {
           const domain =
             (evt as { domain?: string }).domain ||
             extractDomain(evt.meta?.url ?? null);
-          if (domain && matchesDomain(domain)) {
+          const matches = !!domain && matchesDomain(domain);
+          const src =
+            evt.type === "element"
+              ? (evt.data as { src?: unknown } | null)?.src
+              : undefined;
+          if (typeof src === "string") {
+            (matches ? deletedImages : keptImages).add(src);
+          }
+          if (matches) {
             keysStore.delete(evt.id);
             cursor.delete();
             deleted++;
@@ -3601,7 +3618,12 @@ export class LocalEventStore {
           cursor.continue();
         };
         request.onerror = () => reject(request.error);
-        transaction.oncomplete = () => resolve({ deleted, scrapIds });
+        transaction.oncomplete = () =>
+          resolve({
+            deleted,
+            scrapIds,
+            imageSrcs: [...deletedImages].filter((src) => !keptImages.has(src)),
+          });
         transaction.onerror = () => reject(transaction.error);
         transaction.onabort = () => reject(transaction.error);
       },

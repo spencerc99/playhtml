@@ -875,7 +875,7 @@ describe("LocalEventStore site deletion", () => {
       siteCovers("chase.com", domain),
     );
 
-    expect(result).toEqual({ deleted: 3, scrapIds: ["c"] });
+    expect(result).toEqual({ deleted: 3, scrapIds: ["c"], imageSrcs: [] });
     expect((await store.getAllEvents()).map((e) => e.id).sort()).toEqual([
       "d",
       "e",
@@ -887,6 +887,31 @@ describe("LocalEventStore site deletion", () => {
       expect.objectContaining({ cursor: 1, navigation: 1 }),
     );
     expect((await store.getGlobalStats())?.eventsByType.element ?? 0).toBe(0);
+  });
+});
+
+describe("LocalEventStore images of a deleted site", () => {
+  it("names the images collected nowhere else", async () => {
+    const store = createStore();
+    const image = (id: string, url: string, src: string) => {
+      const base = contentScriptEvent(id, "element");
+      return {
+        ...base,
+        meta: { ...base.meta, url },
+        data: { ...(base.data as object), kind: "image", src },
+      };
+    };
+    await store.addEvents([
+      image("a", "https://chase.com/", "https://cdn.example/only-chase.png"),
+      image("b", "https://chase.com/", "https://cdn.example/both.png"),
+      image("c", "https://example.com/", "https://cdn.example/both.png"),
+    ]);
+
+    const { imageSrcs } = await store.deleteEventsForSite(
+      (domain) => domain === "chase.com",
+    );
+
+    expect(imageSrcs).toEqual(["https://cdn.example/only-chase.png"]);
   });
 });
 

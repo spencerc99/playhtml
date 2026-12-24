@@ -34,6 +34,8 @@ describe("background upload flushing", () => {
   });
 
   afterEach(() => {
+    vi.doUnmock("../storage/playerIdentity");
+    vi.doUnmock("../storage/siteDelete");
     if (originalDefineBackground === undefined) {
       delete (globalThis as any).defineBackground;
     } else {
@@ -211,5 +213,103 @@ describe("background upload flushing", () => {
     expect(uploadEvents).toHaveBeenNthCalledWith(2, [second]);
     expect(store.markEventsAsUploaded).toHaveBeenNthCalledWith(1, ["event-1"]);
     expect(store.markEventsAsUploaded).toHaveBeenNthCalledWith(2, ["event-2"]);
+  });
+
+  it("sends nothing while a site is being deleted from the server", async () => {
+    const pending = [makeEvent("event-1")];
+    const steps: string[] = [];
+    let finishServerDelete: () => void = () => {};
+    const store = {
+      getPendingEvents: vi.fn(async () => [...pending]),
+      markEventsAsUploaded: vi.fn().mockResolvedValue(undefined),
+      deleteEventsForSite: vi.fn(async () => {
+        steps.push("deleted here");
+        pending.length = 0;
+        return { deleted: 1, scrapIds: [], imageSrcs: [] };
+      }),
+    };
+    const uploadEvents = vi.fn(async () => {
+      steps.push("uploaded");
+    });
+    const onMessageAddListener = vi.fn();
+
+    vi.doMock("../storage/LocalEventStore", () => ({
+      LocalEventStore: vi.fn(() => store),
+    }));
+    vi.doMock("../storage/sync", () => ({ uploadEvents }));
+    vi.doMock("../storage/restore", () => ({
+      restoreEventsFromServer: vi.fn(),
+    }));
+    vi.doMock("../storage/playerIdentity", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("../storage/playerIdentity")>()),
+      forgetDiscoveredSites: vi.fn().mockResolvedValue(undefined),
+      getStoredPlayerIdentity: vi
+        .fn()
+        .mockResolvedValue({ public: { publicKey: "pk" }, privateKey: {} }),
+    }));
+    vi.doMock("../storage/siteDelete", () => ({
+      deleteSiteEventsFromServer: vi.fn(
+        () =>
+          new Promise<number>((resolve) => {
+            finishServerDelete = () => {
+              steps.push("deleted on the server");
+              resolve(1);
+            };
+          }),
+      ),
+    }));
+    vi.doMock("webextension-polyfill", () => ({
+      default: {
+        storage: {
+          local: {
+            get: vi.fn().mockResolvedValue({
+              collection_mode_navigation: "shared",
+            }),
+            set: vi.fn().mockResolvedValue(undefined),
+            remove: vi.fn().mockResolvedValue(undefined),
+          },
+        },
+        runtime: {
+          onInstalled: { addListener: vi.fn() },
+          onMessage: { addListener: onMessageAddListener },
+          getURL: vi.fn((path: string) => `chrome-extension://test${path}`),
+        },
+        tabs: { create: vi.fn().mockResolvedValue(undefined) },
+        alarms: {
+          get: vi.fn().mockResolvedValue(undefined),
+          create: vi.fn(),
+          onAlarm: { addListener: vi.fn() },
+        },
+      },
+    }));
+
+    (globalThis as any).defineBackground = (setup: () => void) => {
+      setup();
+      return setup;
+    };
+
+    await import("../entrypoints/background");
+
+    const listener = onMessageAddListener.mock.calls[0][0];
+    const send = (message: unknown) =>
+      new Promise((resolve) => {
+        listener(
+          message,
+          { url: "chrome-extension://test/options.html" },
+          resolve,
+        );
+      });
+
+    const deletion = send({ type: "DELETE_SITE_DATA", host: "example.com" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await send({ type: "FLUSH_PENDING_UPLOADS" });
+    finishServerDelete();
+
+    expect(await deletion).toEqual({
+      success: true,
+      localDeleted: 1,
+      serverDeleted: 1,
+    });
+    expect(steps).toEqual(["deleted on the server", "deleted here"]);
   });
 });
