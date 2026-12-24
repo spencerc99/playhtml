@@ -8,6 +8,13 @@
  */
 export const PLAYHTML_CDN_URL = "https://cdn.jsdelivr.net/npm/playhtml";
 
+/**
+ * The CDN URL recipes used before jsDelivr. Saved drafts and remix links keep
+ * their source verbatim, so the importmap has to cover it too: otherwise they
+ * load a second copy of playhtml that never gets the forced room.
+ */
+export const LEGACY_PLAYHTML_CDN_URL = "https://unpkg.com/playhtml@latest";
+
 export type IframeTemplateArgs = {
   /** Recipe source. Must be a complete <!doctype html> document. */
   recipeHtml: string;
@@ -127,7 +134,8 @@ export function buildIframeSrcdoc(args: IframeTemplateArgs): string {
 {
   "imports": {
     "playhtml": ${serializedPlayhtmlUrl},
-    ${JSON.stringify(PLAYHTML_CDN_URL)}: ${serializedPlayhtmlUrl}
+    ${JSON.stringify(PLAYHTML_CDN_URL)}: ${serializedPlayhtmlUrl},
+    ${JSON.stringify(LEGACY_PLAYHTML_CDN_URL)}: ${serializedPlayhtmlUrl}
   }
 }
 </script>
