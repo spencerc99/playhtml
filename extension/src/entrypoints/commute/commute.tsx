@@ -14,7 +14,7 @@ import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
 import trainIceUrl from "../../assets/train-ice.png";
 import {
-  PlayProvider,
+  playhtml,
   usePlayContext,
   useUsers,
   withSharedState,
@@ -76,7 +76,8 @@ import {
   type HostedSlowModeRide,
 } from "../../features/slowMode/slowModeHostedBridge";
 import { getPublicPlayerIdentity } from "../../storage/playerIdentity";
-import { createCommuteInitOptions } from "./commuteIdentity";
+import { getCommuteTrainRoom } from "./commuteIdentity";
+import { CommuteTrainRoom } from "./CommuteTrainRoom";
 import {
   boardCommuteTrain,
   createCommuteTrainBoardRequest,
@@ -1542,7 +1543,11 @@ function InternetCommute({
   serverTimeOffsetMs: number;
 }) {
   const riders = useUsers();
-  const { cursors } = usePlayContext();
+  const { cursors, isLoading } = usePlayContext();
+  // Changing trains also changes rooms; board once the new one is connected.
+  const inTrainRoom =
+    !isLoading &&
+    playhtml.roomId.endsWith(getCommuteTrainRoom(assignment.trainId));
   const cursorColor = (extensionCursorColor ?? cursors.color) || "#3d3833";
   const [debugVisible, setDebugVisible] = useCommuteDebug();
   const recentRoute = useRecentRoute();
@@ -1780,7 +1785,7 @@ function InternetCommute({
               currentStop={currentStop}
               phase={timing.phase}
               atOrigin={timing.atOrigin}
-              serviceReady
+              serviceReady={inTrainRoom}
               mobileBoarded={mobileBoarded}
               onMobileBoardStateChange={setMobileBoarded}
               onSeatStateChange={setHasSeat}
@@ -1851,42 +1856,45 @@ function CommuteBoardingRoot({
 }) {
   const connection = useCommuteTrain(ride);
 
-  if (connection.status === "error") {
-    return (
-      <main className="commute-page commute-board-status">
-        <strong>the next train is delayed</strong>
-        <button type="button" onClick={() => window.location.reload()}>
-          check the platform again
-        </button>
-      </main>
-    );
-  }
-  if (!connection.assignment) {
-    return (
-      <main className="commute-page commute-board-status">
-        <strong>finding your train…</strong>
-      </main>
-    );
-  }
+  const { assignment } = connection;
+  const lastTrainId = useRef<string | null>(null);
+  if (assignment) lastTrainId.current = assignment.trainId;
 
-  return (
-    <PlayProvider
-      key={connection.assignment.trainId}
-      initOptions={createCommuteInitOptions(
-        playerIdentity,
-        connection.assignment.trainId,
+  const scene = assignment ? (
+    <InternetCommute
+      key={assignment.trainId}
+      assignment={assignment}
+      bridgeUnavailable={bridgeUnavailable}
+      extensionCursorColor={
+        playerIdentity?.playerStyle.colorPalette[0] ?? null
+      }
+      ride={ride}
+      serverTimeOffsetMs={connection.serverTimeOffsetMs}
+    />
+  ) : (
+    <main className="commute-page commute-board-status">
+      {connection.status === "error" ? (
+        <>
+          <strong>the next train is delayed</strong>
+          <button type="button" onClick={() => window.location.reload()}>
+            check the platform again
+          </button>
+        </>
+      ) : (
+        <strong>finding your train…</strong>
       )}
+    </main>
+  );
+
+  // Nothing to connect to until the first train is assigned.
+  if (lastTrainId.current === null) return scene;
+  return (
+    <CommuteTrainRoom
+      playerIdentity={playerIdentity}
+      trainId={lastTrainId.current}
     >
-      <InternetCommute
-        assignment={connection.assignment}
-        bridgeUnavailable={bridgeUnavailable}
-        extensionCursorColor={
-          playerIdentity?.playerStyle.colorPalette[0] ?? null
-        }
-        ride={ride}
-        serverTimeOffsetMs={connection.serverTimeOffsetMs}
-      />
-    </PlayProvider>
+      {scene}
+    </CommuteTrainRoom>
   );
 }
 
