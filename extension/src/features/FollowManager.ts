@@ -644,11 +644,17 @@ export class FollowManager {
         lastNav,
         herePaths: [location.href, this.arrivedVia],
       });
-      if (target) lastNav = destination;
+      if (target) {
+        lastNav = target.navigatingTo ?? null;
+      } else if (destination && destination.url === lobbyView?.page?.url) {
+        // The lobby has caught up with them, so it decides from here on. If
+        // they leave that page too, the link they clicked is out of date.
+        lastNav = null;
+      }
 
       if (destination) {
         this.showNavCountdown(destination);
-      } else if (target) {
+      } else {
         this.removeNavToast();
       }
 

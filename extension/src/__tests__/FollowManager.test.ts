@@ -154,6 +154,43 @@ describe("FollowManager", () => {
     expect(lastFollowing()).toBeNull();
   });
 
+  it.each([
+    ["without clicking a link", undefined],
+    ["by clicking a link", { url: WIKI + "Dog", title: "Dog" }],
+  ])(
+    "cancels the countdown when they left %s and then leave that article",
+    (_how, navigatingTo) => {
+      const countdown = () => (manager as any).pendingNav?.url ?? null;
+      room.set("ada", here({ navigatingTo }));
+      manager.init();
+      vi.advanceTimersByTime(200);
+
+      room.delete("ada");
+      lobby.set("ada", { online: true, page: lobbyPage("Dog") });
+      vi.advanceTimersByTime(1000);
+      expect(countdown()).toBe(WIKI + "Dog");
+
+      lobby.set("ada", { online: true });
+      vi.advanceTimersByTime(200);
+      expect(countdown()).toBeNull();
+      expect(lastFollowing()).toBe("ada");
+
+      lobby.set("ada", { online: true, page: lobbyPage("Sun") });
+      vi.advanceTimersByTime(200);
+      expect(countdown()).toBe(WIKI + "Sun");
+    },
+  );
+
+  it("keeps counting down to a clicked link while their next page loads", () => {
+    const navigatingTo = { url: WIKI + "Dog", title: "Dog" };
+    room.set("ada", here({ navigatingTo }));
+    manager.init();
+    vi.advanceTimersByTime(200);
+    room.delete("ada");
+    vi.advanceTimersByTime(1500);
+    expect((manager as any).pendingNav?.url).toBe(WIKI + "Dog");
+  });
+
   it("tells the new room who it follows after a redirect changes rooms", () => {
     room.set("ada", here());
     manager.init();
