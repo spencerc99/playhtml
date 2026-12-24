@@ -190,6 +190,83 @@ describe("KeyboardCollector", () => {
     ]);
   });
 
+  describe("sensitive fields", () => {
+    async function typeInto(prepare: (input: HTMLInputElement) => void) {
+      vi.mocked(browser.storage.local.get).mockImplementation(async (keys) =>
+        (keys as string[]).includes("collection_keyboard_privacy_level")
+          ? { collection_keyboard_privacy_level: 100 }
+          : {},
+      );
+      const collector = new KeyboardCollector();
+      const emitted: KeyboardEventData[] = [];
+      collector.setEmitCallback((event) => {
+        emitted.push(event);
+      });
+      const input = appendInput();
+      collector.enable();
+      prepare(input);
+      await vi.advanceTimersByTimeAsync(0);
+      input.dispatchEvent(new FocusEvent("focus", { bubbles: true }));
+      insertText(input, "hello", "hello");
+      await vi.advanceTimersByTimeAsync(5_000);
+      collector.disable();
+      return emitted.flatMap((event) => event.sequence?.map((a) => a.text));
+    }
+
+    it("records plain text fields in full at full legibility", async () => {
+      expect(await typeInto(() => {})).toEqual(["hello"]);
+    });
+
+    it("records nothing in a password field a site shows as text", async () => {
+      const typed = await typeInto((input) => {
+        input.type = "password";
+        input.type = "text";
+      });
+      expect(typed).toEqual([]);
+    });
+
+    it("records nothing in a field that becomes a password field on focus", async () => {
+      const typed = await typeInto((input) => {
+        input.addEventListener("focus", () => (input.type = "password"));
+      });
+      expect(typed).toEqual([]);
+    });
+
+    it("drops typing when its field becomes a password field afterwards", async () => {
+      const typed = await typeInto((input) => {
+        input.addEventListener("input", () =>
+          setTimeout(() => (input.type = "password"), 100),
+        );
+      });
+      expect(typed).toEqual([]);
+    });
+
+    it.each(["current-password", "one-time-code", "section-pay cc-number", "cc-csc"])(
+      "records nothing in an autocomplete=%s field",
+      async (autocomplete) => {
+        const typed = await typeInto((input) =>
+          input.setAttribute("autocomplete", autocomplete),
+        );
+        expect(typed).toEqual([]);
+      },
+    );
+
+    it("records nothing in a field drawn as dots", async () => {
+      const typed = await typeInto(() => {
+        vi.mocked(window.getComputedStyle).mockReturnValue({
+          backgroundColor: "",
+          webkitTextSecurity: "disc",
+        } as unknown as CSSStyleDeclaration);
+      });
+      expect(typed).toEqual([]);
+    });
+
+    it("keeps only the cadence in email and phone fields", async () => {
+      expect(await typeInto((input) => (input.type = "email"))).toEqual(["█████"]);
+      expect(await typeInto((input) => (input.type = "tel"))).toEqual(["█████"]);
+    });
+  });
+
   it("removes storage change listeners when disabled", () => {
     const collector = new KeyboardCollector();
 

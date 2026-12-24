@@ -12,6 +12,7 @@ import {
   parseLegibility,
   redactWithLegibility,
 } from '../utils/keyboardRedaction';
+import { PasswordFieldMemory, isContactField, isSecretField } from '../utils/sensitiveFields';
 
 const PRIVACY_LEVEL_KEY = LEGIBILITY_KEY;
 const FILTER_SUBSTRINGS_KEY = 'collection_keyboard_filter_substrings';
@@ -35,6 +36,8 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
   // Filter substrings (cached in memory)
   private filterSubstrings: string[] = [];
 
+  private passwordFields = new PasswordFieldMemory();
+
   // Currently focused input tracking (supports input, textarea, and contenteditable)
   private focusedInput: HTMLElement | null = null;
   private cachedPosition: { x: number; y: number } | null = null;
@@ -42,6 +45,9 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
   private cachedStyling: { w: number; h: number; br: number; bg: number; bs: number } | null = null;
   private cachedIsContentEditable: boolean = false;
   private initialText: string = '';
+  // The field the pending sequence was typed in, and whether it only keeps cadence
+  private sequenceInput: HTMLElement | null = null;
+  private cachedIsContactField: boolean = false;
 
   // Track last focused element to accumulate sequences across focus/blur cycles
   private lastElementKey: string | null = null; // selector + position identifier
@@ -88,20 +94,22 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
     };
     browser.storage.onChanged.addListener(this.storageChangedHandler);
 
+    this.passwordFields.start();
+
     // Set up focus handler
     this.focusHandler = (e: FocusEvent) => {
       const target = e.target as HTMLElement;
-
-      // Skip password inputs
-      if (target instanceof HTMLInputElement && target.type === 'password') {
-        return;
-      }
 
       // Track input, textarea, and contenteditable elements
       const isInput = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
       const isContentEditable = target.isContentEditable;
 
       if (!isInput && !isContentEditable) {
+        return;
+      }
+
+      // Skip passwords (also when shown as text), one-time codes, and card details
+      if (this.passwordFields.has(target) || isSecretField(target)) {
         return;
       }
 
@@ -136,6 +144,13 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
     // Set up input handler — use InputEvent API for reliable text tracking
     this.inputHandler = (e: Event) => {
       if (!this.focusedInput || e.target !== this.focusedInput) {
+        return;
+      }
+
+      // Some sites only turn a field into a password field once it has focus.
+      if (this.passwordFields.has(this.focusedInput)) {
+        this.discardSequence();
+        this.focusedInput = null;
         return;
       }
 
@@ -200,8 +215,12 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
       this.flushTypingEvent();
     }
 
+    this.passwordFields.stop();
+
     // Reset state
     this.focusedInput = null;
+    this.sequenceInput = null;
+    this.cachedIsContactField = false;
     this.cachedPosition = null;
     this.cachedSelector = null;
     this.cachedStyling = null;
@@ -298,6 +317,7 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
     this.textBefore = this.initialText;
     this.cachedPosition = position;
     this.cachedSelector = selector;
+    this.cachedIsContactField = isContactField(input);
     this.cachedIsContentEditable = input.isContentEditable && !(input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement);
 
     // Cache input styling
@@ -458,6 +478,7 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
    */
   private addTypeAction(char: string): void {
     const now = Date.now();
+    this.sequenceInput = this.focusedInput;
     
     if (this.firstActionTime === 0) {
       this.firstActionTime = now;
@@ -484,6 +505,7 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
    */
   private addBackspaceAction(deletedCount: number): void {
     const now = Date.now();
+    this.sequenceInput = this.focusedInput;
     
     if (this.firstActionTime === 0) {
       this.firstActionTime = now;
@@ -505,6 +527,12 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
     }
   }
 
+  private discardSequence(): void {
+    this.sequence = [];
+    this.firstActionTime = 0;
+    this.sequenceInput = null;
+  }
+
   /**
    * Flush pending typing event
    */
@@ -513,12 +541,17 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
       return;
     }
 
+    // The field became a password field after this was typed in it.
+    if (this.sequenceInput && this.passwordFields.has(this.sequenceInput)) {
+      this.discardSequence();
+      return;
+    }
+
     // Discard events that only contain backspace actions (no actual typing)
     const hasTyping = this.sequence.some(action => action.action === 'type');
     if (!hasTyping) {
       // Only backspaces, no typing - discard this event
-      this.sequence = [];
-      this.firstActionTime = 0;
+      this.discardSequence();
       return;
     }
 
@@ -553,7 +586,7 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
         if (action.text) {
           redacted.text = redactWithLegibility(
             action.text,
-            this.legibilityPct,
+            this.cachedIsContactField ? 0 : this.legibilityPct,
             this.redactionSeed + idx,
           );
         }
@@ -578,8 +611,7 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
     }
 
     // Reset sequence and element tracking
-    this.sequence = [];
-    this.firstActionTime = 0;
+    this.discardSequence();
     if (!this.focusedInput) {
       this.lastElementKey = null;
       this.cachedPosition = null;
