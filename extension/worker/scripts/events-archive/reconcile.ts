@@ -159,6 +159,13 @@ export async function reconcileMonth(options: {
     for (const day of manifest.days) {
       const start = `${day}T00:00:00Z`;
       const end = new Date(Date.parse(start) + 24 * HOUR_MS).toISOString();
+      const pgSums = await rows(
+        connection,
+        `SELECT hour, n, sum FROM ${pgQuery(pgHourSums(table, start, end))}`,
+      );
+      // The new table holds only rows that arrived after an archived month was exported,
+      // so a day with none of them has nothing to sweep and its file isn't fetched.
+      if (source === "v2" && pgSums.length === 0) continue;
       const hasFile = await fetch(dayFileKey(day));
       const archiveSums = hasFile
         ? await rows(
@@ -167,17 +174,16 @@ export async function reconcileMonth(options: {
                FROM read_parquet(${sqlString(local(dayFileKey(day)))}) GROUP BY 1`,
           )
         : [];
-      const pgSums = await rows(
-        connection,
-        `SELECT hour, n, sum FROM ${pgQuery(pgHourSums(table, start, end))}`,
-      );
       const archiveByHour = new Map(
         archiveSums.map(([hour, n, sum]) => [String(hour), `${n}:${sum}`]),
       );
       const pgByHour = new Map(
         pgSums.map(([hour, n, sum]) => [String(hour), `${n}:${sum}`]),
       );
-      const hours = new Set([...archiveByHour.keys(), ...pgByHour.keys()]);
+      const hours =
+        source === "v2"
+          ? new Set(pgByHour.keys())
+          : new Set([...archiveByHour.keys(), ...pgByHour.keys()]);
       result.hoursChecked += hours.size;
       for (const hour of [...hours].sort()) {
         if (archiveByHour.get(hour) === pgByHour.get(hour)) continue;
