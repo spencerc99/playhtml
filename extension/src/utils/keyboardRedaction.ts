@@ -62,15 +62,21 @@ export function redactWithLegibility(
   const piiRedacted = redactPII(text);
   const hideThreshold = (100 - pct) / 100;
 
+  // Walk whole characters, not UTF-16 code units: hiding one half of an
+  // emoji leaves an unpaired surrogate that the server's database rejects.
+  // (redactNonWhitespace is safe: it replaces both halves.)
+  const chars = Array.from(piiRedacted);
   let out = "";
-  for (let i = 0; i < piiRedacted.length; i++) {
-    const ch = piiRedacted[i];
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i];
     if (/\s/.test(ch) || ch === REDACTION_CHAR) {
       out += ch;
       continue;
     }
     const r = hash(seed, i) / 0xffffffff;
-    out += r < hideThreshold ? REDACTION_CHAR : ch;
+    // One block per code unit keeps the text's length, which backspace
+    // counts in a typing sequence are measured against.
+    out += r < hideThreshold ? REDACTION_CHAR.repeat(ch.length) : ch;
   }
   return out;
 }

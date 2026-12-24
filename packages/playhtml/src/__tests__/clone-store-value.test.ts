@@ -1,7 +1,7 @@
 // ABOUTME: Verifies plain snapshots of shared store values match clonePlain exactly.
 // ABOUTME: Proxies skip the structuredClone attempt; other values clone as before.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getYjsDoc, syncedStore } from "@syncedstore/core";
+import { boxed, getYjsDoc, syncedStore } from "@syncedstore/core";
 import { clonePlain } from "@playhtml/common";
 import { cloneStoreValue } from "../utils";
 import { createPageDataChannel, PAGE_TAG } from "../page-data";
@@ -48,6 +48,28 @@ describe("cloneStoreValue", () => {
     expect(result).toEqual(value);
     // The snapshot is detached from the store.
     expect(result).not.toBe(proxy);
+  });
+
+  it("detaches nested maps and array entries on every read", () => {
+    const proxy = makeProxy({ a: { count: 1 }, list: [{ count: 2 }] });
+    const first = cloneStoreValue(proxy);
+    first.a.count++;
+    first.list[0].count++;
+    expect(cloneStoreValue(proxy)).toEqual({ a: { count: 1 }, list: [{ count: 2 }] });
+    proxy.a.count = 4;
+    expect(first.a.count).toBe(2);
+    expect(cloneStoreValue(proxy).a.count).toBe(4);
+  });
+
+  it("keeps proxy JSON semantics for boxed values and unusual numbers", () => {
+    const proxy = makeProxy({
+      nested: { value: boxed({ flag: true }) },
+      missing: undefined,
+      negativeZero: -0,
+      invalid: NaN,
+      array: [Infinity, -0],
+    });
+    expect(cloneStoreValue(proxy)).toStrictEqual(JSON.parse(JSON.stringify(proxy)));
   });
 
   it.each([

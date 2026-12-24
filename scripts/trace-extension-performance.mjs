@@ -191,7 +191,7 @@ async function collectTrace(client) {
   return readTraceStream(client, event.stream);
 }
 
-function metricsMap(metricsResponse) {
+export function metricsMap(metricsResponse) {
   return Object.fromEntries(
     metricsResponse.metrics.map((metric) => [metric.name, metric.value]),
   );
@@ -214,7 +214,7 @@ function diffMetrics(before, after) {
 // which share one V8 isolate) after a forced full GC. A before/after delta of
 // JSHeapUsedSize only measures whether V8 happened to collect during the
 // scenario, so it swings run to run and can go negative.
-async function retainedHeapSize(client) {
+export async function retainedHeapSize(client) {
   // The second pass collects objects the first pass only made unreachable,
   // such as those kept alive by finalizers or weak callbacks.
   await client.send("HeapProfiler.collectGarbage");
@@ -224,6 +224,22 @@ async function retainedHeapSize(client) {
     throw new Error(`Performance.getMetrics returned an unusable JSHeapUsedSize: ${JSHeapUsedSize}`);
   }
   return JSHeapUsedSize;
+}
+
+// Identify the extension worker by its own trace mark. Other Chromium workers
+// can share its process. tdur measures CPU on that thread in microseconds.
+export function workerCpuMs(events) {
+  const marker = events.find((event) => event.name === "playhtml-worker-start");
+  if (!marker) return null;
+  let cpu = null;
+  for (const event of events) {
+    if (event.pid === marker.pid && event.tid === marker.tid &&
+        event.ph === "X" && event.name === "RunTask" &&
+        event.ts >= marker.ts && Number.isFinite(event.tdur)) {
+      cpu = (cpu ?? 0) + event.tdur / 1000;
+    }
+  }
+  return cpu;
 }
 
 function traceSummary(traceText) {
@@ -253,6 +269,7 @@ function traceSummary(traceText) {
     .map(([name, durationMs]) => ({ name, durationMs }));
 
   return {
+    workerCpuMs: workerCpuMs(parsed.traceEvents ?? []),
     rendererMainThreadCount: mainThreadIds.size,
     topRendererEvents: top,
   };
@@ -297,6 +314,7 @@ async function setExtensionStorage(context, page, url) {
       );
     });
   });
+  return worker;
 }
 
 async function prepareScenarioPage(page, url) {
@@ -398,7 +416,7 @@ async function runOne({
   async function runTraceScenario() {
     const page = await context.newPage();
     logPhase("page opened");
-    await setExtensionStorage(context, page, url);
+    const worker = await setExtensionStorage(context, page, url);
     logPhase("extension storage ready");
     await prepareScenarioPage(page, url);
     logPhase("scenario page ready");
@@ -410,12 +428,14 @@ async function runOne({
     await client.send("Tracing.start", {
       transferMode: "ReturnAsStream",
       categories: [
+        "toplevel",
         "devtools.timeline",
         "disabled-by-default-devtools.timeline",
         "v8.execute",
         "blink.user_timing",
       ].join(","),
     });
+    await worker.evaluate(() => { performance.mark("playhtml-worker-start"); });
     logPhase("trace started");
 
     await runScenario(page, { mouseSteps, scrollSteps }, logPhase);
@@ -479,6 +499,9 @@ function summarize(results) {
     medianMetrics: metricStat(items, median),
     metricSpread: metricStat(items, spread),
     traces: items.map((item) => item.tracePath),
+    workerCpuMs: items.every((item) => Number.isFinite(item.trace.workerCpuMs))
+      ? median(items.map((item) => item.trace.workerCpuMs))
+      : null,
     topRendererEvents: items[0].trace.topRendererEvents,
   }));
 }
@@ -521,7 +544,9 @@ async function main() {
   console.log(`Trace summary: ${summaryPath}`);
 }
 
-main().catch((error) => {
-  console.error(error);
-  process.exitCode = 1;
-});
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}

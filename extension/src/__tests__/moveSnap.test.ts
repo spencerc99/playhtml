@@ -56,4 +56,77 @@ describe("snapMove", () => {
     });
     expect(snap.delta).toEqual({ x: 0, y: 300 });
   });
+
+  it("prefers a nearby piece over a far one that lines up more closely", () => {
+    // A neighbor just right of the carried piece sits 4 off its top edge; a
+    // piece across the collage sits only 1 off. The neighbor wins.
+    const snap = snapMove({
+      moving,
+      travel: { x: 0, y: 0 },
+      others: [
+        { x: 220, y: 104, width: 60, height: 60 },
+        { x: 900, y: 101, width: 60, height: 60 },
+      ],
+      frame: { width: 1200, height: 800 },
+      reach: 6,
+      near: 200,
+    });
+    expect(snap.delta.y).toBe(4);
+    expect(snap.caught.y).toContain("piece0");
+  });
+
+  it("ignores pieces beyond near", () => {
+    const snap = snapMove({
+      moving,
+      travel: { x: 0, y: 0 },
+      others: [{ x: 900, y: 102, width: 60, height: 60 }],
+      frame: { width: 1200, height: 800 },
+      reach: 6,
+      near: 200,
+    });
+    expect(snap.delta).toEqual({ x: 0, y: 0 });
+    expect(snap.caught).toEqual({ x: null, y: null });
+  });
+
+  it("snaps only the middle of a piece turned off the square", () => {
+    // Its top edge is 3 off, but it is turned, so only its middle (at 190)
+    // can catch, and that is out of reach.
+    const snap = snapMove({
+      moving,
+      travel: { x: 0, y: 0 },
+      others: [{ x: 220, y: 103, width: 60, height: 174, middleOnly: true }],
+      frame: { width: 1200, height: 800 },
+      reach: 6,
+      near: 200,
+    });
+    expect(snap.caught.y).toBeNull();
+  });
+
+  it("keeps holding a catch while it stays in reach", () => {
+    const others = [
+      { x: 220, y: 104, width: 60, height: 60 },
+      { x: 220, y: 300, width: 60, height: 60 },
+    ];
+    const first = snapMove({
+      moving,
+      travel: { x: 0, y: 0 },
+      others,
+      frame: { width: 1200, height: 800 },
+      reach: 6,
+      near: 200,
+    });
+    expect(first.delta.y).toBe(4);
+    // A step down brings another line closer, but the first catch holds.
+    const second = snapMove({
+      moving: { ...moving, height: 98 },
+      travel: { x: 0, y: 2 },
+      others: [...others, { x: 220, y: 200, width: 60, height: 60 }],
+      frame: { width: 1200, height: 800 },
+      reach: 6,
+      near: 200,
+      holding: first.caught,
+    });
+    expect(second.caught.y).toBe(first.caught.y);
+    expect(second.delta.y).toBe(4);
+  });
 });

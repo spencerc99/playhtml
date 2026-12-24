@@ -1,6 +1,13 @@
 // ABOUTME: Durable Object that holds website WebSocket connections and a ring buffer.
 // ABOUTME: Replays recent renderable events on connect, then broadcasts new events filtered per socket.
 
+// Sockets use the WebSocket Hibernation API (state.acceptWebSocket), so the
+// object is billed only while it handles a broadcast or a connect, not for the
+// whole time a viewer keeps the page open. Each socket's type selection rides
+// on its attachment so it survives hibernation. The replay buffer lives in
+// memory: if the object hibernates between broadcasts, the next viewer starts
+// with an empty replay, which only happens when nothing was broadcast lately.
+
 import type { Env } from '../lib/supabase';
 import { getValidEventTypes, type CollectionEvent } from '@playhtml/extension-types';
 
@@ -38,9 +45,17 @@ function parseTypesParam(raw: string | null): ReadonlySet<string> {
   return requested.length > 0 ? new Set(requested) : DEFAULT_TYPES;
 }
 
+interface SocketAttachment {
+  types: string[];
+}
+
+function socketTypes(ws: WebSocket): ReadonlySet<string> {
+  const attachment = ws.deserializeAttachment() as SocketAttachment | null;
+  return attachment?.types?.length ? new Set(attachment.types) : DEFAULT_TYPES;
+}
+
 export class LiveEventsHub {
   private buffer: CollectionEvent[] = [];
-  private sockets = new Map<WebSocket, ReadonlySet<string>>();
 
   constructor(
     private state: DurableObjectState,
@@ -87,8 +102,8 @@ export class LiveEventsHub {
     const client = pair[0];
     const server = pair[1];
 
-    server.accept();
-    this.sockets.set(server, types);
+    this.state.acceptWebSocket(server);
+    server.serializeAttachment({ types: [...types] } satisfies SocketAttachment);
 
     // Drop anything that aged out since the last ingest so a freshly-connected
     // client only ever receives recent activity.
@@ -102,17 +117,14 @@ export class LiveEventsHub {
       }
     }
 
-    const drop = () => this.sockets.delete(server);
-    server.addEventListener('close', drop);
-    server.addEventListener('error', drop);
-
     return new Response(null, { status: 101, webSocket: client });
   }
 
   private send(frame: StreamFrame): void {
     // Serialize once per distinct type selection, not per socket.
     const payloads = new Map<string, string | null>();
-    for (const [ws, types] of [...this.sockets]) {
+    for (const ws of this.state.getWebSockets()) {
+      const types = socketTypes(ws);
       const key = [...types].sort().join(',');
       let payload = payloads.get(key);
       if (payload === undefined) {
@@ -124,10 +136,23 @@ export class LiveEventsHub {
       try {
         ws.send(payload);
       } catch {
-        this.sockets.delete(ws);
+        // The runtime drops closed sockets from getWebSockets() on its own.
       }
     }
   }
+
+  // Viewers only listen; anything they send is ignored.
+  webSocketMessage(): void {}
+
+  webSocketClose(ws: WebSocket, code: number, reason: string): void {
+    try {
+      ws.close(code, reason);
+    } catch {
+      // already closed
+    }
+  }
+
+  webSocketError(): void {}
 
   bufferSizeForTest(): number {
     return this.buffer.length;
@@ -136,6 +161,6 @@ export class LiveEventsHub {
     return this.buffer;
   }
   socketsForTest(): WebSocket[] {
-    return [...this.sockets.keys()];
+    return this.state.getWebSockets();
   }
 }

@@ -11,6 +11,8 @@ const collectionEvents = {
 
 const metadataHistoryRpc = vi.fn();
 
+const ingestRateLimit = vi.fn();
+
 const participants = {
   select: vi.fn(),
   in: vi.fn(),
@@ -31,7 +33,14 @@ vi.mock('../lib/supabase', () => ({
   })),
 }));
 
-import { collapsePageMetadataSnapshots, handleIngest } from '../routes/ingest';
+import {
+  collapsePageMetadataSnapshots,
+  handleIngest,
+  MAX_EVENT_DEPTH,
+  MAX_INGEST_BODY_BYTES,
+  nestsDeeperThan,
+  toPostgresSafe,
+} from '../routes/ingest';
 
 const ENV: Env = {
   SUPABASE_URL: 'https://example.supabase.co',
@@ -55,6 +64,7 @@ const ENV: Env = {
   COLLAGE_SHARE_RATE_LIMITER: {
     limit: async () => ({ success: true }),
   },
+  EVENT_INGEST_RATE_LIMITER: { limit: ingestRateLimit },
 };
 
 const backgroundWork: Promise<unknown>[] = [];
@@ -129,6 +139,8 @@ describe('handleIngest', () => {
     metadataHistoryRpc.mockResolvedValue({ data: true, error: null });
     participants.select.mockReturnValue(participants);
     participants.in.mockResolvedValue({ data: [] });
+    ingestRateLimit.mockReset();
+    ingestRateLimit.mockResolvedValue({ success: true });
   });
 
   it('accepts event upserts without selecting inserted row ids', async () => {
@@ -321,6 +333,148 @@ describe('handleIngest', () => {
       error: 'Invalid event at index 1: not an object',
     });
   });
+
+  it('keys the rate limit on the client IP', async () => {
+    const request = new Request('https://example.com/events', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.7' },
+      body: JSON.stringify({ events: [makeNavigationEvent('event-1')] }),
+    });
+
+    const res = await handleIngest(request, ENV, CTX);
+
+    expect(res.status).toBe(200);
+    expect(ingestRateLimit).toHaveBeenCalledWith({ key: '203.0.113.7' });
+  });
+
+  it('answers 429 with Retry-After and stores nothing once the IP is over its limit', async () => {
+    ingestRateLimit.mockResolvedValue({ success: false });
+
+    const res = await handleIngest(makeRequest([makeNavigationEvent('event-1')]), ENV, CTX);
+
+    expect(res.status).toBe(429);
+    expect(res.headers.get('Retry-After')).toBe('60');
+    expect(res.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    expect(collectionEvents.upsert).not.toHaveBeenCalled();
+  });
+
+  it('accepts the batch when the rate limiter itself fails', async () => {
+    ingestRateLimit.mockRejectedValue(new Error('limiter down'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const res = await handleIngest(makeRequest([makeNavigationEvent('event-1')]), ENV, CTX);
+
+    expect(res.status).toBe(200);
+    expect(collectionEvents.upsert).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+  });
+
+  it('refuses a declared body over the byte cap with 413 before reading it', async () => {
+    const request = new Request('https://example.com/events', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': String(MAX_INGEST_BODY_BYTES + 1),
+      },
+      body: '{}',
+    });
+
+    const res = await handleIngest(request, ENV, CTX);
+
+    expect(res.status).toBe(413);
+    expect(collectionEvents.upsert).not.toHaveBeenCalled();
+  });
+
+  it('refuses a streamed body without a length once it passes the byte cap', async () => {
+    const chunk = new Uint8Array(1024 * 1024).fill(0x20);
+    let sent = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sent > MAX_INGEST_BODY_BYTES) {
+          controller.close();
+          return;
+        }
+        sent += chunk.byteLength;
+        controller.enqueue(chunk);
+      },
+    });
+    const request = new Request('https://example.com/events', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+      duplex: 'half',
+    } as RequestInit);
+
+    const res = await handleIngest(request, ENV, CTX);
+
+    expect(res.status).toBe(413);
+    expect(collectionEvents.upsert).not.toHaveBeenCalled();
+  });
+
+  it('accepts a full 500-event batch on long URLs well under the byte cap', async () => {
+    const longUrl = `https://example.com/search?q=${'x'.repeat(2000)}`;
+    const events = Array.from({ length: 500 }, (_, index) => {
+      const event = makeNavigationEvent(`event-${index}`, { ts: 1_700_000_000_000 + index });
+      event.meta.url = longUrl;
+      event.data.canonical_url = longUrl;
+      return event;
+    });
+    const request = makeRequest(events);
+    const size = (await request.clone().arrayBuffer()).byteLength;
+    expect(size).toBeLessThan(MAX_INGEST_BODY_BYTES / 2);
+
+    const res = await handleIngest(request, ENV, CTX);
+
+    expect(res.status).toBe(200);
+  });
+
+  it('stores a keyboard event whose text holds half an emoji instead of failing the batch', async () => {
+    const event = {
+      ...makeNavigationEvent('keyboard-1'),
+      type: 'keyboard',
+      data: { sequence: [{ action: 'type', text: 'hi \u2588\ude04 there\u0000', timestamp: 0 }] },
+    };
+
+    const res = await handleIngest(makeRequest([event]), ENV, CTX);
+
+    expect(res.status).toBe(200);
+    const [rows] = collectionEvents.upsert.mock.calls[0];
+    expect(rows[0].data).toEqual({
+      sequence: [{ action: 'type', text: 'hi \u2588\uFFFD there', timestamp: 0 }],
+    });
+  });
+
+  it('answers 400, not 500, for an event nested too deeply to clean safely', async () => {
+    // Built as text: JSON.stringify itself would overflow on this nesting.
+    const levels = 100_000;
+    const event = JSON.stringify({ ...makeNavigationEvent('deep'), type: 'keyboard', data: 'DATA' });
+    const body = `{"events":[${event.replace('"DATA"', `${'['.repeat(levels)}1${']'.repeat(levels)}`)}]}`;
+    const request = new Request('https://example.com/events', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+    });
+
+    const res = await handleIngest(request, ENV, CTX);
+
+    expect(res.status).toBe(400);
+    await expect(res.json()).resolves.toEqual({
+      error: `Invalid event at index 0: nested deeper than ${MAX_EVENT_DEPTH} levels`,
+    });
+    expect(collectionEvents.upsert).not.toHaveBeenCalled();
+  });
+
+  it('answers 400, not 500, for a body that is not JSON', async () => {
+    const request = new Request('https://example.com/events', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: 'not json',
+    });
+
+    const res = await handleIngest(request, ENV, CTX);
+
+    expect(res.status).toBe(400);
+  });
 });
 
 describe('collapsePageMetadataSnapshots', () => {
@@ -359,5 +513,53 @@ describe('collapsePageMetadataSnapshots', () => {
       ['a', 'h1', 4],
       ['b', 'h1', 5],
     ]);
+  });
+});
+
+describe('toPostgresSafe', () => {
+  it('replaces unpaired surrogates and keeps paired ones', () => {
+    expect(toPostgresSafe('a\ud83d')).toBe('a\uFFFD');
+    expect(toPostgresSafe('\ude04b')).toBe('\uFFFDb');
+    expect(toPostgresSafe('\ude04\ud83d')).toBe('\uFFFD\uFFFD');
+    expect(toPostgresSafe('\u{1F604}')).toBe('\u{1F604}');
+  });
+
+  it('drops NUL characters', () => {
+    expect(toPostgresSafe('a\u0000b')).toBe('ab');
+  });
+
+  it('cleans nested values and keys and leaves other types alone', () => {
+    expect(
+      toPostgresSafe({ 'k\ud83d': ['\ude04', 1, null, true, { x: 'ok' }] }),
+    ).toEqual({ 'k\uFFFD': ['\uFFFD', 1, null, true, { x: 'ok' }] });
+  });
+
+  it('keeps a "__proto__" key as an own key', () => {
+    const parsed = JSON.parse('{"__proto__":{"x":"\\ude04"},"y":1}');
+    const safe = toPostgresSafe(parsed) as Record<string, unknown>;
+    expect(Object.keys(safe)).toEqual(['__proto__', 'y']);
+    expect(JSON.stringify(safe)).toBe('{"__proto__":{"x":"\uFFFD"},"y":1}');
+  });
+
+  it('round-trips through JSON without surrogate escapes', () => {
+    const json = JSON.stringify(toPostgresSafe({ text: '\u2588\ude04' }));
+    expect(json).not.toMatch(/\\ud[89a-f]/i);
+  });
+});
+
+describe('nestsDeeperThan', () => {
+  it('measures arrays and objects and ignores scalars', () => {
+    expect(nestsDeeperThan('x', 0)).toBe(false);
+    expect(nestsDeeperThan({}, 0)).toBe(true);
+    expect(nestsDeeperThan({ a: [1] }, 2)).toBe(false);
+    expect(nestsDeeperThan({ a: [[1]] }, 2)).toBe(true);
+  });
+
+  it('accepts a real event shape', () => {
+    const event = {
+      data: { sequence: [{ action: 'type', text: 'hi', timestamp: 0 }] },
+      meta: { pid: 'p', sid: 's' },
+    };
+    expect(nestsDeeperThan(event, MAX_EVENT_DEPTH)).toBe(false);
   });
 });

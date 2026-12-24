@@ -294,6 +294,20 @@ export function rotateGroup<T extends PlacedBox>(
   });
 }
 
+/**
+ * Turns every piece about its own center by the same amount, so each keeps
+ * its place in the arrangement and only its tilt changes.
+ */
+export function rotateEach<T extends PlacedBox>(
+  pieces: readonly T[],
+  degrees: number,
+): T[] {
+  return pieces.map((piece) => ({
+    ...piece,
+    rotation: normalizeDegrees(piece.rotation + degrees),
+  }));
+}
+
 /** The angle from a center to a point in degrees, with 0 pointing right. */
 export function angleAbout(center: Point, point: Point): number {
   return (Math.atan2(point.y - center.y, point.x - center.x) * 180) / Math.PI;
