@@ -72,6 +72,12 @@ export function ChatPanel({
   }
 
   function onKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
+    // Enter and Escape belong to the input method while it is composing text.
+    // Safari ends the composition before this event, so it only shows as 229.
+    if (e.nativeEvent.isComposing || e.keyCode === 229) {
+      e.stopPropagation();
+      return;
+    }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       attemptSend();
