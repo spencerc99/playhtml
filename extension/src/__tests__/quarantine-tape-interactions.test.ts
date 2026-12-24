@@ -2,6 +2,7 @@
 // ABOUTME: Keeps native drag suppression limited to explicitly armed tape placement.
 
 import { afterEach, describe, expect, it } from "vitest";
+import { SATCHEL_HOST_ID } from "../features/extensionPageUi";
 import { QuarantineTapeManager } from "../features/social/quarantine-tape/QuarantineTapeManager";
 
 function getHandler<T extends Event>(
@@ -28,6 +29,23 @@ describe("quarantine tape page interactions", () => {
 
     expect(document.body.style.userSelect).toBe("text");
     expect(drag.defaultPrevented).toBe(false);
+  });
+
+  it("does not treat a drag that starts on the satchel as a rip", () => {
+    const manager = new QuarantineTapeManager("player");
+    const satchel = document.createElement("div");
+    satchel.id = SATCHEL_HOST_ID;
+    document.body.appendChild(satchel);
+    const onMouseDown = getHandler<MouseEvent>(manager, "onMouseDown");
+
+    satchel.addEventListener("mousedown", onMouseDown);
+    satchel.dispatchEvent(new MouseEvent("mousedown"));
+    expect(Reflect.get(manager, "slashStart")).toBeNull();
+
+    document.body.addEventListener("mousedown", onMouseDown, { once: true });
+    document.body.dispatchEvent(new MouseEvent("mousedown"));
+    expect(Reflect.get(manager, "slashStart")).not.toBeNull();
+    satchel.remove();
   });
 
   it("still prevents native dragging while tape placement is armed", () => {

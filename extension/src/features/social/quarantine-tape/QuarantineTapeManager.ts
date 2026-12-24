@@ -2,7 +2,7 @@
 // ABOUTME: The local strip array is the session source of truth; the worker (via quarantine-api) is the store.
 
 import { injectShadow } from "../../../entrypoints/content/inject-ui";
-import { isSatchelEvent } from "../../extensionPageUi";
+import { isExtensionPageUi, isSatchelEvent } from "../../extensionPageUi";
 import { getVerdict, postStrip, postRip } from "./quarantine-api";
 import {
   buildSharedDefs,
@@ -208,6 +208,8 @@ export class QuarantineTapeManager {
 
   private onMouseDown = (e: MouseEvent) => {
     if (this.equipped) return; // armed → laying tape via click, not ripping
+    // Moving the satchel or selecting text in a letter is not a rip.
+    if (isExtensionPageUi(e.target as Node | null)) return;
     this.slashStart = { x: e.clientX, y: e.clientY };
   };
 
