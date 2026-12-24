@@ -18,7 +18,6 @@ import { articulationBreath } from "../sound/tuning";
 import { getTrailRenderer } from "../styles/trailRenderers";
 import {
   buildStraightPathSegment,
-  didPlaybackCycleWrap,
   getFinishedTrailRenderRange,
 } from "../utils/trailAnimation";
 import {
@@ -35,13 +34,10 @@ import {
   CinematicCamera,
   type CinematicConfig,
 } from "../utils/cinematicCamera";
+import { startPlaybackLoop, type PlaybackFrame } from "../utils/playbackLoop";
 import { TrailPositions } from "./trailPositions";
 
-// Hidden tabs heavily throttle rAF; 100ms (~10fps) keeps audio/time progression
-// alive without spending too much background CPU.
-const HIDDEN_TAB_TICK_MS = 100;
-
-interface AnimatedTrailsProps {
+export interface AnimatedTrailsProps {
   trailStates: TrailState[];
   timeRange: { min: number; max: number; duration: number };
   showClickRipples?: boolean;
@@ -185,8 +181,6 @@ export const AnimatedTrails: React.FC<AnimatedTrailsProps> = memo(
       rippleLayerRef.current?.set(update);
     }, []);
 
-    const animationRef = useRef<number | undefined>(undefined);
-    const timeoutRef = useRef<number | undefined>(undefined);
     const svgRef = useRef<SVGSVGElement>(null);
     const pathLayerRef = useRef<SVGGElement>(null);
 
@@ -258,9 +252,6 @@ export const AnimatedTrails: React.FC<AnimatedTrailsProps> = memo(
         setActiveClickEffects((prev) => [...prev, ...clicks]);
       });
     }, [setActiveClickEffects]);
-
-    // Loop wrap detection
-    const prevElapsedRef = useRef(0);
 
     // Refs the rAF loop reads (kept current via effects)
     const trailStatesRef = useRef(trailStates);
@@ -467,9 +458,6 @@ export const AnimatedTrails: React.FC<AnimatedTrailsProps> = memo(
 
       if (trailStates.length === 0) return;
 
-      // Reset per-loop state so stale prevElapsed from a previous loop doesn't
-      // look like a wrap and trigger a mass re-spawn of all clicks at once.
-      prevElapsedRef.current = 0;
       nextClickIndexByTrailRef.current.fill(0);
       activeTrailIndicesRef.current = [];
       nextStartOrderIndexRef.current = 0;
@@ -478,14 +466,6 @@ export const AnimatedTrails: React.FC<AnimatedTrailsProps> = memo(
       // Each pass through the data is a fresh performance, so nothing a
       // previous pass published is still standing when this one starts.
       trailPositionsRef.current?.clear();
-
-      let startTime: number | null = null;
-      // Accumulate scaled time per-frame (delta * currentSpeed) instead of
-      // realElapsed * currentSpeed, so animationSpeed can change mid-playback
-      // (e.g. a slow→fast ramp during a cinematic reveal) without teleporting
-      // the replay. At a constant speed this is identical to the old formula.
-      let lastTimestamp: number | null = null;
-      let accumulatedScaled = 0;
 
       // At a wrap, the trails the pass finished (the newest maxKeptTrails of
       // them) are held as they stood at its end until they draw again. A trail
@@ -554,33 +534,11 @@ export const AnimatedTrails: React.FC<AnimatedTrailsProps> = memo(
         nextClickIndexByTrailRef.current.fill(0);
       };
 
-      const clearScheduledFrame = () => {
-        if (animationRef.current !== undefined) {
-          cancelAnimationFrame(animationRef.current);
-          animationRef.current = undefined;
-        }
-        if (timeoutRef.current !== undefined) {
-          window.clearTimeout(timeoutRef.current);
-          timeoutRef.current = undefined;
-        }
-      };
-
-      const scheduleNextFrame = () => {
-        clearScheduledFrame();
-        if (document.visibilityState === "hidden") {
-          timeoutRef.current = window.setTimeout(
-            () => animate(performance.now()),
-            HIDDEN_TAB_TICK_MS,
-          );
-          return;
-        }
-        animationRef.current = requestAnimationFrame(animate);
-      };
-
-      const animate = (timestamp: number) => {
-        if (startTime === null) startTime = timestamp;
-        if (lastTimestamp === null) lastTimestamp = timestamp;
-
+      const animate = ({
+        timestamp,
+        loopedMs: loopedElapsed,
+        wrapped,
+      }: PlaybackFrame) => {
         // In document space mode, shift the SVG viewBox to match the current
         // scroll position so trails appear glued to the page rather than to
         // the fixed viewport. Done imperatively here to avoid re-renders.
@@ -605,27 +563,6 @@ export const AnimatedTrails: React.FC<AnimatedTrailsProps> = memo(
           cameraActiveScratchRef.current.length = 0;
         }
 
-        // Clamp the per-frame delta so a long hidden-tab gap (or a debugger
-        // pause) doesn't accumulate a huge jump when the loop resumes.
-        const frameDelta = Math.min(250, timestamp - lastTimestamp);
-        lastTimestamp = timestamp;
-
-        // Multi-screen installation: every window computes its OWN scaled-
-        // elapsed from a shared wall-clock epoch, so a throttled/backgrounded
-        // window just renders fewer FRAMES rather than falling behind — it
-        // jumps to the correct current time when refocused. Standalone windows
-        // (and the brief moment before an epoch is known) accumulate locally.
-        const inst =
-          getInstallationElapsedMsRef.current?.(animationSpeedRef.current) ??
-          null;
-        let scaledElapsed: number;
-        if (inst !== null) {
-          scaledElapsed = inst;
-        } else {
-          accumulatedScaled += frameDelta * animationSpeedRef.current;
-          scaledElapsed = accumulatedScaled;
-        }
-        const loopedElapsed = scaledElapsed % timeRange.duration;
         // Published before anything else reads it, so a listener driven by this
         // frame sees this frame's time rather than the previous one's.
         if (playbackClockRef.current) {
@@ -633,7 +570,7 @@ export const AnimatedTrails: React.FC<AnimatedTrailsProps> = memo(
         }
 
         // Detect loop wrap
-        if (didPlaybackCycleWrap(prevElapsedRef.current, loopedElapsed)) {
+        if (wrapped) {
           if (keepFinishedTrailsRef.current) {
             holdKeptTrailsAtWrap();
           }
@@ -646,7 +583,6 @@ export const AnimatedTrails: React.FC<AnimatedTrailsProps> = memo(
           // pass to where they were rather than where they are.
           trailPositionsRef.current?.clear();
         }
-        prevElapsedRef.current = loopedElapsed;
 
         const currentTrailStates = trailStatesRef.current;
         const trailOpacity = trailOpacityRef.current;
@@ -1042,28 +978,15 @@ export const AnimatedTrails: React.FC<AnimatedTrailsProps> = memo(
             }
           }
         }
-
-        scheduleNextFrame();
       };
 
-      // Hidden tabs throttle rAF heavily; switch scheduler mode immediately
-      // when visibility changes so audio progression does not get stuck.
-      const handleVisibilityChange = () => {
-        if (startTime !== null) {
-          scheduleNextFrame();
-        }
-      };
-
-      document.addEventListener("visibilitychange", handleVisibilityChange);
-      scheduleNextFrame();
-
-      return () => {
-        document.removeEventListener(
-          "visibilitychange",
-          handleVisibilityChange,
-        );
-        clearScheduledFrame();
-      };
+      return startPlaybackLoop({
+        loopMs: timeRange.duration,
+        getSpeed: () => animationSpeedRef.current,
+        getSharedElapsedMs: (speed) =>
+          getInstallationElapsedMsRef.current?.(speed) ?? null,
+        onFrame: animate,
+      });
     }, [
       trailStates,
       timeRange.duration,

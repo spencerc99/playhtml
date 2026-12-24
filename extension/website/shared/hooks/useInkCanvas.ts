@@ -1,0 +1,116 @@
+// ABOUTME: Puts an InkCanvas inside a page element and keeps it sized to it.
+// ABOUTME: Reports when the browser can't run one, so the owner can draw SVG instead.
+
+import {
+  useLayoutEffect,
+  useRef,
+  type MutableRefObject,
+  type RefObject,
+} from "react";
+import { InkCanvas, type InkStats } from "../ink/InkCanvas";
+import type { Rect } from "../ink/inkTiles";
+
+/** What a page can ask of the canvas while it plays. */
+export interface InkTrailsHandle {
+  /** The trails as shown now, redrawn at any size on a transparent background. */
+  snapshot(width: number, height: number): HTMLCanvasElement;
+  stats(): InkStats;
+}
+
+/** Props shared by the components that draw trails on the GPU. */
+export interface InkProps {
+  /** Set while the GPU canvas is drawing; null when SVG is. */
+  handleRef?: MutableRefObject<InkTrailsHandle | null>;
+  /** Shows this part of the trails' space instead of the default view. Read
+   * every frame, so a page can pan and zoom without re-rendering. */
+  getView?: () => Rect | null;
+  /** Use WebGL even without a GPU, for tests and screenshots. */
+  allowSoftware?: boolean;
+}
+
+interface UseInkCanvasOptions {
+  hostRef: RefObject<HTMLElement | null>;
+  allowSoftware: boolean;
+  handleRef: InkProps["handleRef"];
+  /** Called with each new canvas, before anything is drawn on it. */
+  onReady: (ink: InkCanvas) => void;
+  onUnavailable: () => void;
+  /** Called when the element changes size, with the scale from old to new. */
+  onResize?: (ink: InkCanvas, scaleX: number, scaleY: number) => void;
+}
+
+export interface InkCanvasRefs {
+  inkRef: MutableRefObject<InkCanvas | null>;
+  /** The part of the trails' space on screen, set by whoever renders. */
+  viewRef: MutableRefObject<Rect>;
+}
+
+export function useInkCanvas(options: UseInkCanvasOptions): InkCanvasRefs {
+  const { hostRef, allowSoftware } = options;
+  const latest = useRef(options);
+  latest.current = options;
+  const inkRef = useRef<InkCanvas | null>(null);
+  const viewRef = useRef<Rect>({ x: 0, y: 0, w: 1, h: 1 });
+
+  useLayoutEffect(() => {
+    const host = hostRef.current!;
+    // Made here rather than in JSX: a canvas whose context was given up can't
+    // get a new one, and React may run this effect twice on one element.
+    const canvas = document.createElement("canvas");
+    canvas.className = "trails-ink";
+    canvas.style.cssText =
+      "position:absolute;inset:0;width:100%;height:100%;pointer-events:none";
+    host.appendChild(canvas);
+    const ink = InkCanvas.create(canvas, {
+      allowSoftware,
+      onFailure: () => latest.current.onUnavailable(),
+    });
+    if (!ink) {
+      canvas.remove();
+      latest.current.onUnavailable();
+      return;
+    }
+    inkRef.current = ink;
+    latest.current.onReady(ink);
+    const { handleRef } = latest.current;
+    if (handleRef) {
+      handleRef.current = {
+        snapshot: (width, height) =>
+          ink.snapshot(viewRef.current, width, height),
+        stats: () => ink.stats,
+      };
+    }
+
+    let width = 0;
+    let height = 0;
+    const resize = () => {
+      const { clientWidth, clientHeight } = host;
+      ink.resize(clientWidth, clientHeight, window.devicePixelRatio || 1);
+      if (clientWidth === 0 || clientHeight === 0) return;
+      if (width > 0 && (width !== clientWidth || height !== clientHeight)) {
+        latest.current.onResize?.(
+          ink,
+          clientWidth / width,
+          clientHeight / height,
+        );
+      }
+      width = clientWidth;
+      height = clientHeight;
+    };
+    resize();
+    const observer = new ResizeObserver(resize);
+    observer.observe(host);
+    // Browser zoom and moving to another display change only the pixel ratio.
+    window.addEventListener("resize", resize);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", resize);
+      if (handleRef) handleRef.current = null;
+      inkRef.current = null;
+      ink.dispose();
+      canvas.remove();
+    };
+  }, [allowSoftware, hostRef]);
+
+  return { inkRef, viewRef };
+}

@@ -20,6 +20,8 @@ export interface CursorEventPool {
 export function useCursorEventPool(
   domain: string,
   maxEvents: number,
+  /** Fetches nothing while false. */
+  enabled = true,
 ): CursorEventPool {
   const [events, setEvents] = useState<CollectionEvent[]>([]);
   const [loading, setLoading] = useState(true);
@@ -27,6 +29,7 @@ export function useCursorEventPool(
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!enabled) return;
     let cancelled = false;
     setEvents([]);
     setLoading(true);
@@ -80,7 +83,7 @@ export function useCursorEventPool(
     return () => {
       cancelled = true;
     };
-  }, [domain, maxEvents]);
+  }, [domain, maxEvents, enabled]);
 
   return { events, loading, deepening, error };
 }

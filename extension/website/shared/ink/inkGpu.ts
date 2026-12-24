@@ -1,0 +1,218 @@
+// ABOUTME: Sets up the WebGL2 programs, buffers and textures the ink renderer draws with.
+// ABOUTME: All of it is made again from scratch when the browser loses the GPU context.
+
+import {
+  COPY_FRAGMENT,
+  COPY_VERTEX,
+  FLOATS_PER_RIPPLE,
+  RIPPLE_FRAGMENT,
+  RIPPLE_VERTEX,
+  SPRITE_FRAGMENT,
+  SPRITE_VERTEX,
+  STROKE_FRAGMENT,
+  STROKE_VERTEX,
+} from "./inkShaders";
+import { CursorSprites } from "./cursorSprites";
+import { TILE_PX } from "./inkTiles";
+
+export interface Surface {
+  texture: WebGLTexture;
+  framebuffer: WebGLFramebuffer;
+  precise: boolean;
+}
+
+type MultiDraw = {
+  multiDrawArraysWEBGL(
+    mode: number,
+    firsts: Int32Array,
+    firstsOffset: number,
+    counts: Int32Array,
+    countsOffset: number,
+    drawCount: number,
+  ): void;
+};
+
+export interface Program {
+  program: WebGLProgram;
+  uniform(name: string): WebGLUniformLocation | null;
+}
+
+/** Everything that lives on the GPU and has to be made again after a lost context. */
+export interface Gpu {
+  gl: WebGL2RenderingContext;
+  multiDraw: MultiDraw | null;
+  /** Whether tiles can hold 16 bits per channel. */
+  canBePrecise: boolean;
+  stroke: Program;
+  ripple: Program;
+  copy: Program;
+  sprite: Program;
+  emptyVao: WebGLVertexArrayObject;
+  rippleVao: WebGLVertexArrayObject;
+  rippleBuffer: WebGLBuffer;
+  spriteVao: WebGLVertexArrayObject;
+  spriteBuffer: WebGLBuffer;
+  spriteTexture: WebGLTexture;
+  points: WebGLTexture;
+  pointRows: number;
+  table: WebGLTexture;
+  tableRows: number;
+  tileDepth: WebGLRenderbuffer;
+  /** Screen-sized target the moving and rested rings are multiplied in. */
+  light: (Surface & { width: number; height: number }) | null;
+}
+
+function compile(
+  gl: WebGL2RenderingContext,
+  vertex: string,
+  fragment: string,
+): Program {
+  const program = gl.createProgram()!;
+  for (const [type, source] of [
+    [gl.VERTEX_SHADER, vertex],
+    [gl.FRAGMENT_SHADER, fragment],
+  ] as const) {
+    const shader = gl.createShader(type)!;
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS) && !gl.isContextLost()) {
+      throw new Error(`Ink shader: ${gl.getShaderInfoLog(shader)}`);
+    }
+    gl.attachShader(program, shader);
+    gl.deleteShader(shader);
+  }
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS) && !gl.isContextLost()) {
+    throw new Error(`Ink shader: ${gl.getProgramInfoLog(program)}`);
+  }
+  const locations = new Map<string, WebGLUniformLocation | null>();
+  return {
+    program,
+    uniform(name) {
+      let location = locations.get(name);
+      if (location === undefined) {
+        location = gl.getUniformLocation(program, name);
+        locations.set(name, location);
+      }
+      return location;
+    },
+  };
+}
+
+interface SurfaceOptions {
+  width: number;
+  height: number;
+  /** Blend between texels when drawn at another size. */
+  smooth: boolean;
+  /** 16 bits per channel, for ink too faint for 8. */
+  precise?: boolean;
+}
+
+export function createSurface(
+  { gl }: Pick<Gpu, "gl">,
+  { width, height, smooth, precise = false }: SurfaceOptions,
+): Surface {
+  const texture = gl.createTexture()!;
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texStorage2D(
+    gl.TEXTURE_2D,
+    1,
+    precise ? gl.RGBA16F : gl.RGBA8,
+    width,
+    height,
+  );
+  const filter = smooth ? gl.LINEAR : gl.NEAREST;
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  const framebuffer = gl.createFramebuffer()!;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+  gl.framebufferTexture2D(
+    gl.FRAMEBUFFER,
+    gl.COLOR_ATTACHMENT0,
+    gl.TEXTURE_2D,
+    texture,
+    0,
+  );
+  return { texture, framebuffer, precise };
+}
+
+export function deleteSurface(
+  { gl }: Pick<Gpu, "gl">,
+  surface: Surface,
+): void {
+  gl.deleteFramebuffer(surface.framebuffer);
+  gl.deleteTexture(surface.texture);
+}
+
+/** Builds every program, buffer and texture the renderer needs. */
+export function createGpu(gl: WebGL2RenderingContext): Gpu {
+  const instanced = (attributes: number) => {
+    const vao = gl.createVertexArray()!;
+    const buffer = gl.createBuffer()!;
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    for (let i = 0; i < attributes; i++) {
+      gl.enableVertexAttribArray(i);
+      gl.vertexAttribPointer(i, 4, gl.FLOAT, false, attributes * 16, i * 16);
+      gl.vertexAttribDivisor(i, 1);
+    }
+    gl.bindVertexArray(null);
+    return { vao, buffer };
+  };
+  const dataTexture = () => {
+    const texture = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return texture;
+  };
+  const ripples = instanced(FLOATS_PER_RIPPLE / 4);
+  const spriteArrays = instanced(2);
+  const spriteTexture = dataTexture();
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texStorage2D(
+    gl.TEXTURE_2D,
+    1,
+    gl.RGBA8,
+    CursorSprites.atlasPx,
+    CursorSprites.atlasPx,
+  );
+  const tileDepth = gl.createRenderbuffer()!;
+  gl.bindRenderbuffer(gl.RENDERBUFFER, tileDepth);
+  gl.renderbufferStorage(
+    gl.RENDERBUFFER,
+    gl.DEPTH_COMPONENT24,
+    TILE_PX,
+    TILE_PX,
+  );
+  return {
+    gl,
+    multiDraw: gl.getExtension("WEBGL_multi_draw") as MultiDraw | null,
+    canBePrecise: Boolean(
+      gl.getExtension("EXT_color_buffer_half_float") ??
+        gl.getExtension("EXT_color_buffer_float"),
+    ),
+    stroke: compile(gl, STROKE_VERTEX, STROKE_FRAGMENT),
+    ripple: compile(gl, RIPPLE_VERTEX, RIPPLE_FRAGMENT),
+    copy: compile(gl, COPY_VERTEX, COPY_FRAGMENT),
+    sprite: compile(gl, SPRITE_VERTEX, SPRITE_FRAGMENT),
+    emptyVao: gl.createVertexArray()!,
+    rippleVao: ripples.vao,
+    rippleBuffer: ripples.buffer,
+    spriteVao: spriteArrays.vao,
+    spriteBuffer: spriteArrays.buffer,
+    spriteTexture,
+    points: dataTexture(),
+    pointRows: 0,
+    table: dataTexture(),
+    tableRows: 0,
+    tileDepth,
+    light: null,
+  };
+}

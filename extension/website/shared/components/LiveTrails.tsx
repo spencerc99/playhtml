@@ -198,7 +198,7 @@ interface KeptTrail {
   visibility: TrailVisibilityTransition | null;
 }
 
-interface LiveTrailsProps {
+export interface LiveTrailsProps {
   trailStates: TrailState[];
   frozen?: boolean;
   visible?: boolean;
