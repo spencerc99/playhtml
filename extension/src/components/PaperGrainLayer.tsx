@@ -2,6 +2,7 @@
 // ABOUTME: Replaces live full-screen SVG turbulence filters, which Safari re-ran on every trail frame.
 
 import { useEffect, useRef } from "react";
+import { detailForPage } from "../entrypoints/content/pageDetail";
 import {
   PAPER_GRAIN_OPACITY,
   PAPER_GRAIN_TILE_CSS_PX,
@@ -67,11 +68,10 @@ export function PaperGrainLayer() {
       tileCanvas.height = tile.height;
       const tileCtx = tileCanvas.getContext("2d");
       if (!tileCtx) return;
-      tileCtx.putImageData(
-        new ImageData(new Uint8ClampedArray(tile.data), tile.width, tile.height),
-        0,
-        0,
-      );
+      // Firefox throws on pixels made in the content script, because the canvas
+      // belongs to the page.
+      const pixels = detailForPage(new Uint8ClampedArray(tile.data));
+      tileCtx.putImageData(new ImageData(pixels, tile.width, tile.height), 0, 0);
       paint();
     });
 
