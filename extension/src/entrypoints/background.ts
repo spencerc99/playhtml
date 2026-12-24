@@ -290,6 +290,18 @@ function toScrapRecord(event: CollectionEvent): ScrapRecord | undefined {
   }
 }
 
+/**
+ * Runs work that rewrites stored history and drops the history page's saved
+ * snapshots on both sides of it: before, so an interrupted run can't leave a
+ * deleted site showing, and after, in case an open page saved one meanwhile.
+ */
+async function rewriteHistory<T>(work: () => Promise<T>): Promise<T> {
+  await clearWalkingRecordCache()
+  const result = await work()
+  await clearWalkingRecordCache()
+  return result
+}
+
 const store = new LocalEventStore()
 const imageCopier = new ImageCopier(store)
 // The fingerprint pass hands its downloads to the copier, so a new image
@@ -1283,10 +1295,9 @@ export default defineBackground(() => {
     }
 
     if (message.type === 'CLEAR_ALL_EVENTS') {
-      withUploadsHeld(() => store.clearAll())
+      rewriteHistory(() => withUploadsHeld(() => store.clearAll()))
         .then(async () => {
           await Promise.all([
-            clearWalkingRecordCache(),
             forgetDiscoveredSites(() => true),
             deleteImageCopies('all').catch((e) =>
               console.warn('[Background] could not delete image copies:', e),
@@ -1484,15 +1495,17 @@ export default defineBackground(() => {
           // Report to the settings page at most four times a second, and on every step change.
           let lastStep = ''
           let lastSentAt = 0
-          await store.finishImport((progress) => {
-            const now = Date.now()
-            if (progress.step === lastStep && now - lastSentAt < 250) return
-            lastStep = progress.step
-            lastSentAt = now
-            browser.runtime
-              .sendMessage({ type: 'IMPORT_STATS_PROGRESS', ...progress })
-              .catch(() => {})
-          })
+          await rewriteHistory(() =>
+            store.finishImport((progress) => {
+              const now = Date.now()
+              if (progress.step === lastStep && now - lastSentAt < 250) return
+              lastStep = progress.step
+              lastSentAt = now
+              browser.runtime
+                .sendMessage({ type: 'IMPORT_STATS_PROGRESS', ...progress })
+                .catch(() => {})
+            }),
+          )
           if (message.scrapsAdded) {
             await browser.runtime
               .sendMessage({ type: 'SCRAP_PHOTOS_UPDATED' })
@@ -1542,12 +1555,13 @@ export default defineBackground(() => {
                   host,
                 )
               }
-              const local = await store.deleteEventsForSite((domain) =>
-                siteCovers(host, domain),
+              const local = await rewriteHistory(() =>
+                store.deleteEventsForSite((domain) =>
+                  siteCovers(host, domain),
+                ),
               )
               return { serverDeleted, ...local }
             })
-          await clearWalkingRecordCache()
           await forgetDiscoveredSites((domain) => siteCovers(host, domain))
           await deleteImageCopies(imageSrcs).catch((e) =>
             console.warn('[Background] could not delete image copies:', e),
@@ -1579,12 +1593,14 @@ export default defineBackground(() => {
             '[Background] RESTORE_FROM_SERVER starting, pid:',
             identity.public.publicKey.slice(0, 20) + '...',
           )
-          const { imported, countsByType } = await restoreEventsFromServer(
-            {
-              publicKey: identity.public.publicKey,
-              privateKey: identity.privateKey,
-            },
-            (events) => store.addRestoredEvents(events),
+          const { imported, countsByType } = await rewriteHistory(() =>
+            restoreEventsFromServer(
+              {
+                publicKey: identity.public.publicKey,
+                privateKey: identity.privateKey,
+              },
+              (events) => store.addRestoredEvents(events),
+            ),
           )
           console.log('[Background] RESTORE_FROM_SERVER complete')
           reply({ success: true, imported, countsByType })

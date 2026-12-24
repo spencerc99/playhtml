@@ -104,4 +104,14 @@ describe("history in the background", () => {
     });
     expect(stats.hourBuckets[14]).toBe(9_000);
   });
+
+  it.each([
+    { type: "DELETE_SITE_DATA", host: "secret.example" },
+    { type: "CLEAR_ALL_EVENTS" },
+    { type: "FINISH_IMPORT" },
+  ])("drops saved snapshots on $type", async (message) => {
+    const { send, remove } = await loadBackground();
+    await expect(send(message)).resolves.toMatchObject({ success: true });
+    expect(remove).toHaveBeenLastCalledWith("walking_record_cache");
+  });
 });
