@@ -4,7 +4,7 @@
 import { createRoot } from "react-dom/client";
 import { createElement } from "react";
 import type { PresenceAPI } from "@playhtml/common";
-import { injectShadow } from "../../entrypoints/content/inject-ui";
+import { injectShadow, removeReactUI } from "../../entrypoints/content/inject-ui";
 import { EMOTES_CSS } from "./emotes.styles";
 import { CURSOR_GESTURE_CSS } from "./cursor-gestures.styles";
 import { EmoteWheel } from "./EmoteWheel";
@@ -315,8 +315,7 @@ export function initEmotes(
     reactHint?.destroy();
     broadcaster.destroy();
     renderer.destroy();
-    root.unmount();
-    host.remove();
+    removeReactUI(root, host);
     removeCursorGestureStyles();
   };
 }

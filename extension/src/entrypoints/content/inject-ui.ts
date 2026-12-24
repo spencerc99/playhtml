@@ -60,6 +60,17 @@ export function injectShadow(options: ShadowOptions = {}): {
   return { host, shadow };
 }
 
+/**
+ * Takes a React UI off the page. React unmounts from a timer because this often
+ * runs in pagehide, on the way into the back/forward cache. Firefox drops
+ * messages queued then, and React's scheduler waits on one after an unmount, so
+ * nothing would ever render again once the person came back. Timers survive.
+ */
+export function removeReactUI(root: Root, host: HTMLElement): void {
+  host.remove();
+  setTimeout(() => root.unmount(), 0);
+}
+
 export interface InjectedReactUI {
   /** Shadow host attached to the page. */
   host: HTMLElement;
@@ -108,8 +119,7 @@ export function injectShadowReact<P extends Record<string, unknown>>(
       root.render(createElement(component, nextProps as P));
     },
     destroy() {
-      root.unmount();
-      host.remove();
+      removeReactUI(root, host);
     },
     container,
     portal,

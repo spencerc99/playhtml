@@ -3,7 +3,7 @@
 
 import { createRoot } from "react-dom/client";
 import { createElement } from "react";
-import { injectShadow } from "../../entrypoints/content/inject-ui";
+import { injectShadow, removeReactUI } from "../../entrypoints/content/inject-ui";
 import { SATCHEL_HOST_ID } from "../extensionPageUi";
 import { INVENTORY_CSS } from "./inventory.styles";
 import { Satchel } from "./Satchel";
@@ -66,7 +66,6 @@ export function initInventorySurface(deps: GlobalFeatureDeps): () => void {
     window.removeEventListener("keydown", onEsc);
     window.removeEventListener("pointermove", trackCursor);
     wield.destroy();
-    root.unmount();
-    host.remove();
+    removeReactUI(root, host);
   };
 }
