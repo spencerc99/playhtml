@@ -3,6 +3,7 @@
 
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { DuckDBInstance, type DuckDBConnection } from "@duckdb/node-api";
@@ -13,6 +14,11 @@ import {
   applyDeletions,
 } from "../../scripts/events-archive/apply-deletions";
 import { DirStore } from "../../scripts/events-archive/store";
+import {
+  compareTablesById,
+  reconcileMonth,
+} from "../../scripts/events-archive/reconcile";
+import { verifyMonths } from "../../scripts/events-archive/upload";
 import { sqlString } from "../../scripts/events-archive/archiveWriter";
 import { EventsArchive } from "../lib/eventsArchive";
 import {
@@ -305,5 +311,151 @@ describe.skipIf(!PG)("events archive export from Postgres", () => {
         .filter((row) => !row.domain?.endsWith("wikipedia.org"))
         .map((row) => row.id),
     );
+  }, 300_000);
+
+  it("finds late rows by id, even when a count hides them, and copies them into the archive", async () => {
+    // Three rows arrive after their hours were exported; in one of those hours another
+    // row is removed outside any site delete, so that hour's count is unchanged.
+    const [{ pid, url }] = await pgRows(
+      `select participant_id as pid, url from public.collection_events where url like '%github.com%' limit 1`,
+    );
+    const late = ["late-a", "late-b", "late-c"];
+    const hours = ["2026-07-03 05", "2026-07-03 05", "2026-07-19 22"];
+    for (const [i, id] of late.entries()) {
+      await pgExec(`insert into public.collection_events (id, type, ts, participant_id, session_id, url, viewport_width, viewport_height, timezone, data)
+        values ('${id}', 'cursor', '${hours[i]}:30:0${i}+00', '${pid}', 'sid_late', '${url}', 1300, 800, 'Europe/London', '{"x": 0.5, "y": 0.5, "event": "move"}')`);
+    }
+    const [{ gone }] = await pgRows(
+      `select id as gone from public.collection_events where ts >= '2026-07-19 22:00+00' and ts < '2026-07-19 23:00+00'
+          and id not like 'late-%' and domain not like '%wikipedia.org' order by id limit 1`,
+    );
+    await pgExec(`delete from public.collection_events where id = '${gone}'`);
+
+    const store = new DirStore(outLegacy);
+    const checked = await reconcileMonth({
+      pg: PG!,
+      store,
+      month: MONTH,
+      source: "legacy",
+      check: true,
+      log: () => {},
+    });
+    expect(checked.missing).toBe(3);
+    expect(checked.unexplainedExtra).toEqual([String(gone)]);
+    expect(checked.hoursDiffering).toEqual(["2026-07-03T05", "2026-07-19T22"]);
+    // The site-deleted rows from the test before are in neither, so they don't show.
+    expect(checked.explainedExtra).toBe(0);
+
+    const swept = await reconcileMonth({
+      pg: PG!,
+      store,
+      month: MONTH,
+      source: "legacy",
+      check: false,
+      log: () => {},
+    });
+    expect(swept.added).toBe(3);
+    expect(await verifyMonths(store, [MONTH], true)).toEqual([]);
+    const archive = new EventsArchive(new LocalBucket(outLegacy));
+    const base = {
+      domain: null,
+      pid: null,
+      urlHashes: null,
+      fromMs: null,
+      toMs: null,
+    };
+    const byPerson = await archive.readPage(
+      { ...base, type: "cursor", pid: String(pid) },
+      null,
+      100_000,
+      [],
+    );
+    const byDay = await archive.readPage(
+      {
+        ...base,
+        type: "cursor",
+        fromMs: Date.parse("2026-07-03T05:00:00Z"),
+        toMs: Date.parse("2026-07-03T05:59:59Z"),
+      },
+      null,
+      100_000,
+      [],
+    );
+    const byPage = await archive.readPage(
+      {
+        ...base,
+        type: "cursor",
+        urlHashes: [createHash("md5").update(String(url)).digest("hex")],
+      },
+      null,
+      100_000,
+      [],
+    );
+    for (const found of [byPerson, byPage])
+      expect(late.every((id) => found.some((row) => row.id === id))).toBe(true);
+    expect(
+      byDay
+        .filter((row) => row.id.startsWith("late-"))
+        .map((row) => row.id)
+        .sort(),
+    ).toEqual(["late-a", "late-b"]);
+
+    const again = await reconcileMonth({
+      pg: PG!,
+      store,
+      month: MONTH,
+      source: "legacy",
+      check: true,
+      log: () => {},
+    });
+    expect(again.missing).toBe(0);
+    expect(again.hoursDiffering).toEqual(["2026-07-19T22"]);
+  }, 300_000);
+
+  it("compares the old and new tables by id, and sweeps late rows from the new table", async () => {
+    // The late rows went into the old table only, and the removed row is still in the new one.
+    expect(
+      await compareTablesById(
+        PG!,
+        `${MONTH}-01T00:00:00Z`,
+        "2026-08-01T00:00:00Z",
+      ),
+    ).toEqual(["2026-07-03T05", "2026-07-19T22"]);
+    await pgExec(
+      `select public.collection_events_v2_backfill('2026-07-01', '2026-08-01')`,
+    );
+    const [{ gone }] = await pgRows(
+      `select v.id as gone from public.collection_events_v2 v where v.ts >= '2026-07-19 22:00+00' and v.ts < '2026-07-19 23:00+00'
+          and not exists (select 1 from public.collection_events e where e.id = v.id)`,
+    );
+    await pgExec(
+      `delete from public.collection_events_v2 where id = '${gone}'`,
+    );
+    expect(
+      await compareTablesById(
+        PG!,
+        `${MONTH}-01T00:00:00Z`,
+        "2026-08-01T00:00:00Z",
+      ),
+    ).toEqual([]);
+
+    // A row that reaches only the new table after the switch is swept in from there.
+    await pgExec(`insert into public.collection_events (id, type, ts, participant_id, session_id, url, viewport_width, viewport_height, timezone, data)
+      select 'late-v2', type, ts + interval '1 second', participant_id, session_id, url, viewport_width, viewport_height, timezone, data
+        from public.collection_events where id = 'late-c'`);
+    await pgExec(
+      `select public.collection_events_v2_backfill('2026-07-19 22:00', '2026-07-19 23:00')`,
+    );
+    await pgExec(`delete from public.collection_events where id = 'late-v2'`);
+    const swept = await reconcileMonth({
+      pg: PG!,
+      store: new DirStore(outLegacy),
+      month: MONTH,
+      source: "v2",
+      check: false,
+      log: () => {},
+    });
+    expect(swept.added).toBe(1);
+    expect(swept.unexplainedExtra).toEqual([]);
   }, 300_000);
 });
