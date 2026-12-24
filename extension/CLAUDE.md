@@ -17,8 +17,8 @@ Browser extension that collects anonymous browsing behavior (cursor movements, n
 - `scripts/uploadSafariIOS.sh`: Archive the iOS app and upload it to TestFlight (same `APPLE_*` variables as the release, plus `BUILD_NUMBER`). The `iOS TestFlight` workflow runs it when an extension release PR merges (the same version-bump check as `Extension Release`), so internal testers get each release; run it by hand from the Actions tab ("Run workflow") for a build in between. The app icon comes from `ios/AppIcon-1024.png` (1024px, no transparency). The app's own home screen lives in `ios/app/` (`Main.html`, `Style.css`, `ViewController.swift`); the packaging script copies it over the packager's placeholder and inlines the extension's fonts into `Style.css`. Its links open in the app's own browser, which on iOS 18.4+ loads the bundled extension through `WKWebExtensionController` (content scripts, the toolbar popup as a sheet, and the extension's own pages); its storage is separate from Safari's. A service-worker background never starts in an app's `WKWebExtension`, so the packaging script rewrites the iOS manifest to a non-persistent background script (this also applies to Safari on iOS). Older iOS opens Safari instead. Launch with `-wwoOpen <url>` (for example `xcrun simctl launch <device> online.wewere.app -wwoOpen https://en.wikipedia.org/wiki/Cat`) to open the browser straight to a page.
 
 Worker backend (in `worker/`):
-- `cd worker && wrangler dev`: Local API server (localhost:8787)
-- `cd worker && wrangler deploy`: Deploy to Cloudflare
+- `cd worker && bun run dev`: Local API server (localhost:8787)
+- `cd worker && bun run deploy`: Deploy to Cloudflare
 
 ## Releases
 
@@ -94,97 +94,7 @@ add the finished image or video under
 `![video: Title](/changelog/media/file.mp4)` convention for videos. The public
 changelog page renders those media references after release prep copies the
 pending notes into `CHANGELOG.md`.
-
-**What the bot does:**
-
-- `.github/workflows/extension-release-prep.yml` runs on every push to `main`.
-  When `PENDING.md` has any bullets, it (re)builds the `extension-release`
-  branch with: bumped `package.json` (patch by default), prepended `CHANGELOG.md`
-  entry, cleared `PENDING.md`. Opens or updates a PR titled
-  `Release: @playhtml/extension v{version}`. Force-pushes the release branch
-  on every prep cycle so the PR always reflects current `main`.
-- Merging that PR to `main` triggers `.github/workflows/extension-release.yml`,
-  which builds Chrome, Firefox, and Safari zips, submits Chrome through
-  `scripts/submitChrome.mjs`, submits Edge through `scripts/submitEdge.mjs`,
-  submits Firefox through `wxt submit`, packages and uploads the macOS Safari
-  app to App Store Connect, and pushes a
-  `@playhtml/extension@x.y.z` tag. Non-dry-run releases also announce the
-  version in Discord with a link to the public changelog.
-
-**To bump minor or major instead of patch:** edit `extension/package.json`
-on the release branch directly (in the GitHub PR UI is fine). The prep
-workflow preserves any manual override that's higher than the auto-computed
-patch bump.
-
-**To skip a release entirely:** empty out `PENDING.md` on `main`. The next
-prep run will close the open release PR.
-
-**Manual trigger / testing:** the release workflow also supports
-`workflow_dispatch` with a `dry-run` toggle (defaults to true). Use it to
-validate credentials and build without submitting.
-
-**Required GitHub Actions secrets** (set once at repo level):
-
-Chrome Web Store:
-- `CHROME_EXTENSION_ID`
-- `CHROME_CLIENT_ID` — OAuth Desktop-app client (NOT Web app — Web clients use
-  the deprecated OOB flow which Google penalizes with ~7-day token expiry)
-- `CHROME_CLIENT_SECRET`
-- `CHROME_REFRESH_TOKEN` — generated once via OAuth Playground, scope
-  `https://www.googleapis.com/auth/chromewebstore`. Long-lived but can be
-  invalidated by Google account password change, 6-month inactivity, or
-  security events. Regenerate locally with `bun run submit:refresh-chrome-token`
-  and update the secret if CI fails with an OAuth error.
-- `CHROME_SKIP_SUBMIT_REVIEW` — optional safety guard. Leave unset for release
-  automation; setting it to `true` makes CI fail instead of uploading a package
-  without submitting it for review.
-
-Firefox AMO:
-- `FIREFOX_EXTENSION_ID`
-- `FIREFOX_JWT_ISSUER` — from addons.mozilla.org → Developer Hub → Manage API Keys
-- `FIREFOX_JWT_SECRET`
-
-Microsoft Edge Add-ons:
-- `EDGE_PRODUCT_ID` — Partner Center product ID GUID
-- `EDGE_CLIENT_ID` — from Microsoft Edge → Publish API
-- `EDGE_API_KEY` — from Microsoft Edge → Publish API
-- `EDGE_CERTIFICATION_NOTES` — optional notes sent with the submission
-
-App Store Connect:
-- `APPLE_TEAM_ID` — Apple Developer team ID
-- `APPLE_API_KEY_ID` — App Store Connect team API key ID
-- `APPLE_API_ISSUER_ID` — issuer ID for the team API key
-- `APPLE_API_PRIVATE_KEY` — full contents of the downloaded `.p8` private key
-
-The App Store Connect key must support provisioning and app uploads. Before the
-first release, manually create one App Store Connect record with the macOS
-platform and bundle ID `online.wewere.app`. App Store Connect does not support
-creating app records through its API. The macOS app is the minimal container
-required to distribute the Safari extension. A future native iOS app and iOS
-Safari extension can be added to this record as another platform.
-
-The release workflow reads the current macOS version from App Store Connect.
-It reuses an editable version or increments the minor version after the last
-release. A version already in review blocks a new release before any store
-submission. Xcode cloud signing creates the provisioning profile, archives the
-macOS app, and uploads the build. The workflow then waits for Apple to process
-the build, updates the App Store release notes from `CHANGELOG.md`, attaches the
-build, and submits the version for App Review. Apple must approve the version
-before it becomes public. The containing app uses `online.wewere.app`; its
-embedded Safari extension uses `online.wewere.app.Extension`.
-
-If the Safari upload succeeds but App Store review submission fails, inspect
-the build and version in App Store Connect before retrying. Dispatch `Extension
-Release` with Chrome, Edge, and Firefox skipped, Safari enabled, and
-`review-safari-build` set to the existing build number. This attaches and
-submits that build without uploading it again.
-
-**Manual fallback:** The local `./release.sh` uses `.env.submit` instead of
-GitHub secrets. It requires Xcode 26 and a manual `extension/package.json` bump
-first. Set `APPLE_API_KEY_PATH` to the downloaded `.p8` file. Set
-`BUILD_NUMBER` to a value greater than the previous macOS build. The local
-script uses the same App Store Connect version selection and review submission
-as CI. Use `--skip-safari` when Xcode or Apple credentials are not available.
+How the release bot works (workflows, version bumps, skipping, secrets, the local `release.sh` fallback) is in the `extension-release` skill at `.claude/skills/extension-release/SKILL.md`.
 
 ## Website & experiments (`extension/website/`)
 
@@ -258,7 +168,7 @@ works; read it instead of trusting a summary here. Paths are relative to
   through the background and are signed with the identity key. Each Worker
   route decides its own access; check the route before assuming.
 - **Dev builds talk to the production Worker** unless `VITE_WORKER_URL` is set.
-  Point them at `wrangler dev` with `VITE_WORKER_URL=http://localhost:8787`.
+  Point them at the local Worker (`bun run dev` in `worker/`) with `VITE_WORKER_URL=http://localhost:8787`.
 - **Email addresses are never linked to browsing data.** `/subscribe` accepts
   only `email + source`, never participant or session ids. Keep it that way.
 - **PII redaction in keyboard events is always on**, at every legibility level.
@@ -341,12 +251,12 @@ Playwright `chromium` channel.
 
 - **Framework:** Vitest with jsdom
 - **Setup (`vitest.setup.ts`):** Mocks for window dimensions, devicePixelRatio, visualViewport, getComputedStyle, webextension-polyfill, IndexedDB, browser.storage
-- **Test files:** CursorCollector, NavigationCollector, ViewportCollector, collectors integration
+- **Test files:** `*.test.ts[x]` files under `src/`, in `__tests__/` folders or next to the code they cover
 - **Test utils:** `src/__tests__/test-utils.ts`
 
 ### Real-browser feature verification requirement
 
-Before merging any new extension feature, Codex must automate the complete feature flow in a real browser. Start from the real user entrypoint and assert the final user-visible or externally observable outcome. The automation may be a temporary verification harness or a committed test. The PR does not need to include the harness.
+Before merging any new extension feature, automate the complete feature flow in a real browser. Start from the real user entrypoint and assert the final user-visible or externally observable outcome. The automation may be a temporary verification harness or a committed test. The PR does not need to include the harness.
 
 Use the real runtime boundaries the feature depends on:
 
@@ -423,4 +333,4 @@ Keep each component's CSS as a `const` string in a companion file (e.g. `content
 
 ### What lives in `content/style.css`
 
-Only styles that must reach the host page's own elements — currently just `.playhtml-extension-element-picker`. Everything else uses Shadow DOM.
+Only styles that must reach the host page's own elements — currently the element picker outline (`.playhtml-extension-element-picker`) and the hidden native cursor in installation mode (`html[data-wwo-installation-cursor]`). Everything else uses Shadow DOM.

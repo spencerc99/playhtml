@@ -45,6 +45,7 @@ extension/src/**/*.js.map
 !/.claude/
 /.claude/*
 !/.claude/settings.json
+!/.claude/skills/
 .codex/
 
 
