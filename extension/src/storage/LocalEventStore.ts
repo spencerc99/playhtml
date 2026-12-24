@@ -18,6 +18,8 @@ import {
   scrapIdentityOfEncounterKey,
 } from "../collectors/scrapUtils";
 
+import { MAX_EVENTS_MESSAGE_LENGTH } from "../utils/importStream";
+
 import { isImageContentHash } from "@movement/utils/scrapIdentity";
 import { keepAwake } from "./keepAwake";
 
@@ -2361,7 +2363,7 @@ export class LocalEventStore {
   /**
    * Read one page of events in id order, starting after `afterId`. Export
    * walks the whole store this way so no single read or message holds every
-   * event. `nextAfterId` is null once the last page has been read.
+   * event. A page of heavy events ends before `limit`. `nextAfterId` is null once the last page has been read.
    */
   async getEventPage(
     afterId: string | null,
@@ -2380,6 +2382,7 @@ export class LocalEventStore {
         afterId === null ? null : IDBKeyRange.lowerBound(afterId, true);
       const request = store.openCursor(range);
       const events: CollectionEvent[] = [];
+      let pageLength = 0;
 
       request.onsuccess = () => {
         const cursor = request.result;
@@ -2387,11 +2390,16 @@ export class LocalEventStore {
           resolve({ events, nextAfterId: null });
           return;
         }
-        if (events.length >= limit) {
+        const event = toCollectionEvent(cursor.value as StoredCollectionEvent);
+        pageLength += JSON.stringify(event).length;
+        if (
+          events.length >= limit ||
+          (events.length > 0 && pageLength > MAX_EVENTS_MESSAGE_LENGTH)
+        ) {
           resolve({ events, nextAfterId: events[events.length - 1].id });
           return;
         }
-        events.push(toCollectionEvent(cursor.value as StoredCollectionEvent));
+        events.push(event);
         cursor.continue();
       };
       request.onerror = () => reject(request.error);

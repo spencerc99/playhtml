@@ -2091,6 +2091,31 @@ describe("LocalEventStore pending uploads", () => {
     expect((firstPage as StoredTestEvent).uploadState).toBeUndefined();
   });
 
+  it("ends an export page early when its events are too heavy for one message", async () => {
+    const store = createStore();
+    const icon = `data:image/png;base64,${"A".repeat(3 * 1024 * 1024)}`;
+    const ids = Array.from({ length: 5 }, (_, i) => `heavy-event-${i}`);
+    await store.addEvents(
+      ids.map((id) => ({
+        ...event(id, "navigation"),
+        data: { event: "focus", favicon_url: icon },
+      })) as CollectionEvent[],
+    );
+
+    const sizes: number[] = [];
+    const seen: string[] = [];
+    let afterId: string | null = null;
+    do {
+      const page = await store.getEventPage(afterId, 1000);
+      sizes.push(page.events.length);
+      seen.push(...page.events.map(({ id }) => id));
+      afterId = page.nextAfterId;
+    } while (afterId !== null);
+
+    expect(sizes).toEqual([2, 2, 1]);
+    expect(seen).toEqual(ids);
+  });
+
   it("does not return trusted restored history as pending", async () => {
     const store = createStore();
 
