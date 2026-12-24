@@ -12,6 +12,9 @@ export interface Walker {
   name: string;
   color: string;
   joinedAt: number;
+  /** On the walk before it ended and was reopened, and has not joined again.
+   * Their earlier trail stays; nothing they visit now is shown. */
+  stopped?: true;
 }
 
 export type Walkers = Record<string, Walker>;
@@ -41,7 +44,8 @@ export interface WalkersData {
   /** Each walker's stops as the admin saw them when the walk ended. Once
    * ended, trails draw from this snapshot instead of from events, so they
    * stay exactly as they were. (Comparing event timestamps to `endedAt`
-   * would mix different browsers' clocks.) */
+   * would mix different browsers' clocks.) A reopened walk keeps it as the
+   * start of each trail. */
   frozen?: Record<string, WalkStep[]>;
 }
 
@@ -56,13 +60,35 @@ export function freezeSteps(
   return frozen;
 }
 
+/** The walkers sharing where they go right now. */
+export function activeWalkers(walkers: Walkers): Walkers {
+  return Object.fromEntries(
+    Object.entries(walkers).filter(([, walker]) => !walker.stopped),
+  );
+}
+
+/** Ending a walk ends sharing: when it reopens, everyone has to join again. */
+export function reopenWalk(draft: WalkersData): void {
+  for (const pid of Object.keys(draft.walkers ?? {})) {
+    draft.walkers[pid].stopped = true;
+  }
+  delete draft.endedAt;
+}
+
 /** The stops to draw: the frozen snapshot once the walk has ended, otherwise
- * the live ones. */
+ * the live ones, after any from before the walk was reopened. */
 export function walkSteps(
   data: Pick<WalkersData, "endedAt" | "frozen">,
   live: Record<string, WalkStep[]>,
 ): Record<string, WalkStep[]> {
-  return data.endedAt !== undefined ? data.frozen ?? {} : live;
+  const { endedAt, frozen } = data;
+  if (endedAt !== undefined) return frozen ?? {};
+  if (!frozen) return live;
+  const steps: Record<string, WalkStep[]> = { ...live };
+  for (const [pid, earlier] of Object.entries(frozen)) {
+    steps[pid] = [...earlier, ...(live[pid] ?? [])];
+  }
+  return steps;
 }
 
 /** One page a walker landed on. `url` is origin + path, no query or hash. */
@@ -118,7 +144,9 @@ export function stepsByWalker(
         !!walkers[e.meta?.pid],
     )
     .map((e) => ({ e, ts: eventTs(e.ts) }))
-    .filter(({ e, ts }) => Number.isFinite(ts) && ts >= walkers[e.meta.pid].joinedAt)
+    .filter(
+      ({ e, ts }) => Number.isFinite(ts) && ts >= walkers[e.meta.pid].joinedAt,
+    )
     .sort((a, b) => a.ts - b.ts);
 
   const seen = new Set<string>();
@@ -286,7 +314,8 @@ export function spreadLabels(
   labels: LabelRequest[],
   maxSteps = 12,
 ): Record<string, { x: number; y: number }> {
-  const placed: Array<{ x: number; y: number; width: number; height: number }> = [];
+  const placed: Array<{ x: number; y: number; width: number; height: number }> =
+    [];
   const result: Record<string, { x: number; y: number }> = {};
   const overlaps = (a: LabelRequest, y: number) =>
     placed.some(

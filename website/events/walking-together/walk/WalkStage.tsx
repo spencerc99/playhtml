@@ -7,10 +7,7 @@ import React, {
   useState,
   useSyncExternalStore,
 } from "react";
-import {
-  usePageData,
-  usePlayContext,
-} from "@playhtml/react";
+import { usePageData, usePlayContext } from "@playhtml/react";
 import { useMe } from "../../../utils/useMe";
 import { LiveTrails } from "@movement/components/LiveTrails";
 import { DEFAULT_SETTINGS } from "@movement/components/settingsDefaults";
@@ -19,8 +16,10 @@ import { RECENT_EVENTS_URL } from "@movement/config";
 import type { CollectionEvent } from "@movement/types";
 import { useStickyState } from "../../../hooks/useStickyState";
 import {
+  activeWalkers,
   freezeSteps,
   refreshedWalker,
+  reopenWalk,
   spreadLabels,
   stepsByWalker,
   stopPoint,
@@ -117,7 +116,8 @@ export function WalkStage({ active }: { active: boolean }) {
     EMPTY_WALKERS,
   );
   const walkers = data?.walkers ?? {};
-  const ended = data?.endedAt !== undefined;
+  const { endedAt, frozen } = data ?? EMPTY_WALKERS;
+  const ended = endedAt !== undefined;
   // Until the room syncs, the page data is the empty default, so an ended
   // walk would briefly read as open and offer "join the walk".
   const { hasSynced } = usePlayContext();
@@ -132,25 +132,29 @@ export function WalkStage({ active }: { active: boolean }) {
   );
   const size = useViewportSize();
 
-  const walkerKey = Object.values(walkers)
+  const sharing = activeWalkers(walkers);
+  const walkerKey = Object.values(sharing)
     .map((w) => `${w.pid}:${w.joinedAt}`)
     .sort()
     .join(",");
-  const backfill = useBackfill(ended ? "" : walkerKey, ended ? {} : walkers);
+  const backfill = useBackfill(ended ? "" : walkerKey, ended ? {} : sharing);
   const { events: live } = useLiveEvents({
     types: ["navigation"],
     maxEvents: 2000,
   });
 
   const liveSteps = useMemo(
-    () => stepsByWalker([...backfill, ...live], walkers, isEventPage),
-    // walkerKey stands in for walkers.
+    () => stepsByWalker([...backfill, ...live], sharing, isEventPage),
+    // walkerKey stands in for sharing.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [backfill, live, walkerKey],
   );
-  const liveStepsRef = useRef(liveSteps);
-  liveStepsRef.current = liveSteps;
-  const steps = walkSteps(data ?? EMPTY_WALKERS, liveSteps);
+  const steps = useMemo(
+    () => walkSteps({ endedAt, frozen }, liveSteps),
+    [endedAt, frozen, liveSteps],
+  );
+  const stepsRef = useRef(steps);
+  stepsRef.current = steps;
   const walkerColors = Object.values(walkers)
     .map((w) => `${w.pid}:${w.color}`)
     .sort()
@@ -166,7 +170,7 @@ export function WalkStage({ active }: { active: boolean }) {
     [steps, walkerKey, walkerColors, size.width, size.height],
   );
 
-  const joined = !!pid && !!walkers[pid];
+  const joined = !!pid && !!sharing[pid];
 
   // Changing your name or color mid-walk updates your trail too. Reads the
   // walkers through a ref so other people's writes never re-run this.
@@ -185,18 +189,21 @@ export function WalkStage({ active }: { active: boolean }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pid, name, color, joined, ended]);
 
-  const walkingCount = Object.keys(walkers).length;
+  const shown = ended ? walkers : sharing;
+  const walkingCount = Object.keys(shown).length;
+  const hasWalkers = Object.keys(walkers).length > 0;
 
   // One label per stop, even when several walkers passed it. A stop someone
   // is on right now is named by their pill instead.
-  const heads = Object.values(walkers).flatMap((w) => {
+  const heads = Object.values(shown).flatMap((w) => {
     const last = steps[w.pid]?.at(-1);
     return last ? [{ walker: w, step: last }] : [];
   });
   const current = new Set(heads.map((head) => head.step.url));
   const stops = new Map<string, WalkStep>();
   for (const list of Object.values(steps)) {
-    for (const step of list) if (!current.has(step.url)) stops.set(step.url, step);
+    for (const step of list)
+      if (!current.has(step.url)) stops.set(step.url, step);
   }
 
   // Walkers who meet on one page, and pages near each other, would print
@@ -259,25 +266,23 @@ export function WalkStage({ active }: { active: boolean }) {
       draft.endedAt = Date.now();
       // Freeze what this screen shows now, so every viewer keeps the same
       // trails no matter what their (or the walkers') clocks say.
-      draft.frozen = freezeSteps(liveStepsRef.current);
+      draft.frozen = freezeSteps(stepsRef.current);
     });
   };
 
-  const reopenWalk = () => {
-    setData((draft) => {
-      delete draft.endedAt;
-      delete draft.frozen;
-    });
-  };
+  /** Admin only: the trails so far stay, and everyone joins again to go on. */
+  const reopen = () => setData(reopenWalk);
 
   /** Admin only: everyone off the walk and the walk reopened, for testing. */
   const resetWalk = () => {
-    if (!window.confirm("Reset the walk? This clears everyone's trails.")) return;
+    if (!window.confirm("Reset the walk? This clears everyone's trails."))
+      return;
     setData((draft) => {
       for (const key of Object.keys(draft.walkers ?? {}))
         delete draft.walkers[key];
-      delete draft.endedAt;
-      delete draft.frozen;
+      // Deleting a field that isn't there throws and skips the rest.
+      if (draft.endedAt !== undefined) delete draft.endedAt;
+      if (draft.frozen) delete draft.frozen;
     });
   };
 
@@ -285,6 +290,7 @@ export function WalkStage({ active }: { active: boolean }) {
     if (!pid) return;
     setData((draft) => {
       if (draft.walkers?.[pid]) delete draft.walkers[pid];
+      if (draft.frozen?.[pid]) delete draft.frozen[pid];
     });
   };
 
@@ -357,12 +363,12 @@ export function WalkStage({ active }: { active: boolean }) {
             <button
               className="walk-pill walk-pill--button"
               data-admin-control
-              onClick={reopenWalk}
+              onClick={reopen}
             >
               reopen walk
             </button>
           ) : (
-            walkingCount > 0 && (
+            hasWalkers && (
               <button
                 className="walk-pill walk-pill--button"
                 data-admin-control
@@ -372,7 +378,7 @@ export function WalkStage({ active }: { active: boolean }) {
               </button>
             )
           ))}
-        {admin && (walkingCount > 0 || ended) && (
+        {admin && (hasWalkers || ended) && (
           <button
             className="walk-pill walk-pill--button"
             data-admin-control
@@ -399,11 +405,13 @@ export function WalkStage({ active }: { active: boolean }) {
       </div>
 
       {hasSynced && !joined && !watching && !ended && (
-        <div className="walk-join" role="dialog" aria-labelledby="walk-join-title">
+        <div
+          className="walk-join"
+          role="dialog"
+          aria-labelledby="walk-join-title"
+        >
           <h2 id="walk-join-title">join the walk</h2>
-          <p>
-            Every page you visit draws your trail onto this page.
-          </p>
+          <p>Every page you visit draws your trail onto this page.</p>
           <ul>
             <li>shows the site and path you're on, like html.energy/zines</li>
             <li>never page contents, never what you type</li>
