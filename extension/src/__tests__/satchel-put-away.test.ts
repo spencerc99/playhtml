@@ -31,7 +31,12 @@ describe("clicking the satchel with a tool armed", () => {
   it("does not place a bottle", () => {
     document.body.innerHTML = `<p>page</p><div id="${SATCHEL_HOST_ID}"></div>`;
     const inventory = new InventoryManager().api;
-    inventory.register({ id: "message-bottle", tier: "system", label: "", icon: "" });
+    inventory.register({
+      id: "message-bottle",
+      tier: "system",
+      label: "",
+      icon: "",
+    });
     const placeAndOpen = vi.fn();
     const stop = initBottlePlacement(
       inventory,

@@ -41,7 +41,8 @@ describe("quarantine tape while the worker is answering", () => {
   let answer: (strips: Strip[]) => void;
   let manager: QuarantineTapeManager;
   let stop: () => void;
-  const ids = () => (Reflect.get(manager, "strips") as Strip[]).map((s) => s.id);
+  const ids = () =>
+    (Reflect.get(manager, "strips") as Strip[]).map((s) => s.id);
 
   beforeEach(() => {
     // jsdom has no CSS.escape, which drawing a strip needs.

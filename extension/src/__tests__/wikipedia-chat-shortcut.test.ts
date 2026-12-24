@@ -9,11 +9,17 @@ import { registerExtensionShadowRoot } from "../features/extensionPageUi";
 const presence = {
   setMyPresence: () => {},
   getPresences: () => new Map(),
-  onPresenceChange: (_channel: string, callback: (p: Map<string, unknown>) => void) => {
+  onPresenceChange: (
+    _channel: string,
+    callback: (p: Map<string, unknown>) => void,
+  ) => {
     callback(new Map());
     return () => {};
   },
-  getMyIdentity: () => ({ publicKey: "me", playerStyle: { colorPalette: ["#4a9a8a"] } }),
+  getMyIdentity: () => ({
+    publicKey: "me",
+    playerStyle: { colorPalette: ["#4a9a8a"] },
+  }),
 };
 
 function pressSlash(target: HTMLElement): KeyboardEvent {
@@ -33,7 +39,9 @@ describe("Wikipedia chat shortcut", () => {
   let cleanup: () => void;
 
   beforeEach(async () => {
-    vi.mocked(browser.runtime.sendMessage).mockResolvedValue({ handle: "Sea otter" });
+    vi.mocked(browser.runtime.sendMessage).mockResolvedValue({
+      handle: "Sea otter",
+    });
     cleanup = await initWikipedia({
       presence: presence as any,
       createPageData: (() => ({

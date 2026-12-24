@@ -180,7 +180,10 @@ export function formatStopAge(stop: CommuteStop, serverNow: number): string {
   if (stop.sampleAge) return `${stop.sampleAge} ago`;
   if (stop.visitedAt === null) return "recently";
 
-  const elapsedSeconds = Math.max(0, Math.floor((serverNow - stop.visitedAt) / 1000));
+  const elapsedSeconds = Math.max(
+    0,
+    Math.floor((serverNow - stop.visitedAt) / 1000),
+  );
   if (elapsedSeconds < 60) return `${elapsedSeconds}s ago`;
 
   const elapsedMinutes = Math.floor(elapsedSeconds / 60);

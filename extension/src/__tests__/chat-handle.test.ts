@@ -121,7 +121,10 @@ describe("chat-handle", () => {
     data[STORAGE_KEY] = "Sea otter";
     globalThis.fetch = vi
       .fn()
-      .mockResolvedValue({ ok: false, status: 429 } as Response) as typeof fetch;
+      .mockResolvedValue({
+        ok: false,
+        status: 429,
+      } as Response) as typeof fetch;
 
     await expect(rerollWikipediaHandle()).resolves.toBe("Sea otter");
     expect(data[STORAGE_KEY]).toBe("Sea otter");

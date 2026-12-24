@@ -12,8 +12,11 @@ vi.mock("../components/MessageBottle", () => ({
 }));
 
 it("moves a bottle with the panel its text scrolls in", async () => {
-  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  document.body.innerHTML = "<main><p id='essay'>An essay.</p></main><div></div>";
+  (
+    globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+  ).IS_REACT_ACT_ENVIRONMENT = true;
+  document.body.innerHTML =
+    "<main><p id='essay'>An essay.</p></main><div></div>";
   let top = 300;
   vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
     () => new DOMRect(300, top, 400, 50),

@@ -186,7 +186,12 @@ describe("formatStopAge", () => {
   it("does not say when a stop with no recorded visit was last seen", () => {
     expect(
       formatStopAge(
-        { ...SAMPLE_STOPS[0], visitedAt: null, sampleAge: null, source: "live" },
+        {
+          ...SAMPLE_STOPS[0],
+          visitedAt: null,
+          sampleAge: null,
+          source: "live",
+        },
         1_000_000,
       ),
     ).toBe("recently");

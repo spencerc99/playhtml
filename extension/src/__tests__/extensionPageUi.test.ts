@@ -131,7 +131,11 @@ describe("isTypingEvent", () => {
     document.addEventListener("keydown", onKey);
     const press = (init: KeyboardEventInit) =>
       input.dispatchEvent(
-        new KeyboardEvent("keydown", { ...init, bubbles: true, composed: true }),
+        new KeyboardEvent("keydown", {
+          ...init,
+          bubbles: true,
+          composed: true,
+        }),
       );
 
     input.focus();

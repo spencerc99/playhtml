@@ -17,7 +17,9 @@ it("mounts on the body, outside the admin panel", async () => {
   const panel = document.createElement("div");
   document.body.append(panel);
   const root = createRoot(panel);
-  await act(async () => root.render(<PortraitOverlay pids={[]} onClose={() => {}} />));
+  await act(async () =>
+    root.render(<PortraitOverlay pids={[]} onClose={() => {}} />),
+  );
 
   const overlay = document.querySelector(".portrait-overlay");
   expect(overlay?.parentElement).toBe(document.body);

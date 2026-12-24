@@ -3,7 +3,10 @@
 
 import { act, useEffect } from "react";
 import { expect, it, vi } from "vitest";
-import { injectShadow, injectShadowReact } from "../entrypoints/content/inject-ui";
+import {
+  injectShadow,
+  injectShadowReact,
+} from "../entrypoints/content/inject-ui";
 
 it("keeps injected UI when the page swaps its body", () => {
   const { host } = injectShadow({ hostId: "we-were-online-test" });

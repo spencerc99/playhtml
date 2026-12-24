@@ -181,9 +181,12 @@ describe("Wikipedia launch contract", () => {
   it("keeps running when a navigation is cancelled", async () => {
     const cleanup = vi.fn();
     await start(cleanup);
-    await vi.waitFor(() => expect(maybeInjectAnnouncementToast).toHaveBeenCalled(), {
-      timeout: 3_000,
-    });
+    await vi.waitFor(
+      () => expect(maybeInjectAnnouncementToast).toHaveBeenCalled(),
+      {
+        timeout: 3_000,
+      },
+    );
 
     // Mail links, downloads, and "Stay on page" stop here: no pagehide follows.
     window.dispatchEvent(new Event("beforeunload"));
@@ -195,9 +198,12 @@ describe("Wikipedia launch contract", () => {
 
   it("applies a color picked in Settings to the open page", async () => {
     await start(vi.fn());
-    await vi.waitFor(() => expect(maybeInjectAnnouncementToast).toHaveBeenCalled(), {
-      timeout: 3_000,
-    });
+    await vi.waitFor(
+      () => expect(maybeInjectAnnouncementToast).toHaveBeenCalled(),
+      {
+        timeout: 3_000,
+      },
+    );
     const identity = {
       publicKey: "pk_test",
       playerStyle: { colorPalette: ["#1144ff"] },

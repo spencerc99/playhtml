@@ -67,7 +67,9 @@ describe("isWikiArticleUrl", () => {
 
 describe("canonicalWikipediaPath", () => {
   it("gives differently escaped links to one article the same path", () => {
-    expect(canonicalWikipediaPath("/wiki/Orca_%28film%29")).toBe("/wiki/Orca_(film)");
+    expect(canonicalWikipediaPath("/wiki/Orca_%28film%29")).toBe(
+      "/wiki/Orca_(film)",
+    );
     expect(canonicalWikipediaPath("/wiki/Schr\u00f6dinger's_cat")).toBe(
       "/wiki/Schr%C3%B6dinger%27s_cat",
     );

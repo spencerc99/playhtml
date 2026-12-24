@@ -28,8 +28,8 @@ describe("commute identity", () => {
   });
 
   it("lets the public commute use its browser-local identity", () => {
-    expect(createCommuteInitOptions(null, () => "public-line")).not.toHaveProperty(
-      "playerIdentity",
-    );
+    expect(
+      createCommuteInitOptions(null, () => "public-line"),
+    ).not.toHaveProperty("playerIdentity");
   });
 });

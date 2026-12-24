@@ -262,7 +262,9 @@ describe("cursor client with container option", () => {
     move(40);
     document.dispatchEvent(new Event("mouseleave"));
 
-    const cursor = document.querySelector<HTMLElement>(".playhtml-cursor-other");
+    const cursor = document.querySelector<HTMLElement>(
+      ".playhtml-cursor-other",
+    );
     expect(cursor?.style.opacity).toBe("0.3");
   });
 

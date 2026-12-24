@@ -21,7 +21,9 @@ describe("ChatPanel", () => {
     container.remove();
   });
 
-  async function renderPanel(props: Partial<React.ComponentProps<typeof ChatPanel>> = {}) {
+  async function renderPanel(
+    props: Partial<React.ComponentProps<typeof ChatPanel>> = {},
+  ) {
     await act(async () => {
       root.render(
         <ChatPanel
@@ -48,15 +50,27 @@ describe("ChatPanel", () => {
 
   async function type(box: HTMLTextAreaElement, text: string) {
     await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, text);
+      Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        "value",
+      )!.set!.call(box, text);
       box.dispatchEvent(new Event("input", { bubbles: true }));
     });
   }
 
-  async function press(box: HTMLTextAreaElement, key: string, init: KeyboardEventInit = {}) {
+  async function press(
+    box: HTMLTextAreaElement,
+    key: string,
+    init: KeyboardEventInit = {},
+  ) {
     await act(async () => {
       box.dispatchEvent(
-        new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init }),
+        new KeyboardEvent("keydown", {
+          key,
+          bubbles: true,
+          cancelable: true,
+          ...init,
+        }),
       );
     });
   }
@@ -90,7 +104,10 @@ describe("ChatPanel", () => {
 
   it("starts from unsent text and reports changes to it", async () => {
     const onDraftChange = vi.fn();
-    const box = await renderPanel({ initialDraft: "half a tho", onDraftChange });
+    const box = await renderPanel({
+      initialDraft: "half a tho",
+      onDraftChange,
+    });
     expect(box.value).toBe("half a tho");
     expect(box.selectionStart).toBe("half a tho".length);
     await type(box, "half a thought");

@@ -36,8 +36,11 @@ describe("bottles as the page changes", () => {
       onUpdate: () => () => {},
       destroy: () => {},
     } as unknown as PageDataChannel<BottlePageData>;
-    manager = new BottleManager("#4a9a8a", "me", (<T,>() =>
-      channel as unknown as PageDataChannel<T>));
+    manager = new BottleManager(
+      "#4a9a8a",
+      "me",
+      <T>() => channel as unknown as PageDataChannel<T>,
+    );
     manager.init(({ bottles }) => {
       shown = bottles;
     });

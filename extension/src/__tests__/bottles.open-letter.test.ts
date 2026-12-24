@@ -44,8 +44,11 @@ describe("an open letter", () => {
       },
       destroy: () => {},
     } as PageDataChannel<BottlePageData>;
-    manager = new BottleManager("#4a9a8a", "me", (<T,>() =>
-      channel as unknown as PageDataChannel<T>));
+    manager = new BottleManager(
+      "#4a9a8a",
+      "me",
+      <T>() => channel as unknown as PageDataChannel<T>,
+    );
     manager.init(({ bottles }) => {
       shown = bottles;
     });
@@ -114,12 +117,16 @@ describe("an open letter", () => {
     ];
     const container = document.body.appendChild(document.createElement("div"));
     const root = createRoot(container);
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    (
+      globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+    ).IS_REACT_ACT_ENVIRONMENT = true;
     act(() => root.render(createElement(BottleOverlay, { ...props, bottles })));
     act(() => container.querySelector("button")!.click());
     document.getElementById("essay")!.remove();
     act(() =>
-      root.render(createElement(BottleOverlay, { ...props, bottles: [...bottles] })),
+      root.render(
+        createElement(BottleOverlay, { ...props, bottles: [...bottles] }),
+      ),
     );
 
     expect(container.querySelector("button")).not.toBeNull();
