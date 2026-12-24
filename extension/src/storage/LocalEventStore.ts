@@ -219,7 +219,9 @@ function pageStatsKey(domain: string, normalizedUrl: string): string {
 
 // Events usually share a timezone. Keep just the last formatter so a backfill
 // can cross timezones without retaining one formatter per historical zone.
-let dayFormatter: { timezone: string; formatter: Intl.DateTimeFormat } | undefined;
+let dayFormatter:
+  | { timezone: string; formatter: Intl.DateTimeFormat }
+  | undefined;
 
 function localDayKey(timestamp: number, timezone: string): string {
   try {
@@ -3136,11 +3138,14 @@ export class LocalEventStore {
    * Store history the other copy of the extension on this iPhone recorded,
    * marked as uploaded because that copy uploads its own. Most passes bring
    * nothing new, so the aggregates are rebuilt only when something was stored.
+   * That copy's file also holds what it took from here, and those events keep
+   * their own upload state.
    */
   async addSyncedEvents(events: CollectionEvent[]): Promise<CollectionEvent[]> {
     await this.ensureSessionStatsBackfilled();
     const stored = await this.addEvents(
       events.map((event) => ({ ...event, uploaded: true })),
+      { keepHeld: true },
     );
     if (stored.length === 0) return stored;
     await this.rebuildSessionStats();

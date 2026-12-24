@@ -834,6 +834,21 @@ describe("LocalEventStore aggregates", () => {
     expect(await store.finishImport()).toBe(false);
   });
 
+  it("keeps an unsent event pending when the other copy on this device hands it back", async () => {
+    const store = createStore();
+    await store.addEvents([event("mine", "cursor")]);
+
+    expect(
+      await store.addSyncedEvents([
+        event("mine", "cursor"),
+        event("theirs", "cursor"),
+      ]),
+    ).toEqual([expect.objectContaining({ id: "theirs" })]);
+    expect((await store.getPendingEvents(10)).map(({ id }) => id)).toEqual([
+      "mine",
+    ]);
+  });
+
   it("restores active-day counts after a bulk import rebuilds domain stats", async () => {
     const store = createStore();
     const firstDay = Date.parse("2026-07-20T12:00:00-04:00");
