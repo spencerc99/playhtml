@@ -234,7 +234,8 @@ not two. The client sends its first waiting change right away and then at
 most one batch every 50 ms, the same pace as version 1. A `set` that is
 still waiting is replaced by a newer `set` to the same path, unless a later
 waiting operation on that element depends on its order, so a drag sends its
-latest position each interval instead of every step. Waiting changes are
+latest position each interval instead of every step. Waiting `increment`
+operations on the same path are added into one under the same rule. Waiting changes are
 sent at once when the page is hidden or closed. The operations in a frame have consecutive mutation numbers, and
 the server gives them consecutive sequence numbers, so a frame carries only
 the first of each. The server applies a frame's operations one after another

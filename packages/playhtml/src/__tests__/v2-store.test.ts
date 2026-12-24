@@ -562,6 +562,57 @@ describe("V2Store", () => {
     ]);
   });
 
+  it("adds waiting increments to the same field together", () => {
+    type Counter = { count: number; other: number };
+    const snapshot = initialSnapshot();
+    snapshot.state.play.second = { count: 5, other: 0 };
+    const { store } = createStore(new StoreTransport(), snapshot);
+    const sent = [1, 2, 3].map(
+      () =>
+        store.mutate<Counter>("play", "second", (draft) => {
+          draft.count += 1;
+        })[0],
+    );
+    store.mutate<Counter>("play", "second", (draft) => {
+      draft.other = 9;
+    });
+    store.mutate<Counter>("play", "second", (draft) => {
+      draft.count += 2;
+    });
+
+    expect(new Set(sent.map(({ mutationId }) => mutationId)).size).toBe(1);
+    expect(
+      store.getPendingOperations().map(({ operation }) => operation),
+    ).toEqual([
+      expect.objectContaining({ type: "increment", path: ["count"], delta: 5 }),
+      expect.objectContaining({ type: "set", path: ["other"], value: 9 }),
+    ]);
+  });
+
+  it("does not add an increment across a waiting set of the same field", () => {
+    type Counter = { count: number };
+    const snapshot = initialSnapshot();
+    snapshot.state.play.second = { count: 5 };
+    const { store } = createStore(new StoreTransport(), snapshot);
+    store.mutate<Counter>("play", "second", (draft) => {
+      draft.count += 1;
+    });
+    store.mutate<Counter>("play", "second", (draft) => {
+      draft.count = 100;
+    });
+    store.mutate<Counter>("play", "second", (draft) => {
+      draft.count += 1;
+    });
+
+    expect(
+      store.getPendingOperations().map(({ operation }) => operation),
+    ).toEqual([
+      expect.objectContaining({ type: "increment", delta: 1 }),
+      expect.objectContaining({ type: "set", value: 100 }),
+      expect.objectContaining({ type: "increment", delta: 1 }),
+    ]);
+  });
+
   it("does not replace a waiting set when a later write is inside it", () => {
     type Nested = { nested: { a: number } };
     const snapshot = initialSnapshot();

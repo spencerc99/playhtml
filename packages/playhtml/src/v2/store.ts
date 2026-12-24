@@ -480,11 +480,15 @@ export class V2Store {
   private queueOperation(
     operation: ClientOperationMessage["operation"],
   ): ClientOperationMessage {
-    if (operation.type === "set") {
-      const queuedIndex = this.findQueuedSetToReplace(operation);
+    if (operation.type === "set" || operation.type === "increment") {
+      const queuedIndex = this.findQueuedOperationToFold(operation);
       if (queuedIndex !== -1) {
         const queued = this.outgoing[queuedIndex];
-        const replacement = { ...queued, operation };
+        const folded =
+          operation.type === "increment" && queued.operation.type === "increment"
+            ? { ...operation, delta: queued.operation.delta + operation.delta }
+            : operation;
+        const replacement = { ...queued, operation: folded };
         this.outgoing[queuedIndex] = replacement;
         const pendingIndex = this.pending.findIndex(
           (message) => message.mutationId === queued.mutationId,
@@ -508,13 +512,18 @@ export class V2Store {
     return message;
   }
 
-  // Finds a waiting set of the same value that this one can take the place
-  // of. Walking back from the newest waiting operation, sets on other parts of
-  // the element are skipped because their order does not matter; anything
-  // else on the element (a set on an overlapping path, an insert, a remove, a
-  // delete) depends on order, so the search stops there.
-  private findQueuedSetToReplace(
-    operation: Extract<ClientOperationMessage["operation"], { type: "set" }>,
+  // Finds a waiting operation this one can be folded into: a set takes the
+  // place of a waiting set of the same value, and an increment is added to a
+  // waiting increment of the same value. Walking back from the newest waiting
+  // operation, sets and increments on other parts of the element are skipped
+  // because their order does not matter; anything else on the element (a
+  // write to an overlapping path, an insert, a remove, a delete) depends on
+  // order, so the search stops there.
+  private findQueuedOperationToFold(
+    operation: Extract<
+      ClientOperationMessage["operation"],
+      { type: "set" | "increment" }
+    >,
   ): number {
     for (let index = this.outgoing.length - 1; index >= 0; index -= 1) {
       const queued = this.outgoing[index].operation;
@@ -524,8 +533,10 @@ export class V2Store {
       ) {
         continue;
       }
-      if (queued.type !== "set") return -1;
-      if (pathsEqual(queued.path, operation.path)) return index;
+      if (queued.type !== "set" && queued.type !== "increment") return -1;
+      if (pathsEqual(queued.path, operation.path)) {
+        return queued.type === operation.type ? index : -1;
+      }
       if (pathsOverlap(queued.path, operation.path)) return -1;
     }
     return -1;
@@ -535,7 +546,8 @@ export class V2Store {
   // input event share a message, then at most one message per
   // UPDATE_SEND_INTERVAL_MS. A set that is still waiting is replaced by a
   // newer set of the same value, so a drag sends its latest position each
-  // interval rather than every step.
+  // interval rather than every step. Waiting increments of the same value
+  // are added together.
   private scheduleOutgoingFlush(): void {
     if (this.outgoing.length === 0 || this.outgoingFlushScheduled) return;
     this.outgoingFlushScheduled = true;
