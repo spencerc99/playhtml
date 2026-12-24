@@ -2673,7 +2673,6 @@ export class LocalEventStore {
     for (const target of targets) {
       if (
         !target.id ||
-        !/^https?:\/\//.test(target.url) ||
         !Number.isFinite(target.startTs) ||
         !Number.isFinite(target.endTs) ||
         target.endTs < target.startTs

@@ -1069,6 +1069,31 @@ describe("LocalEventStore walking record events", () => {
     expect((await store.getScreenTime(after)).sessions).toEqual([]);
   });
 
+  it("restores trails from the other pages when one was a local file", async () => {
+    const store = createStore();
+    const move = (id: string, ts: number, url: string, x: number) => ({
+      ...event(id, "cursor"),
+      ts,
+      data: { event: "move", x, y: 0.5 },
+      meta: { ...event(id, "cursor").meta, url },
+      normalizedUrl: undefined,
+    });
+    const file = "file:///home/me/Book.html";
+    const page = "https://example.com/page";
+    await store.addEvents([
+      move("file-a", 1_000, file, 0.1),
+      move("file-b", 1_500, file, 0.6),
+      move("page-a", 5_000, page, 0.2),
+      move("page-b", 5_500, page, 0.8),
+    ]);
+
+    const movement = await store.getWalkingRecordMovement([
+      { id: "file", url: file, startTs: 1_000, endTs: 2_000 },
+      { id: "page", url: page, startTs: 5_000, endTs: 6_000 },
+    ]);
+    expect(movement.traces.map(({ paths }) => paths.length)).toEqual([1, 1]);
+  });
+
   it("compresses interaction events into active browsing windows", async () => {
     const store = createStore();
     await store.addEvents([
