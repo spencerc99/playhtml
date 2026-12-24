@@ -32,7 +32,7 @@ function rollIcon(base: string, mark: string): string {
 export const quarantineTapeExperiment: SocialExperiment = {
   id: "quarantine-tape",
   flag: "QUARANTINE_TAPE",
-  async init(deps: GlobalFeatureDeps) {
+  init(deps: GlobalFeatureDeps) {
     const manager = new QuarantineTapeManager(deps.playerPid);
 
     deps.inventory.register({
@@ -62,7 +62,7 @@ export const quarantineTapeExperiment: SocialExperiment = {
       manager.setEquipped(type);
     });
 
-    const cleanupOverlay = await manager.init();
+    const cleanupOverlay = manager.init();
 
     return () => {
       off();

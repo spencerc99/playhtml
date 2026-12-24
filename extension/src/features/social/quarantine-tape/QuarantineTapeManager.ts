@@ -52,7 +52,7 @@ export class QuarantineTapeManager {
     this.playerPid = playerPid;
   }
 
-  async init(): Promise<() => void> {
+  init(): () => void {
     const { host, shadow } = injectShadow({
       hostId: "we-were-online-quarantine-tape",
       hostStyle: "position:fixed;inset:0;pointer-events:none;z-index:2147483644;",
@@ -83,14 +83,24 @@ export class QuarantineTapeManager {
     window.addEventListener("dragstart", this.onDragStart);
     window.addEventListener("resize", this.onResize);
 
-    // Seed from the worker's verdict (fetched once — the worker is the store,
-    // there's no live channel; the local array is the session source of truth).
-    const strips = await getVerdict(location.href);
-    if (this.destroyed) return () => {};
-    this.strips = strips;
-    this.renderStrips();
+    // Not awaited: the satchel and the other experiments start after this one,
+    // and must not wait for a slow worker.
+    void this.loadStrips();
 
     return () => this.destroy();
+  }
+
+  /**
+   * Seed from the worker's verdict (fetched once — the worker is the store,
+   * there's no live channel; the local array is the session source of truth).
+   */
+  private async loadStrips() {
+    const stored = await getVerdict(location.href);
+    if (this.destroyed) return;
+    // Keep strips laid while the verdict was on its way.
+    const laidHere = this.strips.filter((s) => !stored.some((t) => t.id === s.id));
+    this.strips = [...stored, ...laidHere];
+    this.renderStrips();
   }
 
   /** Called by the registry adapter when a quarantine-tape item is armed/disarmed. */
@@ -299,10 +309,11 @@ export class QuarantineTapeManager {
 
     const idx = this.strips.findIndex((s) => s.id === tempId);
     if (idx === -1) return; // removed while in flight
-    if (server) {
+    if (server && !this.strips.some((s) => s.id === server.id)) {
       this.strips[idx] = server; // swap temp id for the server record
     } else {
-      this.strips.splice(idx, 1); // failure — undo the optimistic strip
+      // Failed, so undo the optimistic strip; or the verdict already brought it.
+      this.strips.splice(idx, 1);
     }
     this.renderStrips();
   }
