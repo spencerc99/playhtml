@@ -1,4 +1,4 @@
-// ABOUTME: Tests the portrait page's numbers for a chosen day.
+// ABOUTME: Tests the portrait page's numbers for a chosen day and what it shows when a range won't load.
 // ABOUTME: Runs the real entrypoint against a fake background, without the animated canvas.
 
 import React, { act } from "react";
@@ -82,5 +82,17 @@ describe("portrait page", () => {
     }));
     expect(root.textContent).toContain("3 min");
     expect(root.textContent).toContain("3pages");
+  });
+
+  it("says a range is too big instead of keeping the last trails", async () => {
+    await open(() =>
+      Promise.reject(
+        new Error("Message exceeded maximum allowed size of 64MiB."),
+      ),
+    );
+    expect(root.querySelector('[role="alert"]')?.textContent).toContain(
+      "pick fewer days",
+    );
+    expect(root.querySelector("[data-canvas]")?.textContent).toBe("0");
   });
 });

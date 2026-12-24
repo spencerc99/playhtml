@@ -65,14 +65,17 @@ const PortraitPage = () => {
           options,
         });
         if (!isCurrent()) return;
-        setEvents((res?.events ?? []) as CollectionEvent[]);
+        if (!res?.success) throw new Error("GET_ALL_EVENTS failed");
+        setEvents((res.events ?? []) as CollectionEvent[]);
       } catch (err) {
         if (!isCurrent()) return;
+        // The trails on screen belong to an earlier selection.
+        setEvents([]);
         const msg = err instanceof Error ? err.message : String(err);
         if (msg.includes("64MiB") || msg.includes("maximum allowed size")) {
-          setError("Too much data to load at once. Try clearing old events.");
+          setError("too much to show at once. pick fewer days.");
         } else {
-          setError(msg || "Failed to load local events");
+          setError("couldn't load your trails");
         }
         console.error("Error loading local events:", err);
       } finally {
@@ -333,6 +336,26 @@ const PortraitPage = () => {
               {cardMinimized ? "show portrait" : "hide"}
             </button>
           </div>
+        </div>
+      )}
+
+      {error && !loading && (
+        <div
+          role="alert"
+          style={{
+            position: "absolute",
+            top: "45%",
+            left: 0,
+            right: 0,
+            zIndex: 100,
+            textAlign: "center",
+            pointerEvents: "none",
+            fontFamily: "'Martian Mono', monospace",
+            fontSize: "12px",
+            color: "var(--text-muted)",
+          }}
+        >
+          {error}
         </div>
       )}
 
