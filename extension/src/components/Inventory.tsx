@@ -184,7 +184,7 @@ export function Inventory({
             background: "none",
             border: "none",
             fontSize: "12px",
-            color: "#6b7280",
+            color: "var(--wwo-text-muted, #6b7280)",
             cursor: "pointer",
             padding: 0,
             marginBottom: "8px",
@@ -199,7 +199,7 @@ export function Inventory({
             justifyContent: "space-between",
           }}
         >
-          <h1 style={{ margin: 0, fontSize: "18px", color: "#1f2937" }}>
+          <h1 style={{ margin: 0, fontSize: "18px", color: "var(--wwo-text, #1f2937)" }}>
             Inventory ({inventory.totalItems})
           </h1>
 
@@ -229,7 +229,7 @@ export function Inventory({
             style={{
               textAlign: "center",
               padding: "40px 20px",
-              color: "#6b7280",
+              color: "var(--wwo-text-muted, #6b7280)",
               fontSize: "14px",
             }}
           >
@@ -248,8 +248,8 @@ export function Inventory({
               <div
                 key={item.id}
                 style={{
-                  background: "#f9fafb",
-                  border: "1px solid #e5e7eb",
+                  background: "var(--wwo-surface, #f9fafb)",
+                  border: "1px solid var(--wwo-border, #e5e7eb)",
                   borderRadius: "8px",
                   padding: "8px",
                   fontSize: "11px",
@@ -293,7 +293,7 @@ export function Inventory({
                         maxWidth: "100px",
                         maxHeight: "60px",
                         borderRadius: "4px",
-                        border: "1px solid #e5e7eb",
+                        border: "1px solid var(--wwo-border, #e5e7eb)",
                         display: "flex",
                         alignItems: "center",
                         justifyContent: "center",
@@ -318,7 +318,7 @@ export function Inventory({
                       style={{
                         fontWeight: "bold",
                         fontSize: "12px",
-                        color: "#1f2937",
+                        color: "var(--wwo-text, #1f2937)",
                         marginBottom: "2px",
                         lineHeight: "1.2",
                       }}
@@ -329,7 +329,7 @@ export function Inventory({
                     </div>
                     <div
                       style={{
-                        color: "#6b7280",
+                        color: "var(--wwo-text-muted, #6b7280)",
                         fontSize: "10px",
                         marginBottom: "6px",
                         lineHeight: "1.2",
@@ -388,7 +388,7 @@ export function Inventory({
                         ×
                       </button>
                     </div>
-                    <span style={{ color: "#9ca3af", fontSize: "9px" }}>
+                    <span style={{ color: "var(--wwo-text-muted, #9ca3af)", fontSize: "9px" }}>
                       {new Date(item.collectedAt).toLocaleDateString()}
                     </span>
                   </div>
@@ -403,9 +403,9 @@ export function Inventory({
         style={{
           marginTop: "16px",
           paddingTop: "16px",
-          borderTop: "1px solid #e5e7eb",
+          borderTop: "1px solid var(--wwo-border, #e5e7eb)",
           fontSize: "10px",
-          color: "#9ca3af",
+          color: "var(--wwo-text-muted, #9ca3af)",
           textAlign: "center",
         }}
       >

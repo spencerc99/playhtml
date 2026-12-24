@@ -23,7 +23,7 @@ export const COLLAGE_PIECE_TOOL_STYLES = `
     border: 1px solid color-mix(in srgb, var(--c-ink) 20%, transparent);
     border-radius: 4px;
     background: var(--c-surface);
-    box-shadow: 0 4px 14px color-mix(in srgb, var(--c-ink) 18%, transparent);
+    box-shadow: 0 4px 14px color-mix(in srgb, var(--c-shade, var(--c-ink)) 18%, transparent);
     /* Only the buttons take the pointer; the gaps belong to the frame. */
     pointer-events: none;
   }
@@ -70,9 +70,9 @@ export const COLLAGE_PIECE_TOOL_STYLES = `
   }
 
   .collage-glyph--danger:hover:not(:disabled) {
-    border-color: rgba(196, 114, 78, 0.6);
-    background: rgba(196, 114, 78, 0.12);
-    color: #a2542f;
+    border-color: color-mix(in srgb, var(--wwo-accent-rust, #c4724e) 60%, transparent);
+    background: color-mix(in srgb, var(--wwo-accent-rust, #c4724e) 12%, transparent);
+    color: var(--wwo-error-text, #a2542f);
   }
 
   .collage-handle {
@@ -148,7 +148,7 @@ export const COLLAGE_PIECE_TOOL_STYLES = `
     border: 1px solid color-mix(in srgb, var(--c-ink) 20%, transparent);
     border-radius: 4px;
     background: var(--c-surface);
-    box-shadow: 0 4px 14px color-mix(in srgb, var(--c-ink) 18%, transparent);
+    box-shadow: 0 4px 14px color-mix(in srgb, var(--c-shade, var(--c-ink)) 18%, transparent);
     white-space: nowrap;
   }
 

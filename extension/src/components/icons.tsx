@@ -1,9 +1,9 @@
 // ABOUTME: Shared SVG icon components for collector types and cursor preview
 // ABOUTME: All icons parameterize size; cursor also accepts a color prop
 
-const TEXT_COLOR = "#3d3833";
-const SURFACE_COLOR = "#efe9df";
-const SCROLLBAR_TRACK = "#b5aea5";
+const TEXT_COLOR = "var(--wwo-text, #3d3833)";
+const SURFACE_COLOR = "var(--wwo-surface-hover, #efe9df)";
+const SCROLLBAR_TRACK = "var(--wwo-text-faint, #b5aea5)";
 
 interface SizeProps {
   size?: number;

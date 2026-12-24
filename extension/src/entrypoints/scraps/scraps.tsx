@@ -11,12 +11,15 @@ import "@fontsource/atkinson-hyperlegible/latin-700.css";
 import "@fontsource/lora/latin-400-italic.css";
 import "@fontsource/lora/latin-600.css";
 import "@fontsource/lora/latin-700.css";
+import "./scraps.scss";
 import { groupPhotoEncounters } from "@movement/utils/scrapPhotoGroups";
 import { ExtensionPageNav } from "../../components/ExtensionPageNav";
+import { useDarkMode } from "../../utils/useDarkMode";
 import {
   canonicalScrapKey,
   COLLAGE_STYLES,
   ScrapCollage,
+  ScrapGroundContext,
   type ScrapItem,
 } from "@movement/components/ScrapCollage";
 import { toScrapItem, type ScrapRecord } from "./scrapItems";
@@ -35,6 +38,7 @@ import {
   keepCollageImages,
   serveLocalScrapImages,
 } from "./localScrapImages";
+import { followTheme } from "../../utils/theme";
 
 serveLocalScrapImages();
 
@@ -65,7 +69,7 @@ const centeredMessageStyle: React.CSSProperties = {
   alignItems: "center",
   justifyContent: "center",
   padding: 24,
-  color: "#827a72",
+  color: "var(--wwo-text-muted, #827a72)",
   fontFamily: '"Martian Mono", monospace',
   fontSize: 11,
   letterSpacing: "0.02em",
@@ -143,6 +147,7 @@ export function ScrapsPage() {
     typeof import("./CreateMode") | null
   >(null);
   const [createError, setCreateError] = useState(false);
+  const dark = useDarkMode();
   const seed = useMemo(() => Math.floor(Date.now() / 86_400_000), []);
   const collagesFeature = useSettledFeatureState("SCRAP_COLLAGES");
   const canCreate = collagesFeature?.enabled ?? false;
@@ -491,8 +496,8 @@ export function ScrapsPage() {
         position: "relative",
         width: "100vw",
         overflow: "hidden",
-        background: "#faf9f6",
-        color: "#3d3833",
+        background: "var(--wwo-bg, #faf9f6)",
+        color: "var(--wwo-text, #3d3833)",
       }}
     >
       {canCreate && <style>{COLLAGE_STYLES}</style>}
@@ -512,38 +517,38 @@ export function ScrapsPage() {
       <style>{`
         .collage-chip {
           padding: 3px 7px;
-          border: 1px solid rgba(61, 56, 51, 0.18);
+          border: 1px solid color-mix(in srgb, var(--wwo-ink, #3d3833) 18%, transparent);
           border-radius: 3px;
           background: transparent;
-          color: #827a72;
+          color: var(--wwo-text-muted, #827a72);
           font-family: "Martian Mono", monospace;
           font-size: 9px;
           letter-spacing: 0.03em;
           cursor: pointer;
         }
         .collage-chip:hover {
-          border-color: rgba(61, 56, 51, 0.35);
-          color: #3d3833;
+          border-color: color-mix(in srgb, var(--wwo-ink, #3d3833) 35%, transparent);
+          color: var(--wwo-text, #3d3833);
         }
         .collage-chip--active {
-          background: rgba(61, 56, 51, 0.08);
-          border-color: rgba(61, 56, 51, 0.4);
-          color: #3d3833;
+          background: color-mix(in srgb, var(--wwo-ink, #3d3833) 8%, transparent);
+          border-color: color-mix(in srgb, var(--wwo-ink, #3d3833) 40%, transparent);
+          color: var(--wwo-text, #3d3833);
         }
         .collage-mode-switch {
           display: inline-flex;
           gap: 3px;
           padding: 3px;
-          border: 1px solid rgba(61, 56, 51, 0.16);
+          border: 1px solid color-mix(in srgb, var(--wwo-ink, #3d3833) 16%, transparent);
           border-radius: 4px;
-          background: rgba(245, 240, 232, 0.9);
+          background: color-mix(in srgb, var(--wwo-surface, #f5f0e8) 90%, transparent);
         }
         /* The visible height, so on a phone nothing sits under the browser's
            own toolbar; browsers without dynamic units keep the plain one. */
         .scraps-page { height: 100vh; height: 100dvh; }
         .scraps-heading { top: 14px; width: min(520px, calc(100vw - 320px)); }
         .scraps-stage { inset: 64px 0 0; }
-        .scraps-history-error { position: absolute; top: 80px; right: 16px; z-index: 5; color: #827a72; font-size: 11px; }
+        .scraps-history-error { position: absolute; top: 80px; right: 16px; z-index: 5; color: var(--wwo-text-muted, #827a72); font-size: 11px; }
         @media (max-width: 620px) {
           .scraps-heading { top: 48px; width: calc(100vw - 32px); }
           .scraps-stage { inset: 104px 0 0; }
@@ -566,7 +571,7 @@ export function ScrapsPage() {
         <h1
           style={{
             margin: 0,
-            color: "#3d3833",
+            color: "var(--wwo-text, #3d3833)",
             fontFamily: '"Martian Mono", monospace',
             fontSize: 15,
             fontWeight: 500,
@@ -578,7 +583,7 @@ export function ScrapsPage() {
         <p
           style={{
             margin: "5px 0 0",
-            color: "#827a72",
+            color: "var(--wwo-text-muted, #827a72)",
             fontFamily: '"Martian Mono", monospace',
             fontSize: 9,
             letterSpacing: "0.02em",
@@ -617,29 +622,31 @@ export function ScrapsPage() {
             zIndex: 2,
           }}
         >
-          <ScrapCollage
-            items={items}
-            seed={seed}
-            showKindFilter={true}
-            onDeleteScraps={archiveComplete ? deleteScraps : undefined}
-            meaningScore={meaning.scoreFor}
-            onSearchChange={
-              meaning.supported ? meaning.onSearchChange : undefined
-            }
-            onExportDrift={async (arrangement) => {
-              const { exportDrift } = await import("./driftExport");
-              return exportDrift(arrangement);
-            }}
-            searchTools={
-              meaning.supported ? (
-                <MeaningSearchControl
-                  status={meaning.status}
-                  onEnable={meaning.enable}
-                  onRemove={() => void meaning.remove()}
-                />
-              ) : undefined
-            }
-          />
+          <ScrapGroundContext.Provider value={dark ? "dark" : "paper"}>
+            <ScrapCollage
+              items={items}
+              seed={seed}
+              showKindFilter={true}
+              onDeleteScraps={archiveComplete ? deleteScraps : undefined}
+              meaningScore={meaning.scoreFor}
+              onSearchChange={
+                meaning.supported ? meaning.onSearchChange : undefined
+              }
+              onExportDrift={async (arrangement) => {
+                const { exportDrift } = await import("./driftExport");
+                return exportDrift(arrangement);
+              }}
+              searchTools={
+                meaning.supported ? (
+                  <MeaningSearchControl
+                    status={meaning.status}
+                    onEnable={meaning.enable}
+                    onRemove={() => void meaning.remove()}
+                  />
+                ) : undefined
+              }
+            />
+          </ScrapGroundContext.Provider>
         </div>
       )}
 
@@ -709,6 +716,8 @@ export function ScrapsPage() {
     </main>
   );
 }
+
+followTheme();
 
 const container = document.getElementById("root");
 if (container) {
