@@ -66,7 +66,7 @@ const supabaseStub = {
                       data:
                         persistedRow.document === null
                           ? null
-                          : { document: persistedRow.document },
+                          : { document: persistedRow.document, version: "1" },
                       error: null,
                     };
                   },
@@ -76,10 +76,13 @@ const supabaseStub = {
           },
         };
       },
-      async upsert(row: { name: string; document: string }) {
-        upsertCalls.push(row);
-        persistedRow.document = row.document;
-        return { error: null };
+      upsert(row: { name: string; document: string }) {
+        const single = async () => {
+          upsertCalls.push(row);
+          persistedRow.document = row.document;
+          return { data: { version: "1" }, error: null };
+        };
+        return { select: () => ({ single }) };
       },
     };
   },
