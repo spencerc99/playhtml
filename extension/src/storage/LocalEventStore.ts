@@ -3675,17 +3675,22 @@ export class LocalEventStore {
     await this.readEvents((store) => {
       const index = store.index("canonicalScrapKey");
       for (const src of srcs) {
-        // One identity can cover several addresses (resized or cache-busted
-        // copies), so each match is checked for this exact one.
-        const request = index.openCursor(
-          encounterKeyRange(canonicalImageKey(src)),
-        );
-        request.onsuccess = () => {
-          const cursor = request.result;
-          if (!cursor || !missing.has(src)) return;
-          settle(cursor.value as StoredCollectionEvent);
-          cursor.continue();
-        };
+        // Older versions left the whole query string out of the identity.
+        const identities = new Set([
+          canonicalImageKey(src),
+          src.replace(/[?#].*$/, ""),
+        ]);
+        for (const identity of identities) {
+          // One identity can cover several addresses (resized or cache-busted
+          // copies), so each match is checked for this exact one.
+          const request = index.openCursor(encounterKeyRange(identity));
+          request.onsuccess = () => {
+            const cursor = request.result;
+            if (!cursor || !missing.has(src)) return;
+            settle(cursor.value as StoredCollectionEvent);
+            cursor.continue();
+          };
+        }
       }
     });
     if (missing.size > 0) {
