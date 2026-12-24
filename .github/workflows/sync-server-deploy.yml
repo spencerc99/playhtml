@@ -1,0 +1,146 @@
+# ABOUTME: Deploys the production sync server from main, only when started by hand.
+# ABOUTME: Can also roll the server back to an earlier version.
+
+name: Sync Server Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      rollback_to:
+        description: "Leave empty to deploy main. To roll back, paste a version ID from an earlier run's summary."
+        type: string
+        required: false
+
+run-name: ${{ inputs.rollback_to && format('Roll back sync server to {0}', inputs.rollback_to) || 'Deploy sync server' }}
+
+concurrency:
+  group: sync-server-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  WRANGLER_CONFIG: partykit/wrangler.jsonc
+  ROLLBACK_TO: ${{ inputs.rollback_to }}
+
+jobs:
+  deploy:
+    name: ${{ inputs.rollback_to && 'Roll back' || 'Deploy' }} sync server
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Check inputs
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Run this workflow from main, not $GITHUB_REF_NAME."
+            exit 1
+          fi
+          if [ -n "$ROLLBACK_TO" ] && ! [[ "$ROLLBACK_TO" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]; then
+            echo "::error::rollback_to must be a full version ID, such as 4b06c42c-1b65-4970-a73f-d967dc75d8e9."
+            exit 1
+          fi
+
+      # The branch rather than the run's own commit, so re-running an old run
+      # can't put old code back on production.
+      - name: Checkout main
+        uses: actions/checkout@v6
+        with:
+          ref: main
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.13
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      # The server is bundled with the built copy of this package.
+      - name: Build common package
+        run: bun run --cwd packages/common build
+
+      - name: Check server types
+        if: ${{ !inputs.rollback_to }}
+        run: bun run check:partykit
+
+      - name: Test server
+        if: ${{ !inputs.rollback_to }}
+        run: bun run test:partykit
+
+      - name: Record the live version
+        id: before
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          status="$(bunx wrangler deployments status --json --config "$WRANGLER_CONFIG")"
+          version="$(jq -er '.versions | max_by(.percentage) | .version_id' <<<"$status")"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Live version before this run: $version"
+
+      - name: Deploy
+        id: deploy
+        if: ${{ !inputs.rollback_to }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: bun run deploy-server --message "main at $(git rev-parse --short HEAD)"
+
+      - name: Roll back
+        id: rollback
+        if: ${{ inputs.rollback_to }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: bunx wrangler rollback "$ROLLBACK_TO" --config "$WRANGLER_CONFIG" --message "Rollback from GitHub Actions"
+
+      # Also runs after a failed deploy, which can still have replaced the live
+      # version (for example, when only the custom domain step failed).
+      - name: Check the live server
+        id: health
+        if: ${{ !cancelled() && steps.before.outcome == 'success' }}
+        env:
+          PARTYKIT_HOST: api.playhtml.fun
+        run: |
+          # Give the new version time to reach every Cloudflare location.
+          sleep 15
+          bun run smoke:partykit:deploy-check
+
+      - name: Write summary
+        if: ${{ always() && steps.before.outcome == 'success' }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          BEFORE: ${{ steps.before.outputs.version }}
+          HEALTH: ${{ steps.health.outcome }}
+        run: |
+          status="$(bunx wrangler deployments status --json --config "$WRANGLER_CONFIG" || true)"
+          after="$(jq -r '.versions | max_by(.percentage) | .version_id // empty' <<<"$status" || true)"
+          after="${after:-unknown}"
+          {
+            echo "| | |"
+            echo "| --- | --- |"
+            echo "| Live version now | \`$after\` |"
+            echo "| Live version before | \`$BEFORE\` |"
+            if [ -z "$ROLLBACK_TO" ]; then
+              echo "| Commit | $(git log -1 --format=%h) |"
+            fi
+            echo "| Health check | $HEALTH |"
+            echo
+            if [ "$after" = "$BEFORE" ]; then
+              echo "The live version did not change."
+            else
+              echo "To undo this, run this workflow again with \`rollback_to\` set to:"
+              echo
+              echo '```'
+              echo "$BEFORE"
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

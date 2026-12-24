@@ -97,6 +97,7 @@
     "smoke:partykit:stale-compaction": "cd smoke-tests && bun run test:partykit:stale-compaction",
     "smoke:partykit:emergency": "cd smoke-tests && bun run test:partykit:emergency",
     "smoke:partykit:transient": "cd smoke-tests && bun run test:partykit:transient",
+    "smoke:partykit:deploy-check": "cd smoke-tests && bun run test:partykit:deploy-check",
     "smoke:partykit:soak": "cd smoke-tests && bun run test:partykit:soak",
     "smoke:partykit:presence-local": "node smoke-tests/partykit/local-presence-smoke.mjs",
     "smoke:partykit:presence-cursor": "cd smoke-tests && bun run test:partykit:presence-cursor",
