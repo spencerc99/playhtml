@@ -129,7 +129,7 @@ export default defineContentScript({
           }
 
           // Initialize extension features
-          this.setupPresenceDetection();
+          void this.startCollaboration();
 
           if (await isFeatureEnabled("PAGE_COLLECTION")) {
             // Check if this is a new site discovery
@@ -1246,6 +1246,24 @@ export default defineContentScript({
         emit(); // read initial value
       }
 
+      // Someone can leave and come back while the first setup is still waiting
+      // (native playhtml detection alone takes 1.5s). Setups run one after
+      // another, each clearing what the last one built, so the page never ends
+      // up with two pills, chats, or lobby sockets.
+      private collaborationSetup: Promise<void> = Promise.resolve();
+
+      private startCollaboration(): Promise<void> {
+        this.collaborationSetup = this.collaborationSetup.then(async () => {
+          this.teardown();
+          try {
+            await this.setupPresenceDetection();
+          } catch (error) {
+            console.error("[we-were-online] presence setup failed:", error);
+          }
+        });
+        return this.collaborationSetup;
+      }
+
       // Release the collaborative-feature resources this instance owns (custom
       // site presence-room socket + listeners, emote wheel, global features) so
       // they don't leak across page navigation or extension invalidation. Safe
@@ -1271,7 +1289,7 @@ export default defineContentScript({
       // by teardown, so re-running rebuilds exactly what was released.
       async reinitCollaboration() {
         if (!this.isInitialized) return;
-        await this.setupPresenceDetection();
+        await this.startCollaboration();
       }
     }
 

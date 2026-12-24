@@ -126,6 +126,31 @@ describe("Wikipedia launch contract", () => {
   const pageTransition = (type: string) =>
     window.dispatchEvent(new PageTransitionEvent(type, { persisted: true }));
 
+  // Runs first: scripts started by other tests would also answer pageshow.
+  it("runs once after leaving and returning during startup", async () => {
+    let running = 0;
+    initWikipedia.mockImplementation(async () => {
+      running += 1;
+      return () => {
+        running -= 1;
+      };
+    });
+    const contentScript = (await import("../entrypoints/content")).default as {
+      main: () => void;
+    };
+    contentScript.main();
+    // Still waiting for a possible native playhtml when the person leaves.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(initWikipedia).not.toHaveBeenCalled();
+    pageTransition("pagehide");
+    pageTransition("pageshow");
+
+    await vi.waitFor(() => expect(initWikipedia).toHaveBeenCalledTimes(2), {
+      timeout: 3_000,
+    });
+    expect(running).toBe(1);
+  });
+
   it("initializes Wikipedia when COPRESENCE experiment access is unavailable", async () => {
     expect(window.location.hostname).toBe("en.wikipedia.org");
 
