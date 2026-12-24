@@ -19,6 +19,9 @@ import { makeTrails } from "./makeTrails";
 import { usePanZoom } from "./usePanZoom";
 import "./every-trail.css";
 
+/** Below this the controls start closed, as in every-trail.css. */
+const NARROW_PX = 800;
+
 const PAPER = "#faf7f2";
 const MAX_REAL_EVENTS = 100_000;
 const PICTURE_SCALE = 2;
@@ -340,104 +343,107 @@ function EveryTrail() {
             {source === "real" && real.status && <p>{real.status}</p>}
           </header>
 
-          <form className="panel" onSubmit={(event) => event.preventDefault()}>
-            <Choice
-              label="trails"
-              options={CHOICES.source}
-              value={source}
-              onChange={(source) => change({ source })}
-            />
-            {source === "made up" && (
-              <Slider
-                label="how many"
-                min={100}
-                max={30_000}
-                curved
-                value={controls.trails}
-                onChange={(trails) => change({ trails })}
-              />
-            )}
-            <Slider
-              label="moving at once"
-              min={1}
-              max={3000}
-              curved
-              value={controls.moving}
-              onChange={(moving) => change({ moving })}
-            />
-            {source !== "live" && (
-              <Slider
-                label="speed"
-                min={0}
-                max={5}
-                step={0.1}
-                value={controls.speed}
-                onChange={(speed) => change({ speed })}
-              />
-            )}
-            <Slider
-              label="line width"
-              min={1}
-              max={12}
-              step={0.5}
-              value={controls.stroke}
-              onChange={(stroke) => change({ stroke })}
-            />
-            <Slider
-              label="screens wide"
-              min={1}
-              max={8}
-              value={controls.screens}
-              onChange={(screens) => change({ screens })}
-            />
-            <Choice
-              label="look"
-              options={CHOICES.style}
-              names={{ monochrome: "ink" }}
-              value={controls.style}
-              onChange={(style) => change({ style })}
-            />
-            <Choice
-              label="drawn with"
-              options={CHOICES.drawnBy}
-              value={controls.drawnBy}
-              onChange={(drawnBy) => change({ drawnBy })}
-            />
-            {source !== "live" && usesGpu && (
+          <details className="panel" open={window.innerWidth > NARROW_PX}>
+            <summary>controls</summary>
+            <form onSubmit={(event) => event.preventDefault()}>
               <Choice
-                label="page starts"
-                options={CHOICES.start}
-                value={controls.start}
-                onChange={(start) => change({ start })}
+                label="trails"
+                options={CHOICES.source}
+                value={source}
+                onChange={(source) => change({ source })}
               />
-            )}
-            <label className="row">
-              <span>follow a cursor</span>
-              <input
-                type="checkbox"
-                checked={follow}
-                onChange={(event) => change({ follow: event.target.checked })}
+              {source === "made up" && (
+                <Slider
+                  label="how many"
+                  min={100}
+                  max={30_000}
+                  curved
+                  value={controls.trails}
+                  onChange={(trails) => change({ trails })}
+                />
+              )}
+              <Slider
+                label="moving at once"
+                min={1}
+                max={3000}
+                curved
+                value={controls.moving}
+                onChange={(moving) => change({ moving })}
               />
-            </label>
-            <div className="row buttons">
-              <button type="button" onClick={reset} disabled={follow}>
-                whole canvas
-              </button>
-              <button
-                type="button"
-                disabled={!usesGpu}
-                onClick={() => {
-                  const picture = handleRef.current?.snapshot(
-                    window.innerWidth * PICTURE_SCALE,
-                    window.innerHeight * PICTURE_SCALE,
-                  );
-                  if (picture) savePicture(picture);
-                }}
-              >
-                save picture
-              </button>
-            </div>
-          </form>
+              {source !== "live" && (
+                <Slider
+                  label="speed"
+                  min={0}
+                  max={5}
+                  step={0.1}
+                  value={controls.speed}
+                  onChange={(speed) => change({ speed })}
+                />
+              )}
+              <Slider
+                label="line width"
+                min={1}
+                max={12}
+                step={0.5}
+                value={controls.stroke}
+                onChange={(stroke) => change({ stroke })}
+              />
+              <Slider
+                label="screens wide"
+                min={1}
+                max={8}
+                value={controls.screens}
+                onChange={(screens) => change({ screens })}
+              />
+              <Choice
+                label="look"
+                options={CHOICES.style}
+                names={{ monochrome: "ink" }}
+                value={controls.style}
+                onChange={(style) => change({ style })}
+              />
+              <Choice
+                label="drawn with"
+                options={CHOICES.drawnBy}
+                value={controls.drawnBy}
+                onChange={(drawnBy) => change({ drawnBy })}
+              />
+              {source !== "live" && usesGpu && (
+                <Choice
+                  label="page starts"
+                  options={CHOICES.start}
+                  value={controls.start}
+                  onChange={(start) => change({ start })}
+                />
+              )}
+              <label className="row">
+                <span>follow a cursor</span>
+                <input
+                  type="checkbox"
+                  checked={follow}
+                  onChange={(event) => change({ follow: event.target.checked })}
+                />
+              </label>
+              <div className="row buttons">
+                <button type="button" onClick={reset} disabled={follow}>
+                  whole canvas
+                </button>
+                <button
+                  type="button"
+                  disabled={!usesGpu}
+                  onClick={() => {
+                    const picture = handleRef.current?.snapshot(
+                      window.innerWidth * PICTURE_SCALE,
+                      window.innerHeight * PICTURE_SCALE,
+                    );
+                    if (picture) savePicture(picture);
+                  }}
+                >
+                  save picture
+                </button>
+              </div>
+            </form>
+          </details>
         </>
       )}
     </>

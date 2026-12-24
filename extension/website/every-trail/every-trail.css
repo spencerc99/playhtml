@@ -25,6 +25,7 @@ body {
   position: fixed;
   top: 16px;
   left: 20px;
+  right: 20px;
   pointer-events: none;
 }
 
@@ -41,7 +42,7 @@ body {
 
 .heading p {
   margin: 0;
-  white-space: pre;
+  white-space: pre-wrap;
   font-variant-numeric: tabular-nums;
 }
 
@@ -51,11 +52,29 @@ body {
   right: 16px;
   box-sizing: border-box;
   width: min(300px, calc(100vw - 32px));
-  padding: 14px 16px;
-  display: grid;
-  gap: 8px;
   background: #f5f0e8;
   border: 1px solid #e0dbd4;
+}
+
+.panel:not([open]) {
+  width: fit-content;
+}
+
+.panel summary {
+  padding: 8px 16px;
+  cursor: pointer;
+}
+
+.panel form {
+  padding: 0 16px 14px;
+  display: grid;
+  gap: 8px;
+}
+
+@media (max-width: 800px) {
+  .panel {
+    top: 72px;
+  }
 }
 
 .row {
