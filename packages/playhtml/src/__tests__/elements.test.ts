@@ -424,6 +424,254 @@ describe("ElementHandler", () => {
   });
 });
 
+describe("local data defaults", () => {
+  it("gives each element sharing an initializer its own local data", () => {
+    const onMountOnlyValue = document.createElement("canvas");
+    const defaultLocalData = { open: false, ids: [], canvas: onMountOnlyValue };
+    const [first, second] = [0, 1].map(
+      () =>
+        new ElementHandler({
+          element: document.createElement("div"),
+          defaultData: {},
+          defaultLocalData,
+          onChange: vi.fn(),
+          onAwarenessChange: vi.fn(),
+        } as unknown as ElementData),
+    );
+
+    first.setLocalData((draft: any) => {
+      draft.open = true;
+      draft.ids.push("a");
+    });
+
+    expect(first.localData).toMatchObject({ open: true, ids: ["a"] });
+    expect(second.localData).toMatchObject({ open: false, ids: [] });
+    expect(second.localData.canvas).toBe(onMountOnlyValue);
+  });
+});
+
+describe("drags, clicks and taps", () => {
+  let element: HTMLElement;
+  let onDrag: ReturnType<typeof vi.fn>;
+  let onClick: ReturnType<typeof vi.fn>;
+  let handler: ElementHandler;
+
+  beforeEach(() => {
+    element = document.createElement("div");
+    element.innerHTML = `<a href="#x">link</a><input /><p>text</p>`;
+    document.body.appendChild(element);
+    onDrag = vi.fn();
+    onClick = vi.fn();
+    handler = new ElementHandler({
+      element,
+      defaultData: {},
+      onDrag,
+      onClick,
+      onChange: vi.fn(),
+      onAwarenessChange: vi.fn(),
+    } as unknown as ElementData);
+  });
+
+  afterEach(() => {
+    handler.destroy();
+    document.body.innerHTML = "";
+  });
+
+  const mouse = (
+    target: EventTarget,
+    type: string,
+    init: MouseEventInit = {},
+  ) => {
+    const event = new MouseEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      ...init,
+    });
+    target.dispatchEvent(event);
+    return event;
+  };
+
+  // The browser sends one event per touched element, listing every finger that
+  // is down or that changed.
+  const touch = (
+    type: string,
+    target: Element,
+    changed: Array<[id: number, x: number, target?: Element]>,
+    down = changed,
+  ) => {
+    const toTouch = ([
+      identifier,
+      clientX,
+      on = target,
+    ]: (typeof changed)[number]) => ({
+      identifier,
+      clientX,
+      clientY: 0,
+      target: on,
+    });
+    const event = new Event(type, { bubbles: true, cancelable: true });
+    Object.assign(event, {
+      touches: down.map(toTouch),
+      targetTouches: down.map(toTouch).filter((t) => t.target === target),
+      changedTouches: changed.map(toTouch),
+    });
+    target.dispatchEvent(event);
+    return event;
+  };
+
+  it("only drags with the main mouse button", () => {
+    mouse(element, "mousedown", { button: 2 });
+    mouse(document, "mousemove");
+    expect(onDrag).not.toHaveBeenCalled();
+  });
+
+  it("ends a drag when a context menu opens", () => {
+    mouse(element, "mousedown");
+    mouse(document, "contextmenu");
+    mouse(document, "mousemove");
+    expect(onDrag).not.toHaveBeenCalled();
+    expect(element.classList.contains("cursordown")).toBe(false);
+  });
+
+  it("leaves presses on a field inside the element to the browser", () => {
+    const input = element.querySelector("input")!;
+    expect(mouse(input, "mousedown").defaultPrevented).toBe(false);
+    expect(touch("touchstart", input, [[1, 0]]).defaultPrevented).toBe(false);
+    mouse(document, "mousemove");
+    expect(onDrag).not.toHaveBeenCalled();
+  });
+
+  it("does not click when a mouse drag is released, but clicks again after", async () => {
+    const link = element.querySelector("a")!;
+    mouse(link, "mousedown", { clientX: 0 });
+    mouse(document, "mousemove", { clientX: 40 });
+    mouse(link, "mouseup", { clientX: 40 });
+    expect(mouse(link, "click").defaultPrevented).toBe(true);
+    expect(onClick).not.toHaveBeenCalled();
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    mouse(link, "mousedown");
+    mouse(link, "mouseup");
+    mouse(link, "click");
+    expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  it("turns a tap into a click on what was tapped, once per element", () => {
+    const second = new ElementHandler({
+      element,
+      defaultData: {},
+      onDrag: vi.fn(),
+      onChange: vi.fn(),
+      onAwarenessChange: vi.fn(),
+    } as unknown as ElementData);
+    const link = element.querySelector("a")!;
+    touch("touchstart", link, [[1, 0]]);
+    touch("touchend", link, [[1, 0]], []);
+    expect(onClick).toHaveBeenCalledTimes(1);
+    expect(onClick.mock.calls[0][0].target).toBe(link);
+    second.destroy();
+  });
+
+  it("does not click after a touch drag", () => {
+    touch("touchstart", element, [[1, 0]]);
+    touch("touchmove", element, [[1, 40]]);
+    touch("touchend", element, [[1, 40]], []);
+    expect(onDrag).toHaveBeenCalledTimes(1);
+    expect(onClick).not.toHaveBeenCalled();
+  });
+
+  it("ends a drag when the touch is cancelled", () => {
+    touch("touchstart", element, [[1, 0]]);
+    touch("touchcancel", element, [[1, 0]], []);
+    expect(element.classList.contains("cursordown")).toBe(false);
+    expect(onClick).not.toHaveBeenCalled();
+  });
+
+  it("follows only the finger that started the drag", () => {
+    const other = document.body.appendChild(document.createElement("div"));
+    touch("touchstart", element, [[1, 0]]);
+    touch(
+      "touchstart",
+      other,
+      [[2, 90]],
+      [
+        [1, 0, element],
+        [2, 90],
+      ],
+    );
+    touch("touchmove", other, [
+      [2, 99],
+      [1, 0, element],
+    ]);
+    expect(onDrag).not.toHaveBeenCalled();
+    touch("touchend", other, [[2, 99]], [[1, 0, element]]);
+    touch("touchmove", element, [[1, 30]]);
+    expect(onDrag).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("resetShortcut on a form", () => {
+  it("keeps the form's own reset()", () => {
+    const form = document.createElement("form");
+    form.innerHTML = `<input />`;
+    const onChange = vi.fn();
+    new ElementHandler({
+      element: form,
+      defaultData: { x: 0 },
+      resetShortcut: "shiftKey",
+      onChange,
+      onAwarenessChange: vi.fn(),
+    } as unknown as ElementData);
+    form.querySelector("input")!.value = "typed";
+    form.reset();
+    expect(form.querySelector("input")!.value).toBe("");
+    expect(onChange).not.toHaveBeenCalled();
+  });
+});
+
+describe("can-move without bounds", () => {
+  it("still moves sideways when the element hangs below the viewport", () => {
+    const element = document.createElement("div");
+    element.getBoundingClientRect = () =>
+      ({ left: 10, right: 110, top: 700, bottom: 5000 }) as DOMRect;
+    const setData = vi.fn();
+    const setLocalData = vi.fn();
+    TagTypeToElement[TagType.CanMove].onDrag!(
+      new MouseEvent("mousemove", { clientX: 30, clientY: 25 }),
+      {
+        element,
+        data: { x: 0, y: 0 },
+        localData: { startMouseX: 20, startMouseY: 20 },
+        setData,
+        setLocalData,
+      } as any,
+    );
+    expect(setData).toHaveBeenCalledWith({ x: 10, y: 0 });
+    expect(setLocalData).toHaveBeenCalledWith({
+      startMouseX: 30,
+      startMouseY: 20,
+    });
+  });
+});
+
+describe("CanGrow limits", () => {
+  it("stops exactly at half and double size", () => {
+    const { onClick } = TagTypeToElement[TagType.CanGrow];
+    let data = { scale: 1 };
+    const click = (altKey: boolean) =>
+      onClick!(new MouseEvent("click", { altKey }), {
+        data,
+        element: document.createElement("div"),
+        localData: { maxScale: 2, isHovering: true },
+        setData: (next: typeof data) => (data = next),
+      } as any);
+    for (let i = 0; i < 10; i++) click(true);
+    expect(data.scale).toBe(0.5);
+    for (let i = 0; i < 30; i++) click(false);
+    expect(data.scale).toBe(2);
+  });
+});
+
 describe("CanGrow onMount cleanup", () => {
   let element: HTMLElement;
 
@@ -519,6 +767,19 @@ describe("CanGrow cursor", () => {
 describe("CanHover onMount cleanup", () => {
   afterEach(() => {
     document.body.innerHTML = "";
+  });
+
+  it("keeps the hover attribute when someone else is still hovering", () => {
+    const element = document.createElement("div");
+    TagTypeToElement[TagType.CanHover].onMount!({
+      getElement: () => element,
+      // Publishing re-renders with everyone's presence; another person hovers.
+      setMyPresence: () => element.setAttribute("data-playhtml-hover", ""),
+    } as any);
+
+    element.dispatchEvent(new MouseEvent("mouseenter"));
+    element.dispatchEvent(new MouseEvent("mouseleave"));
+    expect(element.hasAttribute("data-playhtml-hover")).toBe(true);
   });
 
   it("stops publishing hover presence after cleanup", () => {

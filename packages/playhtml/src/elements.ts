@@ -12,6 +12,7 @@ import {
   Person,
   ViewTemplate,
   clonePlain,
+  isPlainObject,
   observeElementChanges,
 } from "@playhtml/common";
 
@@ -28,6 +29,45 @@ interface ElementHandlerOptions<V> {
   /** Called after anyone's presence on this element changes (local or remote). */
   onPresenceChange?: () => void;
 }
+
+/**
+ * Copies plain objects and arrays, keeping anything else (DOM nodes, functions,
+ * class instances) by reference.
+ */
+function copyLocalDefaults<U>(value: U): U {
+  if (Array.isArray(value)) return value.map(copyLocalDefaults) as U;
+  if (!isPlainObject(value)) return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [key, copyLocalDefaults(item)]),
+  ) as U;
+}
+
+/** How far (in px) a press can wander before it counts as a drag, not a click. */
+const CLICK_MOVE_TOLERANCE = 5;
+
+const TEXT_ENTRY_SELECTOR =
+  "input, textarea, select, [contenteditable]:not([contenteditable='false'])";
+
+/** Whether a press landed on a form field inside `element`, which needs it to focus. */
+function isPressOnField(e: Event, element: HTMLElement): boolean {
+  const field =
+    e.target instanceof Element ? e.target.closest(TEXT_ENTRY_SELECTOR) : null;
+  return field !== null && field !== element && element.contains(field);
+}
+
+/** Drops the click the browser fires on `element` when a mouse drag is released. */
+function ignoreClickAfterDrag(element: HTMLElement): void {
+  const ignoreClick = (e: MouseEvent) => {
+    if (!(e.target instanceof Node) || !element.contains(e.target)) return;
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  window.addEventListener("click", ignoreClick, true);
+  setTimeout(() => window.removeEventListener("click", ignoreClick, true), 0);
+}
+
+// An element with several drag capabilities sees one touchend per capability.
+const clickedTouchEnds = new WeakSet<Event>();
 
 // TODO: turn this into just an extension of HTMLElement and initialize all the methods / do all the state tracking
 // on the element itself??
@@ -75,6 +115,7 @@ export class ElementHandler<T = any, U = any, V = any> {
   private mouseDownListener?: (e: MouseEvent) => void;
   private resetShortcutListener?: (e: MouseEvent) => void;
   private activeDragCleanup?: () => void;
+  private activeTouchId?: number;
 
   // event handlers
   onClick?: (
@@ -122,10 +163,12 @@ export class ElementHandler<T = any, U = any, V = any> {
     this.devMode = devMode;
     this.defaultData =
       defaultData instanceof Function ? defaultData(element) : defaultData;
+    // Local data is edited in place, so elements sharing an initializer each
+    // need their own copy.
     this.localData =
       defaultLocalData instanceof Function
         ? defaultLocalData(element)
-        : (defaultLocalData as U);
+        : copyLocalDefaults(defaultLocalData as U);
     this.triggerAwarenessUpdate = triggerAwarenessUpdate;
     this.onChange = onChange;
     this.onAwarenessChange = onAwarenessChange;
@@ -247,8 +290,11 @@ export class ElementHandler<T = any, U = any, V = any> {
 
     // Handle advanced settings
     if (resetShortcut && !this.resetShortcutListener) {
-      // @ts-ignore
-      element.reset = this.reset.bind(this);
+      // Forms keep their own reset(), which clears their fields.
+      if (!(element instanceof HTMLFormElement)) {
+        // @ts-ignore
+        element.reset = this.reset.bind(this);
+      }
 
       this.resetShortcutListener = (e) => {
         switch (this.resetShortcut) {
@@ -313,35 +359,86 @@ export class ElementHandler<T = any, U = any, V = any> {
     if (hasDragHandler && !this.touchStartListener) {
       this.touchStartListener = (e) => {
         if (!this.onDrag && !this.onDragStart) return;
+        if (isPressOnField(e, element)) return;
         // To prevent scrolling the page while dragging
         e.preventDefault();
+        const startTouch = e.changedTouches?.[0];
+        // The finger that started a drag keeps it when another one lands.
+        if (this.activeTouchId !== undefined) {
+          const isActive = (touch: Touch) =>
+            touch.identifier === this.activeTouchId;
+          if (
+            Array.from(e.touches).some(isActive) &&
+            !Array.from(e.changedTouches ?? []).some(isActive)
+          ) {
+            return;
+          }
+        }
         this.removeActiveDragListeners();
+        this.activeTouchId = startTouch?.identifier;
         element.classList.add("cursordown");
+        let moved = false;
 
         // Need to be able to not persist everything in the data, causing some lag.
         this.onDragStart?.(e, this.getEventHandlerData());
 
+        const isStartTouch = (touch: Touch) =>
+          touch.identifier === startTouch?.identifier;
         const onMove = (e: TouchEvent) => {
+          // Only this element's own touches: `touches` and `changedTouches` also
+          // list fingers that are dragging something else.
+          const touch = Array.from(e.targetTouches ?? []).find(isStartTouch);
+          if (!touch || !startTouch) return;
           e.preventDefault();
+          moved ||=
+            Math.hypot(
+              touch.clientX - startTouch.clientX,
+              touch.clientY - startTouch.clientY,
+            ) > CLICK_MOVE_TOLERANCE;
           this.onDrag?.(e, this.getEventHandlerData());
         };
-        const onDragStop = () => {
+        const stopDrag = () => {
           element.classList.remove("cursordown");
           document.removeEventListener("touchmove", onMove);
-          document.removeEventListener("touchend", onDragStop);
-          if (this.activeDragCleanup === onDragStop) {
+          document.removeEventListener("touchend", onTouchEnd);
+          document.removeEventListener("touchcancel", onTouchCancel);
+          this.activeTouchId = undefined;
+          if (this.activeDragCleanup === stopDrag) {
             this.activeDragCleanup = undefined;
           }
         };
-        this.activeDragCleanup = onDragStop;
-        document.addEventListener("touchmove", onMove);
-        document.addEventListener("touchend", onDragStop);
+        const onTouchCancel = (e: TouchEvent) => {
+          if (Array.from(e.changedTouches ?? []).some(isStartTouch)) stopDrag();
+        };
+        const onTouchEnd = (e: TouchEvent) => {
+          const touch = Array.from(e.changedTouches ?? []).find(isStartTouch);
+          if (!touch) return;
+          stopDrag();
+          // Preventing the touchstart also cancelled the browser's own click,
+          // so a tap has to send it on to links, buttons and click handlers.
+          if (moved || clickedTouchEnds.has(e)) return;
+          clickedTouchEnds.add(e);
+          touch.target.dispatchEvent(
+            new MouseEvent("click", {
+              bubbles: true,
+              cancelable: true,
+              composed: true,
+              clientX: touch.clientX,
+              clientY: touch.clientY,
+            }),
+          );
+        };
+        this.activeDragCleanup = stopDrag;
+        document.addEventListener("touchmove", onMove, { passive: false });
+        document.addEventListener("touchend", onTouchEnd);
+        document.addEventListener("touchcancel", onTouchCancel);
       };
       element.addEventListener("touchstart", this.touchStartListener);
     }
     if (hasDragHandler && !this.mouseDownListener) {
       this.mouseDownListener = (e) => {
         if (!this.onDrag && !this.onDragStart) return;
+        if (e.button !== 0 || isPressOnField(e, element)) return;
         // To prevent dragging images behavior conflicting.
         e.preventDefault();
         this.removeActiveDragListeners();
@@ -349,21 +446,33 @@ export class ElementHandler<T = any, U = any, V = any> {
         this.onDragStart?.(e, this.getEventHandlerData());
         element.classList.add("cursordown");
 
+        let moved = false;
+        const { clientX: startX, clientY: startY } = e;
         const onMouseMove = (e: MouseEvent) => {
           e.preventDefault();
+          moved ||=
+            Math.hypot(e.clientX - startX, e.clientY - startY) >
+            CLICK_MOVE_TOLERANCE;
           this.onDrag?.(e, this.getEventHandlerData());
         };
-        const onMouseUp = () => {
+        const stopDrag = () => {
           element.classList.remove("cursordown");
           document.removeEventListener("mousemove", onMouseMove);
           document.removeEventListener("mouseup", onMouseUp);
-          if (this.activeDragCleanup === onMouseUp) {
+          document.removeEventListener("contextmenu", stopDrag);
+          if (this.activeDragCleanup === stopDrag) {
             this.activeDragCleanup = undefined;
           }
         };
-        this.activeDragCleanup = onMouseUp;
+        const onMouseUp = () => {
+          stopDrag();
+          if (moved) ignoreClickAfterDrag(element);
+        };
+        this.activeDragCleanup = stopDrag;
         document.addEventListener("mousemove", onMouseMove);
         document.addEventListener("mouseup", onMouseUp);
+        // An open context menu (ctrl-click on a Mac) swallows the mouseup.
+        document.addEventListener("contextmenu", stopDrag);
       };
       element.addEventListener("mousedown", this.mouseDownListener);
     }

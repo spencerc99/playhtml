@@ -78,6 +78,10 @@ import { CanMoveElement } from "@playhtml/react";
   </TabItem>
 </Tabs>
 
+### Links, buttons, and fields inside
+
+A click or tap on a link or button inside a draggable element works as usual. Letting go after a drag doesn't click it. Pressing on a form field focuses the field instead of dragging, so leave some of the element uncovered as a place to grab.
+
 ### Constraining the drag area
 
 Use `can-move-bounds` (vanilla) or the `bounds` prop (React) to constrain an element while it is dragged.
