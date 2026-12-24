@@ -1,53 +1,67 @@
-// ABOUTME: Cleans stored page URLs before a public endpoint returns them.
-// ABOUTME: Page URLs keep only params the page declares canonical; favicons keep their query.
+// ABOUTME: Cleans stored page and favicon URLs before a public endpoint returns them.
+// ABOUTME: Page URLs keep params the page declares canonical or known page ids; secrets never pass.
+
+import {
+  isSecretParam,
+  isSecretParamName,
+  valueCarriesSecret,
+} from "./secretParams";
 
 /** A YouTube video id, as commutePolicy.ts matches it. */
 const YOUTUBE_VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
 
-/** Whether `name=value` on a YouTube URL is the /watch video id. */
-function isYouTubeVideoId(url: URL, name: string, value: string): boolean {
-  return url.pathname === '/watch' && name === 'v' && YOUTUBE_VIDEO_ID.test(value);
-}
+type PageParamTest = (url: URL, name: string, value: string) => boolean;
 
-/** Whether `name=value` on an Apple Podcasts URL is an episode id. */
-function isApplePodcastEpisode(url: URL, name: string, value: string): boolean {
-  return url.pathname.includes('/podcast/') && name === 'i' && /^\d{1,20}$/.test(value);
+/** The /watch video id. */
+const youTubeParam: PageParamTest = (url, name, value) =>
+  (url.pathname === "/watch" && name === "v" && YOUTUBE_VIDEO_ID.test(value)) ||
+  (url.pathname === "/results" && name === "search_query");
+
+/** An episode id (Apple Podcasts episode pages have no canonical link). */
+const applePodcastsParam: PageParamTest = (url, name, value) =>
+  url.pathname.includes("/podcast/") &&
+  name === "i" &&
+  /^\d{1,20}$/.test(value);
+
+/** A search engine's query parameter, on its results path. */
+function searchParam(paths: string[], param: string): PageParamTest {
+  return (url, name) => name === param && paths.includes(url.pathname);
 }
 
 /**
- * Query parameters that name the page on sites whose canonical link does not
- * say so (Apple Podcasts episodes have no canonical at all), or for pages
- * recorded before canonicals were. Keyed by hostname; each test sees the
- * parameter's name and value and accepts only the page id itself.
+ * Query parameters that name the page, by hostname: video and episode ids,
+ * and the search words on major search engines so each search stays its own
+ * page. Each test sees the parameter's name and value and accepts only that.
  */
-const PAGE_PARAMS_BY_HOST: Record<
-  string,
-  (url: URL, name: string, value: string) => boolean
-> = {
-  'youtube.com': isYouTubeVideoId,
-  'www.youtube.com': isYouTubeVideoId,
-  'm.youtube.com': isYouTubeVideoId,
-  'music.youtube.com': isYouTubeVideoId,
-  'podcasts.apple.com': isApplePodcastEpisode,
+const PAGE_PARAMS_BY_HOST: Record<string, PageParamTest> = {
+  "youtube.com": youTubeParam,
+  "www.youtube.com": youTubeParam,
+  "m.youtube.com": youTubeParam,
+  "music.youtube.com": youTubeParam,
+  "podcasts.apple.com": applePodcastsParam,
+  "www.bing.com": searchParam(
+    ["/search", "/images/search", "/videos/search"],
+    "q",
+  ),
+  "bing.com": searchParam(["/search"], "q"),
+  "duckduckgo.com": searchParam(["/"], "q"),
+  "html.duckduckgo.com": searchParam(["/html", "/html/"], "q"),
+  "kagi.com": searchParam(["/search"], "q"),
+  "search.brave.com": searchParam(
+    ["/search", "/images", "/videos", "/news"],
+    "q",
+  ),
+  "www.ecosia.org": searchParam(["/search"], "q"),
+  "search.yahoo.com": searchParam(["/search"], "p"),
+  "www.baidu.com": searchParam(["/s"], "wd"),
+  "yandex.com": searchParam(["/search", "/search/"], "text"),
+  "yandex.ru": searchParam(["/search", "/search/"], "text"),
 };
 
-/**
- * Search terms are never kept, even when a page's canonical repeats them
- * (Craigslist and some stores canonicalize their search results).
- */
-const SEARCH_PARAMS = new Set([
-  'q',
-  'query',
-  'search',
-  'search_query',
-  'search_term',
-  'searchterm',
-  'keyword',
-  'keywords',
-  'k',
-  'text',
-  '_nkw',
-]);
+/** google.com and its country domains (google.co.uk, google.com.au, google.de...). */
+const GOOGLE_HOST =
+  /^(www\.)?google\.(com|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})$/;
+const googleSearchParam = searchParam(["/search"], "q");
 
 function canonicalParams(declaredCanonicalUrl: string | undefined): URLSearchParams | null {
   if (!declaredCanonicalUrl) return null;
@@ -58,21 +72,30 @@ function canonicalParams(declaredCanonicalUrl: string | undefined): URLSearchPar
   }
 }
 
+function pageParamTestFor(hostname: string): PageParamTest | undefined {
+  return (
+    PAGE_PARAMS_BY_HOST[hostname] ??
+    (GOOGLE_HOST.test(hostname) ? googleSearchParam : undefined)
+  );
+}
+
 /**
  * A stored URL as public responses may show it: no username or password, no
- * fragment, and only the query parameters that name the page. Query strings
- * otherwise carry session tokens, OAuth codes, signed-link keys, and search
- * terms, so a parameter is kept only when the page's own `<link
- * rel="canonical">` (`declaredCanonicalUrl`, recorded at ingest) has the same
- * name and value, and it is not a search term. A few hosts' page parameters
- * (PAGE_PARAMS_BY_HOST) are always kept. Returns undefined for anything that
- * is not a parseable URL.
+ * fragment, and only the query parameters that name the page. A parameter is
+ * kept when the page's own `<link rel="canonical">` (`declaredCanonicalUrl`,
+ * recorded at ingest) has the same name and value, or when PAGE_PARAMS_BY_HOST
+ * names it (YouTube and Apple Podcasts ids, search engines' search words).
+ * Every other parameter is dropped, since query strings carry session tokens,
+ * OAuth codes, and signed-link keys, and a kept one is still dropped if it
+ * carries a secret itself (see isSecretParam), such as a searched-for login
+ * link or a canonical that repeats a token. Returns undefined for anything
+ * that is not a parseable URL.
  */
 export function sanitizePublicUrl(
   value: unknown,
   declaredCanonicalUrl?: string,
 ): string | undefined {
-  if (typeof value !== 'string') return undefined;
+  if (typeof value !== "string") return undefined;
 
   let url: URL;
   try {
@@ -82,31 +105,34 @@ export function sanitizePublicUrl(
   }
 
   const declared = canonicalParams(declaredCanonicalUrl);
-  const isPageParam = PAGE_PARAMS_BY_HOST[url.hostname];
+  const isPageParam = pageParamTestFor(url.hostname);
   const kept = [...url.searchParams].filter(
     ([name, paramValue]) =>
-      (isPageParam?.(url, name, paramValue) ?? false) ||
-      (!SEARCH_PARAMS.has(name.toLowerCase()) &&
-        (declared?.getAll(name).includes(paramValue) ?? false)),
+      ((isPageParam?.(url, name, paramValue) ?? false) ||
+        (declared?.getAll(name).includes(paramValue) ?? false)) &&
+      !isSecretParam(name, paramValue),
   );
-  url.username = '';
-  url.password = '';
-  url.search = '';
-  url.hash = '';
-  for (const [name, paramValue] of kept) url.searchParams.append(name, paramValue);
+  url.username = "";
+  url.password = "";
+  url.search = "";
+  url.hash = "";
+  for (const [name, paramValue] of kept)
+    url.searchParams.append(name, paramValue);
   return url.toString();
 }
 
 /**
  * A stored favicon link as public responses may show it. Unlike page URLs it
- * keeps its query string: many icon links only load with theirs (a version,
- * size, or signed-link key), and a key there unlocks only the icon. Drops the
- * username, password, and fragment. data: icons are returned as stored, since
- * they carry no credentials and a '#' inside one can be part of the image.
- * Returns undefined for anything that is not a parseable URL.
+ * keeps its query string, since many icon links only load with theirs (a
+ * version, size, or crop), but drops the username, password, fragment, and
+ * any parameter that carries a login, session, or signing secret. A signed
+ * link that loses its signature can no longer load, so it is dropped whole.
+ * data: icons are returned as stored, since they carry no credentials and a
+ * '#' inside one can be part of the image. Returns undefined for anything
+ * that is not a parseable URL.
  */
 export function sanitizePublicFaviconUrl(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
+  if (typeof value !== "string") return undefined;
 
   let url: URL;
   try {
@@ -115,9 +141,22 @@ export function sanitizePublicFaviconUrl(value: unknown): string | undefined {
     return undefined;
   }
 
-  if (url.protocol === 'data:') return value;
-  url.username = '';
-  url.password = '';
-  url.hash = '';
+  if (url.protocol === "data:") return value;
+  const params = [...url.searchParams];
+  const secret = params.filter(
+    ([name, paramValue]) =>
+      isSecretParamName(name) ||
+      valueCarriesSecret(paramValue, { tokens: false }),
+  );
+  if (secret.some(([name]) => /sig/i.test(name))) return undefined;
+  url.username = "";
+  url.password = "";
+  url.hash = "";
+  if (secret.length > 0) {
+    url.search = "";
+    for (const param of params) {
+      if (!secret.includes(param)) url.searchParams.append(param[0], param[1]);
+    }
+  }
   return url.toString();
 }
