@@ -85,10 +85,12 @@ export const bottlesExperiment: SocialExperiment = {
             dropped.add(id);
           }
         },
-        onOpened: (_id: string) => {
-          // Don't mark seen on open — would re-render and unmount mid-interaction.
+        onOpened: (id: string) => {
+          // Seen is marked on close, not here.
+          manager.markOpened(id);
         },
         onClosed: (id: string) => {
+          manager.markClosed(id);
           if (dropped.has(id)) {
             dropped.delete(id);
             return; // reply was dropped — keep the bottle visible to retry
@@ -100,6 +102,7 @@ export const bottlesExperiment: SocialExperiment = {
           }
         },
         onDismissPlaced: (id: string) => {
+          manager.markClosed(id);
           manager.dismissPlaced(id);
         },
         onAnchorLost: (id: string) => {

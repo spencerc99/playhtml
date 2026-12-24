@@ -3,7 +3,10 @@
 
 import { useEffect, useRef, useState } from "react";
 import { MessageBottle } from "./MessageBottle";
-import type { BottleAnchor } from "../features/bottle-anchor";
+import type {
+  BottleAnchor,
+  ResolvedPosition,
+} from "../features/bottle-anchor";
 import { resolveBottlePosition } from "../features/bottle-anchor";
 import type { RenderedBottle } from "../features/BottleManager";
 import { isExtensionPageUi } from "../features/extensionPageUi";
@@ -60,6 +63,8 @@ export function BottleOverlay({
 }: BottleOverlayProps) {
   const [tick, setTick] = useState(0);
   const rafRef = useRef<number | null>(null);
+  const openIdRef = useRef<string | null>(null);
+  const lastPositionsRef = useRef(new Map<string, ResolvedPosition>());
 
   // Re-resolve positions on scroll/resize/layout mutations, coalesced to one
   // per animation frame; a change after a frame runs schedules the next one.
@@ -113,11 +118,18 @@ export function BottleOverlay({
   const resolved: ResolvedBottleSlot[] = [];
   const lost: string[] = [];
   for (const b of bottles) {
-    const pos = resolveBottlePosition(b.anchor);
+    // An open letter outlives its anchor: the page can redraw underneath
+    // someone who is still writing.
+    const pos =
+      resolveBottlePosition(b.anchor) ??
+      (openIdRef.current === b.id
+        ? lastPositionsRef.current.get(b.id)
+        : undefined);
     if (!pos) {
       lost.push(b.id);
       continue;
     }
+    lastPositionsRef.current.set(b.id, pos);
     resolved.push({ ...b, x: pos.x, y: pos.y, rotate: pos.rotate });
   }
 
@@ -157,9 +169,18 @@ export function BottleOverlay({
             canReply={slot.canReply}
             justPlaced={slot.justPlaced}
             onSeal={(text, meta) => onSeal(slot.id, text, slot.anchor, meta)}
-            onOpened={() => onOpened(slot.id)}
-            onClosed={() => onClosed(slot.id)}
-            onDismissPlaced={() => onDismissPlaced(slot.id)}
+            onOpened={() => {
+              openIdRef.current = slot.id;
+              onOpened(slot.id);
+            }}
+            onClosed={() => {
+              openIdRef.current = null;
+              onClosed(slot.id);
+            }}
+            onDismissPlaced={() => {
+              openIdRef.current = null;
+              onDismissPlaced(slot.id);
+            }}
             rotateDeg={slot.rotate}
             portalContainer={portalContainer}
           />

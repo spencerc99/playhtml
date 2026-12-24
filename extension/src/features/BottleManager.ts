@@ -105,6 +105,12 @@ export class BottleManager {
   // Cleared when the user seals a note into it or backs out (dismissPlaced).
   private placedBottle: RenderedBottle | null = null;
 
+  // The bottle this person has open. It stays rendered until they close it,
+  // whatever arrives in the meantime: dropping it would unmount the letter
+  // they are writing.
+  private openBottle: RenderedBottle | null = null;
+  private rendered: RenderedBottle[] = [];
+
   constructor(
     private playerColor: string,
     private playerPid: string,
@@ -250,6 +256,18 @@ export class BottleManager {
     }
   }
 
+  /** The person opened this bottle's letter. */
+  markOpened(bottleId: string): void {
+    this.openBottle = this.rendered.find((b) => b.id === bottleId) ?? null;
+  }
+
+  /** The letter closed, whether or not anything was written. */
+  markClosed(bottleId: string): void {
+    if (this.openBottle?.id !== bottleId) return;
+    this.openBottle = null;
+    this.render();
+  }
+
   /**
    * Mark a bottle id as seen by this user (read-cooldown).
    */
@@ -288,6 +306,9 @@ export class BottleManager {
   private render(): void {
     if (!this.renderCallback) return;
     const bottles = this.computeRenderList();
+    const open = this.openBottle;
+    if (open && !bottles.some((b) => b.id === open.id)) bottles.unshift(open);
+    this.rendered = bottles;
     debug(
       `[bottles] render: ${bottles.length} bottle(s)`,
       bottles.map((b) => ({
