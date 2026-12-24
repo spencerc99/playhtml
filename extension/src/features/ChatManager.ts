@@ -232,10 +232,9 @@ export class ChatManager {
     if (this.seenIds.has(msg.id)) return;
     this.seenIds.add(msg.id);
     const next = [...this.state.messages, msg];
-    while (next.length > RING_BUFFER_SIZE) {
-      const evicted = next.shift();
-      if (evicted) this.seenIds.delete(evicted.id);
-    }
+    // Ids of lines dropped here stay in seenIds: the line can still be its
+    // sender's latest presence, and would otherwise be appended again as new.
+    if (next.length > RING_BUFFER_SIZE) next.shift();
     this.setState({ messages: next });
   }
 

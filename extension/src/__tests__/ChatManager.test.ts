@@ -332,6 +332,25 @@ describe("ChatManager", () => {
     mgr.destroy();
   });
 
+  it("does not bring back a quiet person's old message after it scrolls out", async () => {
+    const fake = makeFakePresence();
+    const mgr = new ChatManager(fake.api, "Octopus");
+    await mgr.init();
+    const quiet = peerView("quiet", "#aaa", { id: "q1", text: "hi", ts: 1, name: "Q" });
+    fake.emit(new Map([["quiet", quiet]]));
+    for (let i = 0; i < 52; i++) {
+      fake.emit(
+        new Map([
+          ["quiet", quiet],
+          ["busy", peerView("busy", "#bbb", { id: `m${i}`, text: "x", ts: i, name: "B" })],
+        ]),
+      );
+    }
+    expect(mgr.getState().messages).toHaveLength(50);
+    expect(mgr.getState().messages.some((m) => m.id === "q1")).toBe(false);
+    mgr.destroy();
+  });
+
   it("subscribe notifies on state changes and unsubscribe stops notifications", async () => {
     const fake = makeFakePresence();
     const mgr = new ChatManager(fake.api, "Octopus");
