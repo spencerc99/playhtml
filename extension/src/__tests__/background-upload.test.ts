@@ -312,4 +312,71 @@ describe("background upload flushing", () => {
     });
     expect(steps).toEqual(["deleted on the server", "deleted here"]);
   });
+
+  it("settles events kept on this device as they are stored, so turning sharing on later never sends them", async () => {
+    const store = { addEvents: vi.fn().mockResolvedValue([]) };
+    const onMessageAddListener = vi.fn();
+    vi.doMock("../storage/LocalEventStore", () => ({
+      LocalEventStore: vi.fn(() => store),
+    }));
+    vi.doMock("../storage/restore", () => ({
+      restoreEventsFromServer: vi.fn(),
+    }));
+    vi.doMock("webextension-polyfill", () => ({
+      default: {
+        storage: {
+          local: {
+            get: vi.fn().mockResolvedValue({
+              collection_mode_navigation: "shared",
+              collection_mode_keyboard: "local",
+              site_settings: { "chase.com": { level: "just-me", since: 1 } },
+            }),
+            set: vi.fn().mockResolvedValue(undefined),
+            remove: vi.fn().mockResolvedValue(undefined),
+          },
+        },
+        runtime: {
+          onInstalled: { addListener: vi.fn() },
+          onMessage: { addListener: onMessageAddListener },
+          getURL: vi.fn((path: string) => `chrome-extension://test/${path}`),
+          sendMessage: vi.fn().mockResolvedValue(undefined),
+        },
+        tabs: { create: vi.fn().mockResolvedValue(undefined) },
+        alarms: {
+          get: vi.fn().mockResolvedValue(undefined),
+          create: vi.fn(),
+          onAlarm: { addListener: vi.fn() },
+        },
+      },
+    }));
+    (globalThis as any).defineBackground = (setup: () => void) => {
+      setup();
+      return setup;
+    };
+    await import("../entrypoints/background");
+
+    const events = [
+      makeEvent("shared-1"),
+      makeEvent("typed-1", "keyboard"),
+      makeEvent("just-me-1", "navigation", "https://chase.com/a"),
+    ].map((event) => ({ ...event, uploaded: false }));
+    const response = await new Promise((resolve) => {
+      onMessageAddListener.mock.calls[0][0](
+        { type: "STORE_EVENTS", events },
+        {},
+        resolve,
+      );
+    });
+
+    expect(response).toEqual({ success: true });
+    expect(
+      store.addEvents.mock.calls[0][0].map(
+        (event: { id: string; uploaded: boolean }) => [event.id, event.uploaded],
+      ),
+    ).toEqual([
+      ["shared-1", false],
+      ["typed-1", true],
+      ["just-me-1", true],
+    ]);
+  });
 });
