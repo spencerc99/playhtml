@@ -61,6 +61,7 @@ import {
   getMyCommuteRiderStart,
   getCommuteRiderStart,
   getSharedCommutePosition,
+  getSharedCommuteSeatId,
   getStandingPosition,
   moveCommuteAvatar,
   moveCommuteAvatarToward,
@@ -717,9 +718,10 @@ const CommuteCar = withSharedState<CarData, RiderAwareness, CommuteCarProps>(
     const ridersBySeat = useMemo(() => {
       const riders = new Map<number, { label?: string; color: string }>();
       for (const [stableId, awareness] of awarenessByStableId) {
-        if (awareness.seatId === null) continue;
+        const seatId = getSharedCommuteSeatId(awareness);
+        if (seatId === null) continue;
         const user = usersById.get(stableId);
-        riders.set(awareness.seatId, {
+        riders.set(seatId, {
           color: user?.color ?? "#5b8db8",
         });
       }
@@ -731,7 +733,7 @@ const CommuteCar = withSharedState<CarData, RiderAwareness, CommuteCarProps>(
     const seatedRiderIds = useMemo(() => {
       const riderIds = new Set<string>();
       for (const [stableId, awareness] of awarenessByStableId) {
-        if (awareness.seatId !== null) riderIds.add(stableId);
+        if (getSharedCommuteSeatId(awareness) !== null) riderIds.add(stableId);
       }
       return riderIds;
     }, [awarenessByStableId]);
