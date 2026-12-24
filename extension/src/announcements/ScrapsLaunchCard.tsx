@@ -6,6 +6,7 @@ import browser from "webextension-polyfill";
 import {
   canonicalScrapKey,
   ScrapCollage,
+  ScrapGroundContext,
   type ScrapItem,
 } from "@movement/components/ScrapCollage";
 import { groupScrapEncounters } from "@movement/utils/scrapPhotoGroups";
@@ -15,6 +16,7 @@ import {
   toScrapItem,
   type ScrapRecord,
 } from "../entrypoints/scraps/scrapItems";
+import { useDarkMode } from "../utils/useDarkMode";
 import "./ScrapsLaunchCard.scss";
 
 export const SCRAPS_LAUNCH_CARD_ID = "scraps-2026-08-newtab";
@@ -312,17 +314,20 @@ export function ScrapsLaunchCardView({
     () => (hasScraps ? scraps.map(toScrapItem) : EXAMPLE_ITEMS),
     [hasScraps, scraps],
   );
+  const dark = useDarkMode();
   const sites = useMemo(() => scrapSites(scraps), [scraps]);
   // One arrangement per day, like the scraps page.
   const seed = useMemo(() => Math.floor(Date.now() / 86_400_000), []);
 
   const pile = (
     <div className="scraps-launch__pile">
-      <ScrapCollage
-        items={items}
-        seed={seed}
-        targetCount={Math.min(items.length, PILE_ASHORE_COUNT)}
-      />
+      <ScrapGroundContext.Provider value={dark ? "dark" : "paper"}>
+        <ScrapCollage
+          items={items}
+          seed={seed}
+          targetCount={Math.min(items.length, PILE_ASHORE_COUNT)}
+        />
+      </ScrapGroundContext.Provider>
       {hasScraps ? null : (
         <span className="scraps-launch__strip-chip">examples</span>
       )}

@@ -38,7 +38,7 @@ export function WordmarkClock({ style }: { style?: React.CSSProperties }) {
         fontWeight: 200,
         fontSize: "18px",
         letterSpacing: "-0.01em",
-        color: "#3d3833",
+        color: "var(--wwo-text, #3d3833)",
         pointerEvents: "none",
         userSelect: "none",
         whiteSpace: "nowrap",

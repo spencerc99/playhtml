@@ -7,6 +7,7 @@ import browser from "webextension-polyfill";
 import { ExtensionPageNav } from "../../components/ExtensionPageNav";
 import "../../styles/options.scss";
 import "./stats.scss";
+import { followTheme } from "../../utils/theme";
 
 interface DomainEntry {
   domain: string;
@@ -459,6 +460,8 @@ const StatsPage = () => {
     </div>
   );
 };
+
+followTheme();
 
 const container = document.getElementById("root");
 if (container) {

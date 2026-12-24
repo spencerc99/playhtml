@@ -233,7 +233,7 @@ const NaturalTimeReadout: React.FC<{
         fontWeight: 200,
         fontSize: "20px",
         letterSpacing: "-0.01em",
-        color: "#3d3833",
+        color: "var(--wwo-text, #3d3833)",
         pointerEvents: "none",
         userSelect: "none",
         whiteSpace: "nowrap",
@@ -270,15 +270,15 @@ const SelectedRangeReadout: React.FC<{
         bottom: 56,
         left: 16,
         zIndex: 101,
-        background: "rgba(250,249,246,0.92)",
-        border: "1px solid rgba(61,56,51,0.12)",
+        background: "color-mix(in srgb, var(--wwo-bg, #faf9f6) 92%, transparent)",
+        border: "1px solid color-mix(in srgb, var(--wwo-ink, #3d3833) 12%, transparent)",
         borderRadius: 4,
         padding: "6px 12px",
         backdropFilter: "blur(6px)",
         fontFamily: "'Martian Mono', monospace",
         fontSize: 10,
         fontWeight: 500,
-        color: "#4a9a8a",
+        color: "var(--wwo-accent-teal, #4a9a8a)",
         letterSpacing: "0.5px",
         pointerEvents: "none",
         whiteSpace: "nowrap",
@@ -921,7 +921,7 @@ export const MovementCanvas: React.FC<MovementCanvasProps> = ({
     try {
       const html2canvas = (await import("html2canvas")).default;
       const canvas = await html2canvas(containerRef.current, {
-        backgroundColor: "#faf9f6",
+        backgroundColor: getComputedStyle(containerRef.current).backgroundColor,
         scale: 2,
       });
       const link = document.createElement("a");
@@ -1758,9 +1758,9 @@ export const MovementCanvas: React.FC<MovementCanvasProps> = ({
             bottom: 48,
             zIndex: 1000,
             padding: 8,
-            background: "#faf7f2",
-            color: "#3d3833",
-            border: "1px solid #8a8279",
+            background: "var(--wwo-bg, #faf7f2)",
+            color: "var(--wwo-text, #3d3833)",
+            border: "1px solid var(--wwo-text-muted, #8a8279)",
             font: "10px monospace",
             whiteSpace: "pre",
             pointerEvents: "none",
@@ -1803,15 +1803,15 @@ export const MovementCanvas: React.FC<MovementCanvasProps> = ({
               style={{
                 position: "relative",
                 padding: "10px 16px",
-                background: "#faf9f6",
-                border: "1px solid rgba(0, 0, 0, 0.12)",
+                background: "var(--wwo-bg, #faf9f6)",
+                border: "1px solid color-mix(in srgb, var(--wwo-ink, #000) 12%, transparent)",
                 boxShadow:
-                  "inset 1px 1px 2px rgba(255, 255, 255, 0.8), inset -1px -1px 2px rgba(0, 0, 0, 0.05), 0 1px 3px rgba(0, 0, 0, 0.08)",
+                  "inset 1px 1px 2px var(--wwo-bevel, rgba(255, 255, 255, 0.8)), inset -1px -1px 2px color-mix(in srgb, var(--wwo-shade, #000) 5%, transparent), 0 1px 3px color-mix(in srgb, var(--wwo-shade, #000) 8%, transparent)",
                 fontFamily:
                   '"Martian Mono", "Space Mono", "Courier New", monospace',
                 fontSize: "11px",
                 fontWeight: "600",
-                color: "#333",
+                color: "var(--wwo-text, #333)",
                 letterSpacing: "0.5px",
                 textTransform: "uppercase",
                 overflow: "hidden",
@@ -1915,7 +1915,7 @@ export const MovementCanvas: React.FC<MovementCanvasProps> = ({
             width="18"
             height="18"
             viewBox="0 0 24 24"
-            fill="#3d3833"
+            fill="var(--wwo-text, #3d3833)"
           >
             <polygon points="6 4 20 12 6 20 6 4" />
           </svg>
@@ -1943,7 +1943,7 @@ export const MovementCanvas: React.FC<MovementCanvasProps> = ({
           height="18"
           viewBox="0 0 24 24"
           fill="none"
-          stroke="#3d3833"
+          stroke="var(--wwo-text, #3d3833)"
           strokeWidth="1.5"
           strokeLinecap="round"
           strokeLinejoin="round"
@@ -1973,7 +1973,7 @@ export const MovementCanvas: React.FC<MovementCanvasProps> = ({
           style={{
             position: "absolute",
             inset: 0,
-            opacity: 0.7,
+            opacity: "var(--wwo-texture-opacity, 0.7)",
             pointerEvents: "none",
             mixBlendMode: "multiply",
           }}

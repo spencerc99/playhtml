@@ -52,7 +52,7 @@ export const COLLAGE_PEEK_STYLES = `
     border-radius: 2px;
     background: var(--c-surface);
     color: var(--c-ink);
-    box-shadow: 0 2px 8px color-mix(in srgb, var(--c-ink) 18%, transparent);
+    box-shadow: 0 2px 8px color-mix(in srgb, var(--c-shade, var(--c-ink)) 18%, transparent);
     font-family: "Martian Mono", monospace;
     font-size: 8px;
     line-height: 1.5;
@@ -116,15 +116,16 @@ export const COLLAGE_STUDIO_STYLES = `
      surface, rule and ink in the studio and the history reads from these. */
   .collage-studio,
   .collage-history {
-    --c-ground: #f6f5f1;
-    --c-surface: #efede7;
-    --c-frame: #fdfcfa;
-    --c-mat: #e6e3dc;
-    --c-ink: #3a3734;
-    --c-muted: #86807a;
-    --c-accent: #4a9a8a;
-    --c-accent-ink: #2f6b60;
-    --c-rule: #dcd8cf;
+    --c-ground: var(--wwo-bg, #f6f5f1);
+    --c-surface: var(--wwo-surface, #efede7);
+    --c-frame: var(--wwo-raised, #fdfcfa);
+    --c-mat: var(--wwo-surface-hover, #e6e3dc);
+    --c-ink: var(--wwo-text, #3a3734);
+    --c-muted: var(--wwo-text-muted, #86807a);
+    --c-shade: var(--wwo-shade, #3a3734);
+    --c-accent: var(--wwo-accent-teal, #4a9a8a);
+    --c-accent-ink: var(--wwo-teal-text, #2f6b60);
+    --c-rule: var(--wwo-rule, #dcd8cf);
   }
 
   .collage-studio {
@@ -290,7 +291,7 @@ export const COLLAGE_STUDIO_STYLES = `
     padding-top: 6px;
     border-width: 1px 0 0;
     border-radius: 14px 14px 0 0;
-    box-shadow: 0 -10px 30px color-mix(in srgb, var(--c-ink) 18%, transparent);
+    box-shadow: 0 -10px 30px color-mix(in srgb, var(--c-shade, var(--c-ink)) 18%, transparent);
   }
 
   /* Everything around the miniature steps back: the bars, the mat, the
@@ -655,7 +656,7 @@ ${COLLAGE_PIECE_TOOL_STYLES}
   /* Pieces dragged past the frame stay visible, quietly, so none are lost. */
   .collage-piece--off-frame {
     opacity: 0.45;
-    outline: 1px dashed rgba(196, 114, 78, 0.6);
+    outline: 1px dashed color-mix(in srgb, var(--wwo-accent-rust, #c4724e) 60%, transparent);
   }
 
   /* Undo, redo and the shortcut list, in the stage's top-left corner. */
@@ -730,7 +731,7 @@ ${COLLAGE_PIECE_TOOL_STYLES}
     border: 1px solid color-mix(in srgb, var(--c-ink) 20%, transparent);
     border-radius: 4px;
     background: var(--c-surface);
-    box-shadow: 0 10px 28px color-mix(in srgb, var(--c-ink) 20%, transparent);
+    box-shadow: 0 10px 28px color-mix(in srgb, var(--c-shade, var(--c-ink)) 20%, transparent);
   }
 
   .collage-paper-popover p.collage-studio__label {
@@ -824,13 +825,13 @@ ${COLLAGE_PIECE_TOOL_STYLES}
     font-family: "Martian Mono", monospace;
     font-size: 9px;
     line-height: 1.5;
-    color: #8f4a29;
+    color: var(--wwo-error-text, #8f4a29);
   }
 
   .collage-card--unreadable {
     border-style: dashed;
-    border-color: rgba(196, 114, 78, 0.5);
-    background: rgba(196, 114, 78, 0.06);
+    border-color: color-mix(in srgb, var(--wwo-accent-rust, #c4724e) 50%, transparent);
+    background: color-mix(in srgb, var(--wwo-accent-rust, #c4724e) 6%, transparent);
   }
 
   .collage-frame-area {
@@ -858,7 +859,7 @@ ${COLLAGE_PIECE_TOOL_STYLES}
 
 ${COLLAGE_SHEET_STYLES}
   .collage-frame--drop-target {
-    box-shadow: 0 10px 34px color-mix(in srgb, var(--c-ink) 16%, transparent), inset 0 0 0 2px color-mix(in srgb, var(--c-accent) 50%, transparent);
+    box-shadow: 0 10px 34px color-mix(in srgb, var(--c-shade, var(--c-ink)) 16%, transparent), inset 0 0 0 2px color-mix(in srgb, var(--c-accent) 50%, transparent);
   }
 
 ${PIECE_MATERIAL_STYLES}
@@ -894,7 +895,7 @@ ${PIECE_MATERIAL_STYLES}
      of sight; it still drags that corner. */
   .collage-handle--pinned {
     border-style: dashed;
-    background: #eef6f4;
+    background: var(--wwo-active-bg, #eef6f4);
   }
 
   /* An invisible grip around the selection: along an edge it scales, just
@@ -999,7 +1000,7 @@ ${PIECE_MATERIAL_STYLES}
     border: 1px solid color-mix(in srgb, var(--c-ink) 20%, transparent);
     border-radius: 4px;
     background: var(--c-surface);
-    box-shadow: 0 10px 28px color-mix(in srgb, var(--c-ink) 22%, transparent);
+    box-shadow: 0 10px 28px color-mix(in srgb, var(--c-shade, var(--c-ink)) 22%, transparent);
   }
 
   .collage-here__head {
@@ -1124,7 +1125,7 @@ ${COLLAGE_PEEK_STYLES}
   }
 
   .collage-standing--problem {
-    color: #c4724e;
+    color: var(--wwo-accent-rust, #c4724e);
   }
 
   /* A cut that is still being computed, and one that could not be read. */
@@ -1143,8 +1144,8 @@ ${COLLAGE_PEEK_STYLES}
   .collage-piece__missing {
     position: absolute;
     inset: 0;
-    border: 1px dashed rgba(196, 114, 78, 0.7);
-    background: rgba(196, 114, 78, 0.08);
+    border: 1px dashed color-mix(in srgb, var(--wwo-accent-rust, #c4724e) 70%, transparent);
+    background: color-mix(in srgb, var(--wwo-accent-rust, #c4724e) 8%, transparent);
   }
 
   .collage-keys {
@@ -1159,7 +1160,7 @@ ${COLLAGE_PEEK_STYLES}
     border: 1px solid color-mix(in srgb, var(--c-ink) 20%, transparent);
     border-radius: 4px;
     background: var(--c-surface);
-    box-shadow: 0 10px 28px color-mix(in srgb, var(--c-ink) 20%, transparent);
+    box-shadow: 0 10px 28px color-mix(in srgb, var(--c-shade, var(--c-ink)) 20%, transparent);
   }
 
   .collage-keys__head {
@@ -1262,16 +1263,16 @@ ${COLLAGE_PEEK_STYLES}
   }
 
   .collage-action--danger:hover:not(:disabled) {
-    background: rgba(196, 114, 78, 0.12);
-    border-color: rgba(196, 114, 78, 0.6);
-    color: #a2542f;
+    background: color-mix(in srgb, var(--wwo-accent-rust, #c4724e) 12%, transparent);
+    border-color: color-mix(in srgb, var(--wwo-accent-rust, #c4724e) 60%, transparent);
+    color: var(--wwo-error-text, #a2542f);
   }
 
   .collage-notice {
     padding: 6px 14px;
-    border-top: 1px solid rgba(196, 114, 78, 0.35);
-    background: rgba(196, 114, 78, 0.1);
-    color: #8f4a29;
+    border-top: 1px solid color-mix(in srgb, var(--wwo-accent-rust, #c4724e) 35%, transparent);
+    background: color-mix(in srgb, var(--wwo-accent-rust, #c4724e) 10%, transparent);
+    color: var(--wwo-error-text, #8f4a29);
     font-family: "Martian Mono", monospace;
     font-size: 9px;
     line-height: 1.6;
@@ -1317,7 +1318,7 @@ ${COLLAGE_PEEK_STYLES}
     width: 46px;
     height: 38px;
     transform: rotate(-6deg);
-    filter: drop-shadow(0 2px 3px color-mix(in srgb, var(--c-ink) 22%, transparent));
+    filter: drop-shadow(0 2px 3px color-mix(in srgb, var(--c-shade, var(--c-ink)) 22%, transparent));
   }
 
   .collage-history__scrap-paper {
@@ -1409,14 +1410,14 @@ ${COLLAGE_PEEK_STYLES}
     border: 1px solid color-mix(in srgb, var(--c-ink) 14%, transparent);
     border-radius: 3px;
     background: var(--c-frame);
-    box-shadow: 0 4px 14px color-mix(in srgb, var(--c-ink) 8%, transparent);
+    box-shadow: 0 4px 14px color-mix(in srgb, var(--c-shade, var(--c-ink)) 8%, transparent);
     transition: box-shadow 140ms ease, border-color 140ms ease;
   }
 
   .collage-card:hover,
   .collage-card:focus-within {
     border-color: color-mix(in srgb, var(--c-ink) 26%, transparent);
-    box-shadow: 0 6px 18px color-mix(in srgb, var(--c-ink) 13%, transparent);
+    box-shadow: 0 6px 18px color-mix(in srgb, var(--c-shade, var(--c-ink)) 13%, transparent);
   }
 
   /* The whole card face is one button that opens the collage. */

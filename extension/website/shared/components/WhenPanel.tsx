@@ -19,17 +19,17 @@ import {
 import { DAY_GRID_WIDTH, DayGrid } from "./DayGrid";
 import { TimeOfDayInputs } from "./TimeOfDayInputs";
 
-const ACCENT_TEAL = "#4a9a8a";
-const ACCENT_TEAL_TEXT = "#2f6f62";
-const TEXT = "#3d3833";
-const TEXT_MUTED = "rgba(61,56,51,0.68)";
+const ACCENT_TEAL = "var(--wwo-accent-teal, #4a9a8a)";
+const ACCENT_TEAL_TEXT = "var(--wwo-teal-text, #2f6f62)";
+const TEXT = "var(--wwo-text, #3d3833)";
+const TEXT_MUTED = "color-mix(in srgb, var(--wwo-ink, #3d3833) 68%, transparent)";
 const MONO = "'Martian Mono', monospace";
 
-/** Each quarter of the day's color in the strip, night through evening. */
+/** Each quarter of the day's color in the strip, the same in light and dark. */
 const QUARTER_COLORS: Record<string, { rgb: string; ink: string }> = {
   night: { rgb: "64,82,140", ink: "#faf7f2" },
-  morning: { rgb: "212,184,92", ink: TEXT },
-  afternoon: { rgb: "226,150,78", ink: TEXT },
+  morning: { rgb: "212,184,92", ink: "#3d3833" },
+  afternoon: { rgb: "226,150,78", ink: "#3d3833" },
   evening: { rgb: "170,86,70", ink: "#faf7f2" },
 };
 
@@ -172,11 +172,11 @@ export const WhenPanel: React.FC<WhenPanelProps> = ({
               style={{
                 padding: "5px 0",
                 background: on
-                  ? "rgba(74,154,138,0.12)"
-                  : "rgba(250,249,246,0.92)",
+                  ? "color-mix(in srgb, var(--wwo-accent-teal, #4a9a8a) 12%, transparent)"
+                  : "color-mix(in srgb, var(--wwo-bg, #faf9f6) 92%, transparent)",
                 border: on
                   ? `1px solid ${ACCENT_TEAL}`
-                  : "1px solid rgba(61,56,51,0.12)",
+                  : "1px solid color-mix(in srgb, var(--wwo-ink, #3d3833) 12%, transparent)",
                 borderRadius: 3,
                 fontFamily: MONO,
                 fontSize: 9,
@@ -217,7 +217,7 @@ export const WhenPanel: React.FC<WhenPanelProps> = ({
           flexDirection: "column",
           gap: 5,
           padding: "7px 10px 8px",
-          borderTop: "1px solid rgba(61,56,51,0.08)",
+          borderTop: "1px solid color-mix(in srgb, var(--wwo-ink, #3d3833) 8%, transparent)",
         }}
       >
         <div
@@ -255,7 +255,7 @@ export const WhenPanel: React.FC<WhenPanelProps> = ({
             gridTemplateColumns: `repeat(${QUARTER_DAYS.length}, minmax(0, 1fr))`,
             borderRadius: 3,
             overflow: "hidden",
-            border: "1px solid rgba(61,56,51,0.14)",
+            border: "1px solid color-mix(in srgb, var(--wwo-ink, #3d3833) 14%, transparent)",
           }}
         >
           {QUARTER_DAYS.map((option) => {
@@ -275,10 +275,10 @@ export const WhenPanel: React.FC<WhenPanelProps> = ({
                   padding: 0,
                   margin: 0,
                   border: "none",
-                  borderRight: "1px solid rgba(250,249,246,0.7)",
+                  borderRight: "1px solid color-mix(in srgb, var(--wwo-bg, #faf9f6) 70%, transparent)",
                   background: `rgba(${color.rgb},${on ? 0.95 : dim ? 0.22 : 0.5})`,
                   boxShadow: on
-                    ? `inset 0 0 0 2px ${ACCENT_TEAL_TEXT}`
+                    ? "inset 0 0 0 2px #2f6f62"
                     : "none",
                   cursor: "pointer",
                   display: "flex",
@@ -287,7 +287,7 @@ export const WhenPanel: React.FC<WhenPanelProps> = ({
                   fontFamily: MONO,
                   fontSize: 10,
                   lineHeight: 1,
-                  color: on ? color.ink : "rgba(61,56,51,0.55)",
+                  color: on ? color.ink : "color-mix(in srgb, var(--wwo-ink, #3d3833) 55%, transparent)",
                 }}
               >
                 <span aria-hidden="true">{QUARTER_GLYPHS[option.label]}</span>
@@ -302,7 +302,7 @@ export const WhenPanel: React.FC<WhenPanelProps> = ({
             justifyContent: "space-between",
             fontFamily: MONO,
             fontSize: 7,
-            color: "rgba(61,56,51,0.6)",
+            color: "color-mix(in srgb, var(--wwo-ink, #3d3833) 60%, transparent)",
           }}
         >
           <span>12a</span>
