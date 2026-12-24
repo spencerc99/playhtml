@@ -355,9 +355,16 @@ export function Collections({
       changes: Record<string, browser.Storage.StorageChange>,
       areaName: string,
     ) => {
-      if (areaName === "local" && changes[DEV_MODE_KEY]) {
+      if (areaName !== "local") return;
+      if (changes[DEV_MODE_KEY]) {
         setDevMode(Boolean(changes[DEV_MODE_KEY].newValue));
       }
+      // Changed in another tab: saving from an old list of filters here would
+      // drop the ones added there.
+      if (changes[FILTER_SUBSTRINGS_KEY]) loadFilterSubstrings();
+      if (changes[PRIVACY_LEVEL_KEY]) loadPrivacyLevel();
+      const modeKeys = getValidEventTypes().map(collectionModeStorageKey);
+      if (modeKeys.some((key) => changes[key])) loadModes();
     };
     browser.storage.onChanged.addListener(handleStorageChange);
     return () => browser.storage.onChanged.removeListener(handleStorageChange);

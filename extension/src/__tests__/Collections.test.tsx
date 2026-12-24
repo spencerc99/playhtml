@@ -212,6 +212,42 @@ describe("Collections", () => {
     }
   });
 
+  it("follows modes and filtered words changed in another tab", async () => {
+    const { container, root } = await renderCollections();
+
+    try {
+      const stored = {
+        onboarding_complete: "true",
+        collection_mode_cursor: "off",
+        collection_keyboard_privacy_level: 100,
+        collection_keyboard_filter_substrings: ["hush"],
+      };
+      vi.mocked(browser.storage.local.get).mockResolvedValue(stored);
+      await act(async () => {
+        for (const [listener] of vi.mocked(browser.storage.onChanged.addListener)
+          .mock.calls) {
+          listener(
+            {
+              collection_mode_cursor: { newValue: "off" },
+              collection_keyboard_privacy_level: { newValue: 100 },
+              collection_keyboard_filter_substrings: { newValue: ["hush"] },
+            },
+            "local",
+          );
+        }
+      });
+
+      expect(
+        container.querySelector<HTMLInputElement>(
+          'input[name="mode-cursor"]:checked',
+        )?.value,
+      ).toBe("off");
+      expect(container.textContent).toContain("hush");
+    } finally {
+      cleanupRoot(root, container);
+    }
+  });
+
   it("offers no shared mode for the scrap collector", async () => {
     vi.mocked(browser.storage.local.get).mockImplementation(async (keys) => {
       if (keys === "wwoFeatureAccess") {
