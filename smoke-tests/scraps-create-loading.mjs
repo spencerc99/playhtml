@@ -34,6 +34,7 @@ try {
   const extensionOrigin = `chrome-extension://${new URL(worker.url()).host}`;
   await worker.evaluate(async () => {
     await chrome.storage.local.set({
+      onboarding_complete: "true",
       wwoFeatureAccess: {
         features: {
           SCRAPS: { stage: "beta", available: true },

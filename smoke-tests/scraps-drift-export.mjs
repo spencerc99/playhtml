@@ -143,6 +143,7 @@ try {
   // the export works without it.
   await worker.evaluate(async () => {
     await chrome.storage.local.set({
+      onboarding_complete: "true",
       wwoFeatureAccess: {
         features: { SCRAPS: { stage: "beta", available: true } },
         checkedAt: Date.now(),
