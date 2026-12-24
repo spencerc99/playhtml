@@ -5,7 +5,10 @@ import { BottleManager, type BottleRenderRequest } from "../BottleManager";
 import type { BottleAnchor } from "../bottle-anchor";
 import { BottleOverlay } from "../../components/BottleOverlay";
 import { injectShadowReact } from "../../entrypoints/content/inject-ui";
-import { registerExtensionShadowRoot } from "../extensionPageUi";
+import {
+  keepTypingFromPage,
+  registerExtensionShadowRoot,
+} from "../extensionPageUi";
 import { MESSAGE_BOTTLE_CSS } from "../../components/MessageBottle";
 import { initBottlePlacement, BOTTLE_PLACEMENT_CSS } from "./bottle-placement";
 import type { GlobalFeatureDeps, SocialExperiment } from "./types";
@@ -125,6 +128,7 @@ export const bottlesExperiment: SocialExperiment = {
       ui.host,
       ui.container.getRootNode() as ShadowRoot,
     );
+    keepTypingFromPage(ui.host);
 
     cleanups.push(() => {
       unregisterShadow();

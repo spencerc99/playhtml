@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   isExtensionPageUi,
   isTypingEvent,
+  keepTypingFromPage,
   registerExtensionShadowRoot,
 } from "../features/extensionPageUi";
 import { movesPageLayout } from "../components/BottleOverlay";
@@ -115,6 +116,32 @@ describe("isTypingEvent", () => {
     } finally {
       unregister();
     }
+  });
+
+  it("keeps typing from page shortcuts but lets Escape and modified keys through", () => {
+    const host = document.createElement("div");
+    const shadow = host.attachShadow({ mode: "closed" });
+    const input = document.createElement("textarea");
+    shadow.append(input);
+    document.body.append(host);
+    const unregister = registerExtensionShadowRoot(host, shadow);
+    keepTypingFromPage(host);
+    const seen: string[] = [];
+    const onKey = (event: KeyboardEvent) => seen.push(event.key);
+    document.addEventListener("keydown", onKey);
+    const press = (init: KeyboardEventInit) =>
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", { ...init, bubbles: true, composed: true }),
+      );
+
+    input.focus();
+    press({ key: "s" });
+    press({ key: "Escape" });
+    press({ key: "H", ctrlKey: true, shiftKey: true });
+
+    document.removeEventListener("keydown", onKey);
+    unregister();
+    expect(seen).toEqual(["Escape", "H"]);
   });
 
   it("is false for keys pressed on ordinary page content", () => {

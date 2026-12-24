@@ -97,3 +97,21 @@ export function isTypingEvent(event: Event): boolean {
   }
   return false;
 }
+
+/**
+ * Keeps what is typed in a registered shadow root away from the page. A page
+ * with single-key shortcuts checks whether the key came from a text field, but
+ * only sees our host element, so it would run them and can take the focus.
+ * Escape and modified keys still pass, for the extension's own listeners.
+ * Listeners the page adds in the capture phase run before this and still see
+ * the key.
+ */
+export function keepTypingFromPage(host: HTMLElement): void {
+  const stop = (event: KeyboardEvent) => {
+    if (event.key === "Escape" || event.ctrlKey || event.metaKey) return;
+    if (isTypingEvent(event)) event.stopPropagation();
+  };
+  for (const type of ["keydown", "keypress", "keyup"] as const) {
+    host.addEventListener(type, stop);
+  }
+}
