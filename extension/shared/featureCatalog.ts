@@ -96,6 +96,13 @@ const FEATURE_DEFINITIONS = {
     defaultStage: "internal",
     requiresReload: true,
   },
+  ATMOSPHERE_ACCOUNT: {
+    name: "Atmosphere account",
+    description:
+      "Link a Bluesky or other Atmosphere account to this browser's we were online identity.",
+    defaultStage: "internal",
+    requiresReload: false,
+  },
   EVERYONE_TRAILS: {
     name: "Everyone's trails",
     description:

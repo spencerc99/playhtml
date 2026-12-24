@@ -37,6 +37,7 @@ import {
   useInternalAccess,
 } from "../features/useFeatureAccess";
 import "./OptionsPage.scss";
+import { AtmosphereAccountSetting } from "./AtmosphereAccountSetting";
 
 const DISCORD_INVITE_URL = "https://discord.gg/SKbsSf4ptU";
 
@@ -192,6 +193,8 @@ export function OptionsPage() {
   const experimentAccess = useExperimentAccess();
   const internalAccess = useInternalAccess();
   const bagSettingsEnabled = useFeatureState("BAG_SETTINGS").enabled;
+  const atmosphereAccountEnabled =
+    useFeatureState("ATMOSPHERE_ACCOUNT").enabled;
   const isSafari = isSafariExtensionPageUrl(window.location.href);
   const isFirefox = isFirefoxExtensionPageUrl(window.location.href);
 
@@ -406,6 +409,7 @@ export function OptionsPage() {
                 </div>
               )}
             </div>
+            {atmosphereAccountEnabled && <AtmosphereAccountSetting />}
           </div>
         </section>
 

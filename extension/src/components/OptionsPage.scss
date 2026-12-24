@@ -106,11 +106,22 @@
     justify-content: space-between;
     gap: 20px;
 
-    + .options-page__setting-row {
+    + .options-page__setting-row,
+    + .options-page__setting-block {
       margin-top: 16px;
       padding-top: 16px;
       border-top: 1px solid $border;
     }
+  }
+
+  &__atmosphere-picker {
+    display: grid;
+    gap: 10px;
+    margin-top: 16px;
+    padding: 16px;
+    background: $bg;
+    border: 1px solid $border;
+    border-radius: 8px;
   }
 
   &__identity-actions,

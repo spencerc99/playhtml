@@ -11,11 +11,12 @@
     "capture": "tsx scripts/capture-matrix.ts"
   },
   "dependencies": {
-    "html2canvas": "^1.4.1",
+    "@atproto/oauth-client-browser": "^0.6.1",
     "@playhtml/common": "workspace:*",
     "@playhtml/react": "workspace:*",
     "dompurify": "3.2.6",
     "downshift": "^9.3.2",
+    "html2canvas": "^1.4.1",
     "p5": "^2.3.0",
     "perfect-freehand": "^1.2.3",
     "playhtml": "workspace:*",
