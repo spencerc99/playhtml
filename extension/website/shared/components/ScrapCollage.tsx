@@ -52,11 +52,10 @@ import {
 import {
   orderScrapArchive,
   SCRAP_GROUP_OPTIONS,
-  SCRAP_SORT_OPTIONS,
   scrapEncounters,
   type ScrapGroupBy,
-  type ScrapSort,
 } from "../utils/scrapArchiveOrder";
+import { traceGroupOutline } from "../utils/scrapGroupOutline";
 
 /**
  * Where a scrap sat on the page it was taken from: its centre in document
@@ -209,8 +208,57 @@ const PACKED_INSET = 8;
 const PACKED_BOTTOM_ROOM = 160;
 /** How many more scraps the packed field takes each time the reader nears its end. */
 const PACKED_CHUNK = 160;
+/** Space between groups in the packed field, so each outline stands clear. */
+const PACKED_GROUP_GAP = 16;
+/** How far a group's outline sits outside its scraps in the packed field. */
+const PACKED_GROUP_OUTLINE_PAD = 6;
+/** Room above the first group in the packed field for its label. */
+const PACKED_GROUP_LABEL_ROOM = 10;
+
+/** A group's outline and label in the packed field. */
+interface PackedGroupMark {
+  group: number;
+  path: string;
+  labelX: number;
+  labelY: number;
+}
+
+/**
+ * Outlines each group in `groups` around the scraps of it in `layout`, with
+ * a label spot at the top of its outline. Tilted scraps are outlined by the
+ * box that holds them once turned.
+ */
+function buildPackedGroupMarks(
+  layout: readonly ScrapLayout[],
+  groupOf: (item: ScrapItem) => number,
+  groups: ReadonlySet<number>,
+): PackedGroupMark[] {
+  const boxes = new Map<
+    number,
+    { x: number; y: number; width: number; height: number }[]
+  >();
+  for (const scrap of layout) {
+    const group = groupOf(scrap.item);
+    if (!groups.has(group)) continue;
+    const turn = (Math.abs(scrap.rotation) * Math.PI) / 180;
+    const width = scrap.width * Math.cos(turn) + scrap.height * Math.sin(turn);
+    const height = scrap.width * Math.sin(turn) + scrap.height * Math.cos(turn);
+    const box = {
+      x: scrap.x + (scrap.width - width) / 2,
+      y: scrap.y + (scrap.height - height) / 2,
+      width,
+      height,
+    };
+    const list = boxes.get(group);
+    if (list) list.push(box);
+    else boxes.set(group, [box]);
+  }
+  return [...boxes].flatMap(([group, groupBoxes]) => {
+    const outline = traceGroupOutline(groupBoxes, PACKED_GROUP_OUTLINE_PAD);
+    return outline ? [{ group, ...outline }] : [];
+  });
+}
 const GROUP_STORAGE_KEY = "scraps-archive-group";
-const SORT_STORAGE_KEY = "scraps-archive-sort";
 /** Outlines that were turned on before grouping existed meant by site. */
 const LEGACY_SOURCES_STORAGE_KEY = "scraps-archive-sources";
 /** The archive's saved grouping; a retired choice reopens ungrouped. */
@@ -230,16 +278,6 @@ export function readGroupBy(): ScrapGroupBy {
     return "none";
   }
 }
-function readSort(): ScrapSort {
-  try {
-    const stored = localStorage.getItem(SORT_STORAGE_KEY);
-    return SCRAP_SORT_OPTIONS.includes(stored as ScrapSort)
-      ? (stored as ScrapSort)
-      : "newest";
-  } catch {
-    return "newest";
-  }
-}
 function remember(key: string, value: string) {
   try {
     localStorage.setItem(key, value);
@@ -252,10 +290,11 @@ const GROUP_LABELS: Record<ScrapGroupBy, string> = {
   site: "by site",
   day: "by day",
 };
-const SORT_LABELS: Record<ScrapSort, string> = {
-  newest: "newest",
-  "most-seen": "most seen",
-};
+/** The grouping a press of the group pill moves on to. */
+function nextGroupBy(current: ScrapGroupBy): ScrapGroupBy {
+  const index = SCRAP_GROUP_OPTIONS.indexOf(current);
+  return SCRAP_GROUP_OPTIONS[(index + 1) % SCRAP_GROUP_OPTIONS.length];
+}
 function archiveCell(display: ScrapDisplay) {
   return display === "pile"
     ? { width: 76, height: 74 }
@@ -1203,7 +1242,9 @@ export function archivePinnedGroup(
     group,
     next,
     rowsToNext:
-      next === null ? 0 : Math.max(0, Math.floor((end + 1) / columnCount) - row),
+      next === null
+        ? 0
+        : Math.max(0, Math.floor((end + 1) / columnCount) - row),
   };
 }
 
@@ -1362,20 +1403,29 @@ export function buildPackedField(
   items: readonly ScrapItem[],
   width: number,
   seed: number,
+  /**
+   * The group each scrap belongs to, when the field is grouped by site or
+   * day. Groups then pack apart, with room for their outlines and labels.
+   */
+  groupOf?: (item: ScrapItem) => number,
 ): { height: number; layout: ScrapLayout[] } {
   const packing = packField(items, {
     width: width - PACKED_INSET * 2,
     seed,
     wordSize: (item) => itemSize(item, 0, seed + hashString(item.key)),
+    // The field grows a chunk at a time; scraps already placed keep their spots.
+    sizeBlock: PACKED_CHUNK,
+    ...(groupOf ? { visitOf: groupOf, visitGap: PACKED_GROUP_GAP } : {}),
   });
   if (packing.scraps.length === 0) return { height: 0, layout: [] };
+  const top = PACKED_INSET + (groupOf ? PACKED_GROUP_LABEL_ROOM : 0);
   return {
-    height: packing.height + PACKED_INSET + PACKED_BOTTOM_ROOM,
+    height: packing.height + top + PACKED_BOTTOM_ROOM,
     layout: packing.scraps.map((scrap, index) => ({
       item: scrap.item,
       slotIndex: index,
       x: scrap.x + PACKED_INSET,
-      y: scrap.y + PACKED_INSET,
+      y: scrap.y + top,
       width: scrap.width,
       height: scrap.height,
       rotation: scrap.rotation,
@@ -1585,16 +1635,17 @@ export const COLLAGE_STYLES = `
     color: #3d3833;
   }
 
-  /* The archive's group and sort picks: pills that wear the switch's edge.
-     Grouping carries the collage studio's chain mark and turns teal while
-     its outlines show. */
+  /* The group pick: a pill that wears the switch's edge and moves through
+     no groups, by site and by day with each press. It carries the collage
+     studio's chain mark and turns teal while its outlines show. */
   .scrap-collage__order-pick {
-    position: relative;
+    appearance: none;
     box-sizing: border-box;
     display: inline-flex;
     align-items: center;
     gap: 5px;
     height: 28px;
+    margin: 0;
     padding: 0 10px;
     border: 1px solid rgba(61, 56, 51, 0.18);
     border-radius: 999px;
@@ -1606,39 +1657,7 @@ export const COLLAGE_STYLES = `
     cursor: pointer;
   }
 
-  .scrap-collage__order-pick::after {
-    content: "";
-    width: 5px;
-    height: 5px;
-    margin: -3px 0 0 1px;
-    border-right: 1px solid currentColor;
-    border-bottom: 1px solid currentColor;
-    transform: rotate(45deg);
-    pointer-events: none;
-  }
-
-  /* The native select covers the whole pill, unseen, so its menu opens at a
-     readable size: browsers draw the menu in the select's own font. */
-  .scrap-collage__order-pick select {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    margin: 0;
-    appearance: none;
-    border: 0;
-    padding: 0;
-    opacity: 0;
-    font-family: system-ui, sans-serif;
-    font-size: 14px;
-    cursor: pointer;
-  }
-
-  .scrap-collage__order-pick select:focus {
-    outline: none;
-  }
-
-  .scrap-collage__order-pick:focus-within {
+  .scrap-collage__order-pick:focus-visible {
     outline: 2px solid rgba(74, 154, 138, 0.45);
     outline-offset: 1px;
   }
@@ -1799,14 +1818,29 @@ export const COLLAGE_STYLES = `
     border-bottom-right-radius: 0;
   }
 
+  /* The packed field's groups: one dotted line traced around each group's
+     scraps, in its ink, under the scraps. */
+  .scrap-collage__packed-sources {
+    position: absolute;
+    left: 0;
+    top: 0;
+    overflow: visible;
+    fill: none;
+    stroke-width: 1;
+    stroke-dasharray: 1 2;
+    pointer-events: none;
+  }
+
+  /* A group's name, written on its outline like a fieldset legend. It sits
+     above the scraps so one leaning over the edge never hides it, and under
+     a lifted scrap or a selection. */
   .scrap-collage__source-label {
     position: absolute;
-    left: 6px;
-    top: -6px;
+    z-index: 150;
+    box-sizing: border-box;
     display: flex;
     align-items: center;
     gap: 3px;
-    max-width: calc(100% - 12px);
     padding: 0 3px;
     background: #faf9f6;
     color: #827a72;
@@ -1815,6 +1849,7 @@ export const COLLAGE_STYLES = `
     line-height: 11px;
     letter-spacing: 0.02em;
     white-space: nowrap;
+    pointer-events: none;
   }
 
   /* The group scrolled into, pinned while its own label is out of view,
@@ -1823,7 +1858,7 @@ export const COLLAGE_STYLES = `
     position: absolute;
     top: 8px;
     left: 10px;
-    z-index: 3;
+    z-index: 160;
     display: flex;
     align-items: baseline;
     gap: 10px;
@@ -2591,7 +2626,6 @@ export function ScrapCollage({
   const display = COLLAGE_DISPLAY;
   const [driftLayout, setDriftLayout] = useState<DriftLayout>(readDriftLayout);
   const [groupBy, setGroupBy] = useState<ScrapGroupBy>(readGroupBy);
-  const [sort, setSort] = useState<ScrapSort>(readSort);
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const shufflePreviousKeysRef = useRef(new Set<string>());
@@ -2685,10 +2719,12 @@ export function ScrapCollage({
     () =>
       orderScrapArchive(filteredUniqueItems, {
         groupBy,
-        sort,
+        // Sorting by how often a scrap was seen is set aside for now; the
+        // archive always runs newest first.
+        sort: "newest",
         rank: meaningScores,
       }),
-    [filteredUniqueItems, groupBy, sort, meaningScores],
+    [filteredUniqueItems, groupBy, meaningScores],
   );
   const archiveScraps = archiveOrder.items;
   const packedItems = useMemo(
@@ -2696,6 +2732,22 @@ export function ScrapCollage({
       filteredUniqueItems.filter(isRenderableScrap).sort((a, b) => b.ts - a.ts),
     [filteredUniqueItems],
   );
+  /** The packed field's groups, newest first, when it is grouped. */
+  const packedOrder = useMemo(
+    () =>
+      groupBy === "none"
+        ? null
+        : orderScrapArchive(packedItems, { groupBy, sort: "newest" }),
+    [packedItems, groupBy],
+  );
+  const packedGroupOf = useMemo(() => {
+    if (!packedOrder) return undefined;
+    const groupByKey = new Map<string, number>();
+    packedOrder.items.forEach((item, index) =>
+      groupByKey.set(item.key, packedOrder.groupOf[index]),
+    );
+    return (item: ScrapItem) => groupByKey.get(item.key) ?? -1;
+  }, [packedOrder]);
   /** How far into history the packed field has packed so far. */
   const [packedLimit, setPackedLimit] = useState(PACKED_CHUNK);
   const filtersActive =
@@ -2861,12 +2913,21 @@ export function ScrapCollage({
     () =>
       packed
         ? buildPackedField(
-            packedItems.slice(0, packedLimit),
+            (packedOrder?.items ?? packedItems).slice(0, packedLimit),
             containerSize.width,
             seed,
+            packedGroupOf,
           )
         : { height: 0, layout: [] },
-    [packed, packedItems, packedLimit, containerSize.width, seed],
+    [
+      packed,
+      packedItems,
+      packedOrder,
+      packedGroupOf,
+      packedLimit,
+      containerSize.width,
+      seed,
+    ],
   );
   // Pack further into history as the reader nears the end of the field, and
   // until the field is taller than the screen.
@@ -2966,15 +3027,52 @@ export function ScrapCollage({
             display,
           )
         : null,
-    [grouped, archiveOrder.groupOf, containerSize.width, archiveScrollTop, display],
+    [
+      grouped,
+      archiveOrder.groupOf,
+      containerSize.width,
+      archiveScrollTop,
+      display,
+    ],
   );
+  // Outlines are traced only for the groups on screen, and kept while the
+  // field stays the same, so scrolling through one group traces it once.
+  const packedMarkCacheRef = useRef<{
+    field: typeof packedField;
+    marks: Map<number, PackedGroupMark | null>;
+  } | null>(null);
+  const visiblePackedGroups =
+    packed && packedGroupOf
+      ? [...new Set(layout.map((scrap) => packedGroupOf(scrap.item)))]
+          .sort((a, b) => a - b)
+          .join(",")
+      : "";
+  const packedGroupMarks = useMemo(() => {
+    if (!packedGroupOf || visiblePackedGroups === "") return [];
+    let cache = packedMarkCacheRef.current;
+    if (!cache || cache.field !== packedField) {
+      cache = { field: packedField, marks: new Map() };
+      packedMarkCacheRef.current = cache;
+    }
+    const groups = visiblePackedGroups.split(",").map(Number);
+    const missing = new Set(groups.filter((group) => !cache.marks.has(group)));
+    if (missing.size > 0) {
+      const traced = buildPackedGroupMarks(
+        packedField.layout,
+        packedGroupOf,
+        missing,
+      );
+      for (const group of missing) cache.marks.set(group, null);
+      for (const mark of traced) cache.marks.set(mark.group, mark);
+    }
+    return groups.flatMap((group) => {
+      const mark = cache.marks.get(group);
+      return mark ? [mark] : [];
+    });
+  }, [packedField, packedGroupOf, visiblePackedGroups]);
   const chooseGroupBy = (next: ScrapGroupBy) => {
     setGroupBy(next);
     remember(GROUP_STORAGE_KEY, next);
-  };
-  const chooseSort = (next: ScrapSort) => {
-    setSort(next);
-    remember(SORT_STORAGE_KEY, next);
   };
   const chooseDriftLayout = (next: DriftLayout) => {
     setDriftLayout(next);
@@ -2994,17 +3092,7 @@ export function ScrapCollage({
     setHovered(false);
     setFocused(false);
     setWashingOut((current) => (current.length === 0 ? current : []));
-  }, [
-    archiveMode,
-    packed,
-    selectedKind,
-    shape,
-    places,
-    search,
-    when,
-    groupBy,
-    sort,
-  ]);
+  }, [archiveMode, packed, selectedKind, shape, places, search, when, groupBy]);
 
   /**
    * Drives the tide as a chain of self-scheduling events rather than a metronome:
@@ -3586,6 +3674,79 @@ export function ScrapCollage({
     }
   };
 
+  const groupLabel = (
+    key: string,
+    group: number,
+    x: number,
+    y: number,
+    maxWidth: number,
+    showCount: boolean,
+  ) => {
+    const named = archiveMode
+      ? archiveOrder.groups[group]
+      : packedOrder?.groups[group];
+    if (!named) return null;
+    const first = named.first;
+    return (
+      <span
+        key={key}
+        className="scrap-collage__source-label"
+        style={
+          {
+            left: x,
+            // The first row's label would rise past the top of the field.
+            top: Math.max(0, y),
+            maxWidth,
+            "--source-tint": SOURCE_TINTS[group % SOURCE_TINTS.length],
+          } as React.CSSProperties & { "--source-tint": string }
+        }
+      >
+        {groupBy === "site" && !failedFavicons.has(first.domain) && (
+          <img
+            className="scrap-collage__source-mark"
+            src={
+              first.faviconUrl ||
+              `https://www.google.com/s2/favicons?domain=${encodeURIComponent(
+                first.domain,
+              )}&sz=32`
+            }
+            alt=""
+            onError={() => markFaviconFailed(first.domain)}
+          />
+        )}
+        <span className="scrap-collage__source-text">
+          <span className="scrap-collage__source-domain">{named.label}</span>
+          {showCount && ` · ${named.count}`}
+        </span>
+      </span>
+    );
+  };
+  // Group labels sit above the scraps, so a scrap leaning over its group's
+  // edge never covers the name.
+  const groupLabels = archiveMode
+    ? sourceMarks.map((mark) =>
+        mark.labelFor
+          ? groupLabel(
+              mark.key,
+              mark.group,
+              mark.x + 3 + 6,
+              mark.y + 3 - 6,
+              mark.width - 12,
+              !mark.labelRepeats,
+            )
+          : null,
+      )
+    : packedGroupMarks.map((mark) =>
+        groupLabel(
+          `packed-${mark.group}`,
+          mark.group,
+          mark.labelX + 6,
+          mark.labelY - 6,
+          containerSize.width - mark.labelX - 12,
+          true,
+        ),
+      );
+
   const tiles = layout.map((scrap) =>
     renderTile(
       scrap,
@@ -3716,89 +3877,41 @@ export function ScrapCollage({
                     archive
                   </button>
                 </div>
-                {archiveMode && (
-                  <>
-                    <label
-                      className={`scrap-collage__order-pick${
-                        grouped ? " scrap-collage__order-pick--on" : ""
-                      }`}
-                      title="Gather the archive into groups, outlined"
+                {(archiveMode || packed) && (
+                  <button
+                    type="button"
+                    className={`scrap-collage__order-pick${
+                      groupBy !== "none" ? " scrap-collage__order-pick--on" : ""
+                    }`}
+                    aria-label={`Group scraps: ${GROUP_LABELS[groupBy]}`}
+                    onClick={() => chooseGroupBy(nextGroupBy(groupBy))}
+                  >
+                    {/* Two links of a chain, the collage studio's sources mark. */}
+                    <svg
+                      viewBox="0 0 16 16"
+                      width="12"
+                      height="12"
+                      aria-hidden="true"
                     >
-                      {/* Two links of a chain, the collage studio's sources mark. */}
-                      <svg
-                        viewBox="0 0 16 16"
-                        width="12"
-                        height="12"
-                        aria-hidden="true"
-                      >
-                        <path
-                          d="M7 9a3 3 0 0 0 4.2 0l2.3-2.3a3 3 0 0 0-4.2-4.2L8.2 3.6"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="1.3"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        />
-                        <path
-                          d="M9 7a3 3 0 0 0-4.2 0L2.5 9.3a3 3 0 0 0 4.2 4.2l1.1-1.1"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="1.3"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        />
-                      </svg>
-                      <span aria-hidden="true">{GROUP_LABELS[groupBy]}</span>
-                      <select
-                        aria-label="Group scraps"
-                        value={groupBy}
-                        onChange={(event) =>
-                          chooseGroupBy(event.target.value as ScrapGroupBy)
-                        }
-                      >
-                        {SCRAP_GROUP_OPTIONS.map((option) => (
-                          <option key={option} value={option}>
-                            {GROUP_LABELS[option]}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label
-                      className="scrap-collage__order-pick"
-                      title="Order the archive"
-                    >
-                      {/* Arrows up and down: the sort order mark. */}
-                      <svg
-                        viewBox="0 0 16 16"
-                        width="12"
-                        height="12"
-                        aria-hidden="true"
-                      >
-                        <path
-                          d="M5 13V3M2.5 5.5 5 3l2.5 2.5M11 3v10M8.5 10.5 11 13l2.5-2.5"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="1.3"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        />
-                      </svg>
-                      <span aria-hidden="true">{SORT_LABELS[sort]}</span>
-                      <select
-                        aria-label="Sort scraps"
-                        value={sort}
-                        onChange={(event) =>
-                          chooseSort(event.target.value as ScrapSort)
-                        }
-                      >
-                        {SCRAP_SORT_OPTIONS.map((option) => (
-                          <option key={option} value={option}>
-                            {SORT_LABELS[option]}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  </>
+                      <path
+                        d="M7 9a3 3 0 0 0 4.2 0l2.3-2.3a3 3 0 0 0-4.2-4.2L8.2 3.6"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.3"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                      <path
+                        d="M9 7a3 3 0 0 0-4.2 0L2.5 9.3a3 3 0 0 0 4.2 4.2l1.1-1.1"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.3"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                    {GROUP_LABELS[groupBy]}
+                  </button>
                 )}
                 <span className="scrap-collage__controls-spacer" />
                 {archiveMode && (
@@ -3849,13 +3962,13 @@ export function ScrapCollage({
               </div>
               {onDeleteScraps &&
                 (selectedScraps.length > 0 ||
-                  selectable ||
+                  bulkDeleteStep !== "idle" ||
                   (filtersActive && archiveScraps.length > 0)) && (
                   <div className="scrap-collage__bulk-delete" role="group">
                     {bulkDeleteStep === "idle" ||
                     bulkDeleteStep === "failed" ? (
                       <>
-                        {selectedScraps.length > 0 ? (
+                        {selectedScraps.length > 0 && (
                           <>
                             <span className="scrap-collage__selection-hint">
                               {selectedScraps.length} selected
@@ -3868,12 +3981,6 @@ export function ScrapCollage({
                               clear
                             </button>
                           </>
-                        ) : (
-                          selectable && (
-                            <span className="scrap-collage__selection-hint">
-                              drag across scraps to select
-                            </span>
-                          )
                         )}
                         {bulkDeleteStep === "failed" && (
                           <span role="alert">could not delete them</span>
@@ -4018,37 +4125,26 @@ export function ScrapCollage({
                     "--source-tint": mark.tint,
                   } as React.CSSProperties & { "--source-tint": string }
                 }
-              >
-                {mark.labelFor && archiveOrder.groups[mark.group] && (
-                  <span className="scrap-collage__source-label">
-                    {groupBy === "site" &&
-                      !failedFavicons.has(mark.labelFor.domain) && (
-                        <img
-                          className="scrap-collage__source-mark"
-                          src={
-                            mark.labelFor.faviconUrl ||
-                            `https://www.google.com/s2/favicons?domain=${encodeURIComponent(
-                              mark.labelFor.domain,
-                            )}&sz=32`
-                          }
-                          alt=""
-                          onError={() =>
-                            markFaviconFailed(mark.labelFor!.domain)
-                          }
-                        />
-                      )}
-                    <span className="scrap-collage__source-text">
-                      <span className="scrap-collage__source-domain">
-                        {archiveOrder.groups[mark.group].label}
-                      </span>
-                      {!mark.labelRepeats &&
-                        ` · ${archiveOrder.groups[mark.group].count}`}
-                    </span>
-                  </span>
-                )}
-              </div>
+              />
             ))}
+            {packedGroupMarks.length > 0 && (
+              <svg
+                className="scrap-collage__packed-sources"
+                width={containerSize.width}
+                height={fieldHeight}
+                aria-hidden="true"
+              >
+                {packedGroupMarks.map((mark) => (
+                  <path
+                    key={mark.group}
+                    d={mark.path}
+                    stroke={SOURCE_TINTS[mark.group % SOURCE_TINTS.length]}
+                  />
+                ))}
+              </svg>
+            )}
             {tiles}
+            {groupLabels}
           </div>
         </div>
       ) : (
@@ -4075,8 +4171,7 @@ export function ScrapCollage({
                 {"next "}
                 <span
                   style={{
-                    color:
-                      SOURCE_TINTS[pinnedGroup.next % SOURCE_TINTS.length],
+                    color: SOURCE_TINTS[pinnedGroup.next % SOURCE_TINTS.length],
                   }}
                 >
                   {archiveOrder.groups[pinnedGroup.next].label}

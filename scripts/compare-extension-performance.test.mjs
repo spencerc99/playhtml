@@ -287,3 +287,93 @@ test("drops the sign from a change that rounds to zero", () => {
     /\| LayoutDuration \| 0\.010s \| 0\.010s \| 0\.000s \(within noise\) \|/,
   );
 });
+
+function withStorage() {
+  const trace = traceSummary();
+  for (const item of trace.summary) {
+    item.medianMetrics = { ...trace.summary[0].medianMetrics };
+    item.workerCpuMs = 5;
+    item.storage = {
+      serializations: 25,
+      pending_requests: 1,
+      batch_5: 1,
+      batch_25: 2,
+      aggregate: 3,
+      history: 10,
+      pending_1000: 1,
+      pending_10000: 2,
+      pending_100000: 3,
+      heap_start: MB,
+      heap_end: MB,
+      idle_ms: 1,
+      sustained_first: 4,
+      sustained_last: 4,
+    };
+  }
+  return trace;
+}
+
+test("shows actionable changes above folded tables and gates only storage counts", () => {
+  const trace = withStorage();
+  trace.summary[1].storage.pending_requests = 501;
+  trace.summary[1].storage.aggregate = 100;
+  trace.summary[1].workerCpuMs = 40;
+  const result = compareSummaries(trace);
+  assert.equal(result.regressions.length, 1);
+  const report = formatMarkdownReport(result);
+  const summary = report.split("<details>")[0];
+  assert.match(summary, /Requests to read 500 pending events · 1 → 501/);
+  assert.match(summary, /Service worker CPU.*informational/);
+  assert.match(summary, /Daily activity.*informational/);
+  assert.doesNotMatch(summary, /Run spread|within noise|Renderer Events/);
+  assert.match(report, /Read 500 from 100,000/);
+});
+
+test("fails missing storage data and distinguishes unavailable worker timing from zero", () => {
+  const trace = withStorage();
+  delete trace.summary[1].storage.serializations;
+  trace.summary[1].workerCpuMs = null;
+  const result = compareSummaries(trace);
+  assert.equal(result.regressions.length, 1);
+  assert.match(formatMarkdownReport(result), /missing.*Serializations/);
+  assert.match(formatMarkdownReport(result), /Service worker CPU.*unavailable/);
+});
+
+test("only sums task CPU on the marked service worker thread during the trace", async () => {
+  const { workerCpuMs } = await import("./trace-extension-performance.mjs");
+  const mark = { name: "playhtml-worker-start", pid: 1, tid: 2, ts: 100 };
+  const task = {
+    ...mark,
+    ts: 200,
+    name: "RunTask",
+    ph: "X",
+    dur: 6000,
+    tdur: 2000,
+  };
+  assert.equal(workerCpuMs([task]), null);
+  assert.equal(workerCpuMs([mark, { ...task, tdur: undefined }]), null);
+  assert.equal(
+    workerCpuMs([
+      mark,
+      task,
+      { ...task, ts: 300 },
+      { ...task, pid: 2 },
+      { ...task, tid: 1 },
+      { ...task, ts: 10 },
+      { ...task, name: "FunctionCall" },
+    ]),
+    4,
+  );
+});
+
+test("the read-only storage job compares counts without requiring a browser trace", async () => {
+  const { compareStorage } = await import("./compare-extension-performance.mjs");
+  const { summary } = withStorage();
+  summary[1].storage.serializations++;
+  const result = compareStorage(...summary);
+  assert.equal(result.regressions.length, 1);
+  const report = formatMarkdownReport(result);
+  assert.match(report, /Extension Storage Report/);
+  assert.doesNotMatch(report, /Browser trace|undefined/);
+  assert.throws(() => compareStorage({}, {}), /Missing storage/);
+});

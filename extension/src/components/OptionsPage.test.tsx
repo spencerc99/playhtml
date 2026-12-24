@@ -11,6 +11,7 @@ const featureState = vi.hoisted(() => ({
   experimentAccess: false,
   internalAccess: true,
   bagSettingsEnabled: true,
+  isFirefox: false,
 }));
 
 vi.mock("./OptionsPage.scss", () => ({}));
@@ -28,6 +29,7 @@ vi.mock("../features/useFeatureAccess", () => ({
   useFeatureState: () => ({ enabled: featureState.bagSettingsEnabled }),
 }));
 vi.mock("../utils/extensionPage", () => ({
+  isFirefoxExtensionPageUrl: () => featureState.isFirefox,
   isSafariExtensionPageUrl: () => false,
 }));
 vi.mock("../storage/playerIdentity", () => ({
@@ -65,6 +67,7 @@ describe("OptionsPage", () => {
     featureState.experimentAccess = false;
     featureState.internalAccess = true;
     featureState.bagSettingsEnabled = true;
+    featureState.isFirefox = false;
     vi.mocked(browser.storage.local.get).mockResolvedValue({});
   });
 
@@ -173,9 +176,9 @@ describe("OptionsPage", () => {
     });
     const { container, root } = await renderOptions();
     try {
-      const checkbox = Array.from(container.querySelectorAll("label")).find(
-        (label) => label.textContent?.includes("show milestone popups"),
-      )?.querySelector<HTMLInputElement>('input[type="checkbox"]');
+      const checkbox = Array.from(container.querySelectorAll("label"))
+        .find((label) => label.textContent?.includes("show milestone popups"))
+        ?.querySelector<HTMLInputElement>('input[type="checkbox"]');
 
       expect(checkbox?.checked).toBe(false);
       await act(async () => checkbox?.click());
@@ -192,9 +195,9 @@ describe("OptionsPage", () => {
     vi.mocked(browser.storage.local.get).mockResolvedValue({});
     const { container, root } = await renderOptions();
     try {
-      const checkbox = Array.from(container.querySelectorAll("label")).find(
-        (label) => label.textContent?.includes("make this my new tab"),
-      )?.querySelector<HTMLInputElement>('input[type="checkbox"]');
+      const checkbox = Array.from(container.querySelectorAll("label"))
+        .find((label) => label.textContent?.includes("make this my new tab"))
+        ?.querySelector<HTMLInputElement>('input[type="checkbox"]');
 
       expect(checkbox).toBeDefined();
       expect(checkbox?.checked).toBe(false);
@@ -209,11 +212,25 @@ describe("OptionsPage", () => {
     });
     const { container, root } = await renderOptions();
     try {
-      const checkbox = Array.from(container.querySelectorAll("label")).find(
-        (label) => label.textContent?.includes("make this my new tab"),
-      )?.querySelector<HTMLInputElement>('input[type="checkbox"]');
+      const checkbox = Array.from(container.querySelectorAll("label"))
+        .find((label) => label.textContent?.includes("make this my new tab"))
+        ?.querySelector<HTMLInputElement>('input[type="checkbox"]');
 
       expect(checkbox?.checked).toBe(true);
+    } finally {
+      cleanup(root, container);
+    }
+  });
+
+  it("leaves the new tab choice to Firefox in Firefox", async () => {
+    featureState.isFirefox = true;
+    const { container, root } = await renderOptions();
+    try {
+      const browserSection = container.querySelector("#browser");
+      expect(browserSection?.textContent).toContain(
+        "Firefox Settings → Home → New tabs",
+      );
+      expect(browserSection?.textContent).not.toContain("make this my new tab");
     } finally {
       cleanup(root, container);
     }

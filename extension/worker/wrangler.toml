@@ -111,6 +111,18 @@ namespace_id = "1620187043"
   limit = 10
   period = 60
 
+# Public event ingest (POST /events), per client IP. The extension uploads at
+# most one batch every few seconds per browser while it is in use, so this
+# leaves room for dozens of browsers behind one shared address. A 429 is
+# retried: the extension keeps the batch pending and sends it later.
+[[ratelimits]]
+name = "EVENT_INGEST_RATE_LIMITER"
+namespace_id = "1620187044"
+
+  [ratelimits.simple]
+  limit = 600
+  period = 60
+
 [[d1_databases]]
 binding = "WWO_ADMIN_DB"
 database_name = "wwo-admin"

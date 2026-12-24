@@ -1,5 +1,16 @@
 # @playhtml/extension
 
+## 0.1.32 (2026-12-24)
+
+- Cursor trails on a page now play smoothly in Safari instead of stuttering.
+- In Safari, exporting a collage picture now saves both the front and the back, and dragging a piece no longer highlights the others.
+- Cursor trails on a page now keep earlier trails on screen, faded underneath the newest ones, and quick movements draw in smoothly instead of flashing on and off.
+- New scraps features: save the scraps as a picture, a new packed view lays scraps irregularly, group scraps by site or day, and scraps now only save buttons that look like buttons
+- Collage studio behavior nits. You can now rotate each item individually when rotating within a group by holding down `Alt`.
+- In Firefox, the history page is now your actual new tab, so the address bar starts empty and ready to type. Switch it back anytime in Firefox Settings → Home → New tabs.
+- Moving to a new browser? Import your exported data right at the start of setup, and pick up as the same you. Your sharing choices come along too, so there's nothing else to set up.
+- Importing into a browser you already use now asks whether to keep being you or replace your identity with the imported one, and keeps you unless you say otherwise.
+
 ## 0.1.31 (2026-11-18)
 
 - Privacy toggles: Turn we were online off on any site from the popup, or keep what it collects there just for you. Sites you turned off are listed in Settings, where you can also add one. You can also delete data collected from a site you turned off, on your computer and the shared copy.

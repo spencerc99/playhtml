@@ -10,6 +10,7 @@ import {
   mirrorGroup,
   piecesInRect,
   rectBetween,
+  rotateEach,
   rotateGroup,
   scaleGroup,
   translateGroup,
@@ -274,6 +275,16 @@ describe("turning a group", () => {
     // Sizes are untouched.
     expect(first.width).toBe(100);
     expect(first.height).toBe(50);
+  });
+
+  it("turns each piece in place, keeping where it sits", () => {
+    const pieces = [
+      box({ x: 100, y: -25, rotation: 10 }),
+      box({ x: -200, y: -25, rotation: 350 }),
+    ];
+    const [first, second] = rotateEach(pieces, 30);
+    expect(first).toMatchObject({ x: 100, y: -25, rotation: 40 });
+    expect(second).toMatchObject({ x: -200, y: -25, rotation: 20 });
   });
 
   it("measures the angle round a center with zero pointing right", () => {

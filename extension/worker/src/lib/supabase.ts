@@ -49,6 +49,7 @@ export interface Env {
   INTERNET_MAP_PASSWORD?: string; // Optional: shared password that opens map bundles only
   SHARED_COLLAGES: R2Bucket;      // Public, view-only shared collages and their pictures
   COLLAGE_SHARE_RATE_LIMITER: RateLimit; // Public collage share upload limiter
+  EVENT_INGEST_RATE_LIMITER: RateLimit; // Public event ingest limiter, per client IP
   COLLAGE_VIEWER_ORIGIN?: string; // Optional: where share links open, for local development
   // Gates rejecting unsigned color updates and access requests: "true" rejects
   // them, anything else accepts them as legacy requests. Meant to be turned on

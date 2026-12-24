@@ -99,6 +99,17 @@ describe("groupVisits", () => {
       ["scrap_3"],
     ]);
   });
+
+  it("gathers by whatever visitOf answers, such as a group number", () => {
+    const visits = groupVisits(
+      [image(0, 1), image(1, 2), image(2, 3), image(3, 1)],
+      (item) => (item.id === "scrap_3" ? 1 : 0),
+    );
+    expect(visits.map((visit) => visit.map((item) => item.id))).toEqual([
+      ["scrap_0", "scrap_1", "scrap_2"],
+      ["scrap_3"],
+    ]);
+  });
 });
 
 describe("packScraps", () => {
@@ -152,6 +163,32 @@ describe("packField", () => {
     const more = packField(items, field);
     expect(more.scraps.slice(0, 120)).toEqual(first.scraps);
     expect(more.height).toBeGreaterThan(first.height);
+  });
+
+  it("keeps a group's placed scraps still when more of it is packed", () => {
+    // One group that runs across the join between two blocks.
+    const grouped = { ...field, visitOf: () => 0, sizeBlock: 120 };
+    const items = mixed(240);
+    const first = packField(items.slice(0, 120), grouped);
+    const more = packField(items, grouped);
+    const placed = (scraps: PackedScrap[]) =>
+      new Map(scraps.map((scrap) => [scrap.item.key, scrap]));
+    const before = placed(first.scraps);
+    const after = placed(more.scraps);
+    for (const [key, scrap] of before) expect(after.get(key)).toEqual(scrap);
+  });
+
+  it("keeps blocks lined up with the caller's chunks when a scrap has no size", () => {
+    const grouped = { ...field, visitOf: () => 0, sizeBlock: 120 };
+    const items = mixed(240);
+    items[5] = image(5, 1, [0, 0]);
+    const first = packField(items.slice(0, 120), grouped);
+    const more = packField(items, grouped);
+    expect(first.scraps).toHaveLength(119);
+    const after = new Map(more.scraps.map((scrap) => [scrap.item.key, scrap]));
+    for (const scrap of first.scraps) {
+      expect(after.get(scrap.item.key)).toEqual(scrap);
+    }
   });
 
   it("keeps words at the size the page gives them", () => {

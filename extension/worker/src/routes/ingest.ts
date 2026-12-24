@@ -2,6 +2,7 @@
 // ABOUTME: Validates, rate-limits, and stores event batches in Supabase with page metadata.
 
 import { createSupabaseClient, type Env } from '../lib/supabase';
+import { readBodyTextCapped } from '../lib/requestInput';
 import {
   getValidEventTypes,
   type CollectionEventType,
@@ -10,8 +11,53 @@ import {
 } from '@playhtml/extension-types';
 import { broadcastLiveEvents } from '../live/broadcast';
 
-// Rate limiting: max events per request
+/** Most events one request may carry; the extension uploads at most 500 at a time. */
 const MAX_EVENTS_PER_REQUEST = 500;
+
+/**
+ * Largest request body accepted, in bytes. A full batch of 500 navigation
+ * events on an ordinary URL is about 300 KB, and about 2.2 MB when every
+ * event carries a 2,000-character URL. The extension treats a 413 as a batch
+ * the worker will never take and keeps it local, so this sits well above any
+ * real batch; it exists to stop one request carrying an unbounded blob.
+ */
+export const MAX_INGEST_BODY_BYTES = 5 * 1024 * 1024;
+
+/** Seconds a refused client is told to wait; the limiter counts per minute. */
+const RATE_LIMIT_RETRY_SECONDS = 60;
+
+const JSON_HEADERS = {
+  'Content-Type': 'application/json',
+  'Access-Control-Allow-Origin': '*',
+};
+
+function jsonResponse(
+  status: number,
+  body: unknown,
+  extraHeaders: Record<string, string> = {},
+): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...JSON_HEADERS, ...extraHeaders },
+  });
+}
+
+/**
+ * Whether this client has sent too many batches this minute. Fails open: if
+ * the limiter itself is unavailable, ingest carries on rather than refusing
+ * every extension at once.
+ */
+async function isRateLimited(request: Request, env: Env): Promise<boolean> {
+  try {
+    const outcome = await env.EVENT_INGEST_RATE_LIMITER.limit({
+      key: request.headers.get('CF-Connecting-IP') ?? 'unidentified-client',
+    });
+    return !outcome.success;
+  } catch (error) {
+    console.warn('[Ingest] Rate limiter unavailable; accepting the request:', error);
+    return false;
+  }
+}
 
 interface IngestEvent {
   id: string;
@@ -202,6 +248,56 @@ async function persistPageMetadataHistory(
   return insertedCount;
 }
 
+/** An unpaired UTF-16 surrogate: half of an emoji or other character outside the BMP. */
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+/** Postgres refuses NUL in text and jsonb values. */
+const NUL_CHAR = /\u0000/g;
+
+/**
+ * A copy of `value` that Postgres will store. JSON.stringify writes an
+ * unpaired surrogate as an escape like "\ude04", which Postgres rejects with
+ * "Unicode low surrogate must follow a high surrogate", and it rejects
+ * "\u0000" outright. Either fails the whole batch, and the extension retries a
+ * failed batch forever. Unpaired surrogates become U+FFFD and NUL characters
+ * are dropped, in keys and values alike.
+ */
+export function toPostgresSafe(value: unknown): unknown {
+  if (typeof value === 'string') {
+    return value.replace(LONE_SURROGATE, '\uFFFD').replace(NUL_CHAR, '');
+  }
+  if (Array.isArray(value)) return value.map(toPostgresSafe);
+  if (isObject(value)) {
+    // fromEntries defines own properties, so a "__proto__" key stays a key.
+    return Object.fromEntries(
+      Object.entries(value).map(([key, entry]) => [
+        toPostgresSafe(key) as string,
+        toPostgresSafe(entry),
+      ]),
+    );
+  }
+  return value;
+}
+
+/** Deepest nesting of arrays and objects an event may have; real events stay under 10. */
+export const MAX_EVENT_DEPTH = 32;
+
+/**
+ * Whether `value` nests arrays and objects deeper than `maxDepth`. Walks with
+ * an explicit stack, so a hostile payload cannot overflow the call stack here,
+ * and events that pass it are shallow enough for toPostgresSafe's recursion.
+ */
+export function nestsDeeperThan(value: unknown, maxDepth: number): boolean {
+  const stack: Array<[unknown, number]> = [[value, 0]];
+  while (stack.length > 0) {
+    const [current, depth] = stack.pop()!;
+    if (!isObject(current)) continue;
+    if (depth >= maxDepth) return true;
+    for (const child of Object.values(current)) stack.push([child, depth + 1]);
+  }
+  return false;
+}
+
 /** Page URL schemes the content script runs on: web pages, and local files when the user allows it. */
 const INGEST_URL_PROTOCOLS = new Set(['http:', 'https:', 'file:']);
 
@@ -217,6 +313,9 @@ export function ingestEventProblem(event: unknown, index: number, validTypes: st
   }
   if (!validTypes.includes(type as string)) {
     return `Invalid event type at index ${index}: ${String(type)}`;
+  }
+  if (nestsDeeperThan(event, MAX_EVENT_DEPTH)) {
+    return `Invalid event at index ${index}: nested deeper than ${MAX_EVENT_DEPTH} levels`;
   }
   if (typeof ts !== 'number' || !Number.isFinite(ts) || Math.abs(ts) > MAX_DATE_MS) {
     return `Invalid ts at index ${index}: expected epoch milliseconds`;
@@ -249,7 +348,10 @@ export function ingestEventProblem(event: unknown, index: number, validTypes: st
  * - We protect via: validation, rate limits, and data anonymity
  * 
  * Protections in place:
- * - Rate limit: max 500 events per request
+ * - Rate limit: EVENT_INGEST_RATE_LIMITER requests per client IP per minute
+ *   (wrangler.toml), answered with 429 and Retry-After
+ * - Size caps: MAX_INGEST_BODY_BYTES per request body (413) and
+ *   MAX_EVENTS_PER_REQUEST events per request (400)
  * - Validation: strict event type and structure checks
  * - No PII: participant IDs are anonymous, randomly generated
  * 
@@ -267,8 +369,30 @@ export async function handleIngest(
   ctx: ExecutionContext
 ): Promise<Response> {
   try {
-    const body = await request.json();
-    const { events } = body as { events?: unknown };
+    if (await isRateLimited(request, env)) {
+      return jsonResponse(
+        429,
+        { error: 'Too many requests. Try again in a minute.' },
+        { 'Retry-After': String(RATE_LIMIT_RETRY_SECONDS) },
+      );
+    }
+
+    const read = await readBodyTextCapped(request, MAX_INGEST_BODY_BYTES);
+    if (!read.ok) {
+      return read.problem === 'too-large'
+        ? jsonResponse(413, {
+            error: `Request body too large. Max ${MAX_INGEST_BODY_BYTES} bytes`,
+          })
+        : jsonResponse(400, { error: 'Invalid request: unreadable body' });
+    }
+
+    let body: unknown;
+    try {
+      body = JSON.parse(read.text);
+    } catch {
+      return jsonResponse(400, { error: 'Invalid request: body is not JSON' });
+    }
+    const { events } = (isObject(body) ? body : {}) as { events?: unknown };
     
     if (!Array.isArray(events) || events.length === 0) {
       return new Response(
@@ -283,7 +407,6 @@ export async function handleIngest(
       );
     }
     
-    // Rate limit: max events per request
     if (events.length > MAX_EVENTS_PER_REQUEST) {
       return new Response(
         JSON.stringify({ error: `Too many events. Max ${MAX_EVENTS_PER_REQUEST} per request` }),
@@ -315,7 +438,7 @@ export async function handleIngest(
       }
     }
 
-    const typedEvents = events as IngestEvent[];
+    const typedEvents = events.map(toPostgresSafe) as IngestEvent[];
     const metadataSnapshots: PageMetadataSnapshot[] = [];
     const declaredCanonicals: DeclaredCanonical[] = [];
     for (const event of typedEvents) {

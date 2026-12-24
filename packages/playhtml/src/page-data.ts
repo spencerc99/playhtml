@@ -51,6 +51,7 @@ function notifyPageDataListeners<T>(
   deps: PageDataDeps,
   listeners: Set<(data: T) => void>,
 ): void {
+  if (listeners.size === 0) return;
   const currentProxy = deps.getStorePlay()[PAGE_TAG]?.[name];
   if (currentProxy === undefined) return;
   const plain = cloneStoreValue(currentProxy) as T;

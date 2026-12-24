@@ -30,6 +30,13 @@ export default defineConfig({
     action: {
       default_title: "we were online",
     },
+    // Firefox lets extensions own the new tab and asks the person to keep or
+    // undo it, so the history page is the real new tab there: the address bar
+    // stays empty and focused. Chromium has no way to make an override opt-in,
+    // so it uses the runtime redirect in features/newtab/takeover.ts instead.
+    ...(browser === "firefox"
+      ? { chrome_url_overrides: { newtab: "walking-record.html" } }
+      : {}),
     commands: {
       "open-inventory": {
         suggested_key: {

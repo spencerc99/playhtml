@@ -216,14 +216,24 @@ function pageStatsKey(domain: string, normalizedUrl: string): string {
   return `${domain}::${normalizedUrl}`;
 }
 
+// Events usually share a timezone. Keep just the last formatter so a backfill
+// can cross timezones without retaining one formatter per historical zone.
+let dayFormatter: { timezone: string; formatter: Intl.DateTimeFormat } | undefined;
+
 function localDayKey(timestamp: number, timezone: string): string {
   try {
-    const parts = new Intl.DateTimeFormat("en-US", {
-      timeZone: timezone,
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-    }).formatToParts(timestamp);
+    if (!dayFormatter || dayFormatter.timezone !== timezone) {
+      dayFormatter = {
+        timezone,
+        formatter: new Intl.DateTimeFormat("en-US", {
+          timeZone: timezone,
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+        }),
+      };
+    }
+    const parts = dayFormatter.formatter.formatToParts(timestamp);
     const values = new Map(parts.map((part) => [part.type, part.value]));
     return `${values.get("year")}-${values.get("month")}-${values.get("day")}`;
   } catch {
@@ -2859,11 +2869,12 @@ export class LocalEventStore {
 
   /**
    * Add a batch of events using ID upserts and canonical scrap deduplication.
-   * Incrementally updates aggregates for accepted events.
+   * Incrementally updates aggregates for accepted events. With keepHeld, an
+   * event already stored under the same id is left as it is.
    */
   async addEvents(
     events: CollectionEvent[],
-    options: { updateStats?: boolean } = {},
+    options: { updateStats?: boolean; keepHeld?: boolean } = {},
   ): Promise<CollectionEvent[]> {
     await this.ensureInitialized();
 
@@ -2875,15 +2886,24 @@ export class LocalEventStore {
       !updateStats || (await this.canUpdateStatsIncrementally());
 
     const storedEventsById = new Map<string, StoredCollectionEvent>();
+    // A collection batch normally comes from one page. Never reuse metadata
+    // supplied by an event for another event, even when their URLs match.
+    let lastPage:
+      | { url: string; domain: string; normalizedUrl: string }
+      | undefined;
     for (const event of events) {
       const storedEvent = prepareStoredEvent(event);
-      if (storedEvent.meta?.url) {
-        if (!storedEvent.domain) {
-          storedEvent.domain = extractDomain(storedEvent.meta.url);
+      const url = storedEvent.meta?.url;
+      if (url && (!storedEvent.domain || !storedEvent.normalizedUrl)) {
+        if (lastPage?.url !== url) {
+          lastPage = {
+            url,
+            domain: extractDomain(url),
+            normalizedUrl: normalizeUrl(url),
+          };
         }
-        if (!storedEvent.normalizedUrl) {
-          storedEvent.normalizedUrl = normalizeUrl(storedEvent.meta.url);
-        }
+        storedEvent.domain ||= lastPage.domain;
+        storedEvent.normalizedUrl ||= lastPage.normalizedUrl;
       }
       if (storedEvent.type === "element") {
         const canonicalScrapKey = getScrapEncounterKey(
@@ -2906,9 +2926,10 @@ export class LocalEventStore {
       canonicalScrapKeys.add(event.canonicalScrapKey);
       return true;
     });
-    let eventsForStats = storedEvents.map(toCollectionEvent);
+    let eventsForStats: CollectionEvent[] = [];
 
     if (!canUpdateStats) {
+      eventsForStats = storedEvents.map(toCollectionEvent);
       this.queueEventsForStatsAfterBackfill(eventsForStats);
     }
 
@@ -2945,6 +2966,8 @@ export class LocalEventStore {
             getKeyRequest.onsuccess = () => {
               if (getKeyRequest.result === undefined) {
                 insertedEvents.push(event);
+              } else if (options.keepHeld) {
+                return;
               }
               evtStore.put(event);
               keysStore.put(eventKey(event));
@@ -3030,6 +3053,11 @@ export class LocalEventStore {
    * Store one batch of a larger import without touching aggregates. Returns the
    * newly stored events. Call finishImport once the last batch is in, or after
    * the import fails partway.
+   *
+   * Imported events are marked as uploaded. The browser that recorded them
+   * already sent what was shared there, and the file doesn't say which of the
+   * rest was kept private, so none of it is sent from here. Events already
+   * held keep their own upload state.
    */
   async addImportedEventBatch(
     events: CollectionEvent[],
@@ -3038,7 +3066,10 @@ export class LocalEventStore {
     // second rebuild while the import is still storing batches.
     await this.ensureSessionStatsBackfilled();
     await this.ensureAggregateDaysBackfilled();
-    const stored = await this.addEvents(events, { updateStats: false });
+    const stored = await this.addEvents(
+      events.map((event) => ({ ...event, uploaded: true })),
+      { updateStats: false, keepHeld: true },
+    );
     if (stored.length > 0 && !this.importStatsStale) {
       // Persist the gap so the next start rebuilds if this import never finishes.
       await this.writeStatsBackfillState("running");
@@ -3098,9 +3129,7 @@ export class LocalEventStore {
 
   /** Store server-restored history as uploaded before rebuilding aggregates. */
   async addRestoredEvents(events: CollectionEvent[]): Promise<void> {
-    await this.addImportedEvents(
-      events.map((event) => ({ ...event, uploaded: true })),
-    );
+    await this.addImportedEvents(events);
   }
 
   private static emptyAggregate(
@@ -3158,13 +3187,19 @@ export class LocalEventStore {
   private static applyEventsToAggregate(
     agg: DomainStatsAggregate,
     events: CollectionEvent[],
+    sizes?: Map<CollectionEvent, number>,
   ): void {
     agg.storageSizeBytes ??= 0;
 
     for (const evt of events) {
       const previousLastVisit = agg.lastVisit;
       agg.eventsByType[evt.type] = (agg.eventsByType[evt.type] ?? 0) + 1;
-      agg.storageSizeBytes += JSON.stringify(evt).length;
+      let size = sizes?.get(evt);
+      if (size === undefined) {
+        size = JSON.stringify(evt).length;
+        sizes?.set(evt, size);
+      }
+      agg.storageSizeBytes += size;
       if (agg.firstVisit === 0 || evt.ts < agg.firstVisit) {
         agg.firstVisit = evt.ts;
       }
@@ -3333,13 +3368,15 @@ export class LocalEventStore {
       transaction.oncomplete = () => resolve();
       transaction.onerror = () => reject(transaction.error);
 
+      // Global, domain and page stats all count the same event.
+      const sizes = new Map<CollectionEvent, number>();
       for (const [key, { domain, events }] of keyToEvents) {
         const getReq = statsStore.get(key);
         getReq.onsuccess = () => {
           const agg: DomainStatsAggregate =
             getReq.result ?? LocalEventStore.emptyAggregate(key, domain);
 
-          LocalEventStore.applyEventsToAggregate(agg, events);
+          LocalEventStore.applyEventsToAggregate(agg, events, sizes);
           const uniqueUrls = LocalEventStore.uniqueUrlsForEvents(events);
           if (uniqueUrls.length === 0) {
             statsStore.put(agg);
@@ -3378,6 +3415,7 @@ export class LocalEventStore {
    * Get events that have not yet been uploaded (uploaded !== true)
    */
   async getPendingEvents(limit: number): Promise<CollectionEvent[]> {
+    if (!(limit > 0)) return [];
     await this.ensureInitialized();
 
     return new Promise((resolve, reject) => {
@@ -3389,24 +3427,12 @@ export class LocalEventStore {
       const transaction = this.db.transaction([STORE_NAME], "readonly");
       const store = transaction.objectStore(STORE_NAME);
       const uploadStateIndex = store.index("uploadState");
-      const request = uploadStateIndex.openCursor(
+      // A bounded getAll preserves index order without one callback per row.
+      const request = uploadStateIndex.getAll(
         IDBKeyRange.only(UPLOAD_STATE_PENDING),
+        Math.min(Math.ceil(limit), 0xffffffff),
       );
-
-      const events: CollectionEvent[] = [];
-
-      request.onsuccess = (event) => {
-        const cursor = (event.target as IDBRequest<IDBCursorWithValue>).result;
-
-        if (cursor && events.length < limit) {
-          const evt = cursor.value as StoredCollectionEvent;
-          events.push(toCollectionEvent(evt));
-          cursor.continue();
-        } else {
-          resolve(events);
-        }
-      };
-
+      request.onsuccess = () => resolve(request.result.map(toCollectionEvent));
       request.onerror = () => reject(request.error);
     });
   }

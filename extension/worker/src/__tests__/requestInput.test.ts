@@ -6,6 +6,7 @@ import {
   decodePathSegment,
   parseOptionalIsoDate,
   parseOptionalPositiveInt,
+  readBodyTextCapped,
   readJsonObject,
 } from '../lib/requestInput';
 import { isParticipantKey } from '../lib/participantKey';
@@ -76,5 +77,39 @@ describe('isParticipantKey', () => {
     expect(isParticipantKey(`pk_04${'A'.repeat(128)}`)).toBe(false);
     expect(isParticipantKey('pk_04abc')).toBe(false);
     expect(isParticipantKey(42)).toBe(false);
+  });
+});
+
+describe('readBodyTextCapped', () => {
+  const post = (body: string, headers: Record<string, string> = {}) =>
+    new Request('https://example.com/', { method: 'POST', body, headers });
+
+  it('reads a body at the cap', async () => {
+    await expect(readBodyTextCapped(post('abcd'), 4)).resolves.toEqual({ ok: true, text: 'abcd' });
+  });
+
+  it('refuses a body one byte over the cap', async () => {
+    await expect(readBodyTextCapped(post('abcde'), 4)).resolves.toEqual({
+      ok: false,
+      problem: 'too-large',
+    });
+  });
+
+  it('counts bytes, not characters', async () => {
+    await expect(readBodyTextCapped(post('\u00e9\u00e9\u00e9'), 4)).resolves.toEqual({
+      ok: false,
+      problem: 'too-large',
+    });
+  });
+
+  it('refuses a declared length over the cap', async () => {
+    await expect(
+      readBodyTextCapped(post('a', { 'Content-Length': '999' }), 4),
+    ).resolves.toEqual({ ok: false, problem: 'too-large' });
+  });
+
+  it('reads an empty request as empty text', async () => {
+    const request = new Request('https://example.com/', { method: 'POST' });
+    await expect(readBodyTextCapped(request, 4)).resolves.toEqual({ ok: true, text: '' });
   });
 });

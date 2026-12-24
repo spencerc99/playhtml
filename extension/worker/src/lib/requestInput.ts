@@ -24,6 +24,51 @@ export async function readJsonObject(
   return body as Record<string, unknown>;
 }
 
+/** Why a capped body read gave up: it was larger than allowed, or it could not be read. */
+export type CappedBodyProblem = 'too-large' | 'unreadable';
+
+/**
+ * The request body as text, or why it was not read. Refuses a declared
+ * Content-Length over `maxBytes` before reading anything, and stops reading a
+ * body that grows past it, so a chunked request without a length is capped too.
+ */
+export async function readBodyTextCapped(
+  request: Request,
+  maxBytes: number,
+): Promise<{ ok: true; text: string } | { ok: false; problem: CappedBodyProblem }> {
+  const declared = Number(request.headers.get('Content-Length'));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    return { ok: false, problem: 'too-large' };
+  }
+  if (!request.body) return { ok: true, text: '' };
+
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return { ok: false, problem: 'too-large' };
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return { ok: false, problem: 'unreadable' };
+  }
+
+  const joined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    joined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { ok: true, text: new TextDecoder().decode(joined) };
+}
+
 /** A date ("2026-11-11") or ISO date-time ("2026-11-11T10:00:00.000Z", optional offset). */
 const ISO_DATE_PATTERN =
   /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
