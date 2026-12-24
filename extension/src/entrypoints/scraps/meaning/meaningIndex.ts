@@ -23,7 +23,14 @@ function openDatabase(): Promise<IDBDatabase> {
         db.createObjectStore(VECTORS, { keyPath: "src" });
       }
     };
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => {
+      // The browser closes the database itself after a storage failure such as
+      // a full disk; the next use opens it again.
+      request.result.onclose = () => {
+        opening = null;
+      };
+      resolve(request.result);
+    };
     request.onerror = () => {
       opening = null;
       reject(request.error);

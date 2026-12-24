@@ -4,7 +4,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   IDBIndex as FakeIDBIndex,
+  IDBObjectStore as FakeIDBObjectStore,
   IDBKeyRange as fakeIDBKeyRange,
+  forceCloseDatabase,
   indexedDB as fakeIndexedDB,
 } from "fake-indexeddb";
 import {
@@ -290,6 +292,40 @@ afterEach(async () => {
   closeStores();
   await deleteEventDatabase();
   restoreIndexedDBGlobals();
+});
+
+describe("LocalEventStore storage failures", () => {
+  it("opens the database again after the browser closes it", async () => {
+    const store = createStore();
+    await store.addEvents([event("before", "cursor")]);
+
+    // What a full disk does to an open database.
+    const { db } = store as unknown as { db: never };
+    forceCloseDatabase(db);
+    await waitForBackgroundDatabaseWork();
+
+    await store.addEvents([event("after", "cursor")]);
+    expect((await store.getAllEvents()).map(({ id }) => id).sort()).toEqual([
+      "after",
+      "before",
+    ]);
+  });
+
+  it("fails instead of waiting forever when a write is aborted", async () => {
+    const store = createStore();
+    await store.addEvents([event("held", "cursor")]);
+    const put = vi
+      .spyOn(FakeIDBObjectStore.prototype, "put")
+      .mockImplementationOnce(function (this: IDBObjectStore) {
+        this.transaction.abort();
+        return undefined as never;
+      });
+    await expect(
+      store.addEvents([event("lost", "cursor")]),
+    ).rejects.not.toBeUndefined();
+    put.mockRestore();
+    expect(await store.getAllEvents()).toHaveLength(1);
+  });
 });
 
 describe("LocalEventStore aggregates", () => {

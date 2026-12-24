@@ -508,14 +508,19 @@ export class LocalEventStore {
           return;
         }
 
+        const forget = () => {
+          if (this.db !== db) return;
+          this.db = null;
+          this.isInitialized = false;
+          this.initPromise = null;
+        };
         db.onversionchange = () => {
           db.close();
-          if (this.db === db) {
-            this.db = null;
-            this.isInitialized = false;
-            this.initPromise = null;
-          }
+          forget();
         };
+        // The browser closes the database itself after a storage failure such
+        // as a full disk. The next use opens it again.
+        db.onclose = forget;
         this.db = db;
         this.isInitialized = true;
         if (VERBOSE) {
@@ -876,6 +881,7 @@ export class LocalEventStore {
       });
       transaction.oncomplete = () => resolve();
       transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
     });
   }
 
@@ -963,6 +969,7 @@ export class LocalEventStore {
 
       transaction.oncomplete = () => resolve();
       transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
     });
   }
 
@@ -1045,6 +1052,7 @@ export class LocalEventStore {
       };
       transaction.oncomplete = () => resolve();
       transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
     });
 
     for (let index = 0; index < days.length; index += 1_000) {
@@ -1058,6 +1066,7 @@ export class LocalEventStore {
         for (const day of batch) store.put(day);
         transaction.oncomplete = () => resolve();
         transaction.onerror = () => reject(transaction.error);
+        transaction.onabort = () => reject(transaction.error);
       });
     }
   }
@@ -1126,6 +1135,7 @@ export class LocalEventStore {
       statsCursorRequest.onerror = () => reject(statsCursorRequest.error);
       stateRequest.onerror = () => reject(stateRequest.error);
       transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
     });
   }
 
@@ -1204,6 +1214,7 @@ export class LocalEventStore {
       }
       transaction.oncomplete = () => resolve();
       transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
     });
   }
 
@@ -1221,6 +1232,7 @@ export class LocalEventStore {
       });
       transaction.oncomplete = () => resolve();
       transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
     });
   }
 
@@ -1404,6 +1416,7 @@ export class LocalEventStore {
     await new Promise<void>((resolve, reject) => {
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
     });
 
     if (VERBOSE) {
@@ -2960,6 +2973,7 @@ export class LocalEventStore {
 
           transaction.oncomplete = () => resolve(insertedEvents);
           transaction.onerror = () => reject(transaction.error);
+          transaction.onabort = () => reject(transaction.error);
 
           const writeEvent = (event: StoredCollectionEvent) => {
             if (!canUpdateStats) {
@@ -3374,6 +3388,7 @@ export class LocalEventStore {
 
       transaction.oncomplete = () => resolve();
       transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
 
       // Global, domain and page stats all count the same event.
       const sizes = new Map<CollectionEvent, number>();
@@ -3522,6 +3537,7 @@ export class LocalEventStore {
         resolve();
       };
       transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
     });
   }
 
@@ -3690,6 +3706,7 @@ export class LocalEventStore {
         resolve(deleted);
       };
       transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
     });
   }
 }

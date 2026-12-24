@@ -85,6 +85,11 @@ function openDatabase(): Promise<IDBDatabase> {
         db.close();
         opening = null;
       };
+      // The browser closes the database itself after a storage failure such as a
+      // full disk; the next use opens it again.
+      db.onclose = () => {
+        opening = null;
+      };
       resolve(db);
     };
     request.onerror = () => {
