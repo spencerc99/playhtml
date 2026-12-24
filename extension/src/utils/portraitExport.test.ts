@@ -2,7 +2,7 @@
 // ABOUTME: Verifies the file is the screenshot itself, with nothing drawn over it.
 
 import { afterEach, expect, it, vi } from "vitest";
-import { savePagePortrait } from "./portraitExport";
+import { pagePortraitFilename, savePagePortrait } from "./portraitExport";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -28,4 +28,20 @@ it("saves the screenshot unchanged", async () => {
   const reader = new FileReader();
   reader.readAsBinaryString(blob);
   await vi.waitFor(() => expect(reader.result).toBe(png));
+});
+
+it("names the file with the date where the person is", () => {
+  vi.useFakeTimers();
+  try {
+    // One of these two moments is on another date in UTC, in any timezone
+    // but UTC itself.
+    for (const hour of [0, 23]) {
+      vi.setSystemTime(new Date(2026, 6, 15, hour, 30));
+      expect(pagePortraitFilename("a.example")).toBe(
+        "we-were-online-a.example-2026-07-15.png",
+      );
+    }
+  } finally {
+    vi.useRealTimers();
+  }
 });

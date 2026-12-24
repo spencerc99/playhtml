@@ -1,6 +1,8 @@
 // ABOUTME: Shared utilities for exporting page and domain portrait images
 // ABOUTME: Saves screenshots of a page with its trails, and handles html2canvas capture
 
+import { localDayKey } from "@movement/utils/timeOfDay";
+
 /**
  * Saves a screenshot of the tab as it is. The trails and the portrait card are
  * already on it, at the screen's full resolution.
@@ -46,7 +48,7 @@ export function triggerDownload(blob: Blob, filename: string): void {
  * Filename for page portrait exports.
  */
 export function pagePortraitFilename(domain: string): string {
-  const date = new Date().toISOString().slice(0, 10);
+  const date = localDayKey(Date.now());
   return `we-were-online-${domain}-${date}.png`;
 }
 
@@ -54,6 +56,6 @@ export function pagePortraitFilename(domain: string): string {
  * Filename for domain portrait exports.
  */
 export function domainPortraitFilename(domain: string): string {
-  const date = new Date().toISOString().slice(0, 10);
+  const date = localDayKey(Date.now());
   return `we-were-online-${domain}-portrait-${date}.png`;
 }
