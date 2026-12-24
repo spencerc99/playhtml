@@ -8,7 +8,7 @@ export type ScrapGround = "paper" | "dark";
 
 const GROUND_COLOR: Record<ScrapGround, Rgb> = {
   paper: [250, 247, 242],
-  dark: [32, 29, 24],
+  dark: [31, 28, 25],
 };
 /** Below this contrast against the ground, ink needs a backing to read. */
 const MIN_CONTRAST = 2.5;
