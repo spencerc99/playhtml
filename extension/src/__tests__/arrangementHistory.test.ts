@@ -40,6 +40,33 @@ describe("recordArrangement", () => {
     expect(history.past).toHaveLength(0);
   });
 
+  it("keeps the redo trail when an edit leaves everything as it was", () => {
+    let history = recordArrangement(
+      createHistory(arrangement("a")),
+      arrangement("b"),
+    );
+    history = undo(history);
+    history = recordArrangement(history, arrangement("a"));
+    expect(canUndo(history)).toBe(false);
+    expect(canRedo(history)).toBe(true);
+  });
+
+  it("leaves no step behind for a run that ends where it began", () => {
+    let history = recordArrangement(
+      createHistory(arrangement("a")),
+      arrangement("b"),
+    );
+    history = recordArrangement(history, arrangement("turned"), "transform");
+    // Cancelling puts the pieces back the way they were.
+    history = recordArrangement(history, arrangement("b"), "transform");
+    expect(undo(history).present).toEqual(arrangement("a"));
+
+    // Going on with the same run after passing its start is a step again.
+    history = recordArrangement(history, arrangement("turned"), "transform");
+    history = recordArrangement(history, arrangement("more"), "transform");
+    expect(undo(history).present).toEqual(arrangement("b"));
+  });
+
   it("coalesces a continuous run into one step", () => {
     let history = createHistory(arrangement("start"));
     history = recordArrangement(history, arrangement("drag1"), "drag:piece_1");
