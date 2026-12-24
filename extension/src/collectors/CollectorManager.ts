@@ -70,15 +70,20 @@ export class CollectorManager {
     }
   }
   
+  private watchInstallationPace(): void {
+    this.stopInstallationPaceWatch?.();
+    this.stopInstallationPaceWatch = watchInstallationMode((enabled) =>
+      this.applyInstallationPace(enabled),
+    );
+  }
+
   /**
    * Initialize the manager
    */
   async init(): Promise<void> {
     if (this.initialized) return;
     
-    this.stopInstallationPaceWatch = watchInstallationMode((enabled) =>
-      this.applyInstallationPace(enabled),
-    );
+    this.watchInstallationPace();
 
     // First, apply 3-way modes (off/local/shared) if present
     await this.applyModesFromStorage();
@@ -317,6 +322,30 @@ export class CollectorManager {
   }
 
   /**
+   * Save what has been collected so far, best effort, and keep collecting: a
+   * page that is about to unload may also stay.
+   */
+  async flushAll(): Promise<void> {
+    const collectors = Array.from(this.collectors.values());
+    for (const collector of collectors) collector.flushPending();
+    await Promise.all(collectors.map((collector) => collector.waitForPendingEvents()));
+    await this.eventBuffer.manualFlush();
+  }
+
+  /**
+   * Start again after stopAll(), for a page that came back. Settings may have
+   * changed while the page was away, so everything is read again.
+   */
+  async resume(level: SiteLevel): Promise<void> {
+    if (!this.initialized || this.shutDown) return;
+    this.siteLevel = level;
+    this.eventBuffer.reconnect();
+    this.watchInstallationPace();
+    await this.applyModesFromStorage();
+    await this.loadEnabledCollectors();
+  }
+
+  /**
    * Stop all enabled collectors, then flush buffered events.
    * Browser unload callers should treat this as best effort.
    */
@@ -326,6 +355,7 @@ export class CollectorManager {
     const stoppingCollectors: BaseCollector<any>[] = [];
     for (const collector of this.collectors.values()) {
       if (collector.isEnabled()) {
+        collector.leavePage();
         collector.disable();
         stoppingCollectors.push(collector);
       }

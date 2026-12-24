@@ -52,6 +52,11 @@ export abstract class BaseCollector<T = unknown> {
     if (this.enabled) this.drainPendingEvents();
   }
 
+  /** The page is being left. Emit whatever closes this visit. */
+  leavePage(): void {
+    this.flushPending();
+  }
+
   /**
    * Enable this collector
    */

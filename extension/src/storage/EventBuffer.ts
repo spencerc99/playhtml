@@ -75,6 +75,9 @@ export class EventBuffer {
   private storeRetryDelayMs = STORE_RETRY_INITIAL_MS;
   private pendingEvents: HeldEvent[] = [];
   private storeFlushPromise: Promise<boolean> | null = null;
+  // Sent to the background and not answered yet
+  private unansweredEvents: HeldEvent[] = [];
+  private connection = 0;
   private metadataBasePromise: Promise<EventMetadataBase> | null = null;
   private participantId: string | null = null;
   private participantIdRequest: Promise<string | null> | null = null;
@@ -138,6 +141,24 @@ export class EventBuffer {
       this.storeTimer = null;
     }
     this.pendingEvents = [];
+  }
+
+  /**
+   * Start fresh with the background after the page was frozen in the bfcache.
+   * Requests cut off by the freeze are never answered, and waiting for one
+   * would block every later event. Unanswered events are sent again; the store
+   * ignores ones it already has.
+   */
+  reconnect(): void {
+    if (this.disposed) return;
+    this.connection++;
+    this.storeFlushPromise = null;
+    this.participantIdRequest = null;
+    this.metadataBasePromise = null;
+    if (this.unansweredEvents.length > 0) {
+      this.requeueEventsForStorageRetry(this.unansweredEvents);
+      this.unansweredEvents = [];
+    }
   }
 
   private scheduleStoreFlush(): void {
@@ -240,6 +261,8 @@ export class EventBuffer {
         return { ...event, meta: { ...event.meta, pid } };
       },
     );
+    this.unansweredEvents = held;
+    const connection = this.connection;
     const flushPromise = browser.runtime
       .sendMessage({
         type: 'STORE_EVENTS',
@@ -247,6 +270,8 @@ export class EventBuffer {
       })
       .then(
         (response) => {
+          if (connection !== this.connection) return false;
+          this.unansweredEvents = [];
           if (response?.success === true) {
             this.storeRetryDelayMs = STORE_RETRY_INITIAL_MS;
             return true;
@@ -257,6 +282,8 @@ export class EventBuffer {
           return false;
         },
         (error) => {
+          if (connection !== this.connection) return false;
+          this.unansweredEvents = [];
           this.requeueEventsForStorageRetry(held);
           console.error(error);
           return false;

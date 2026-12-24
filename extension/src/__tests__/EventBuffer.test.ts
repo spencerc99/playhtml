@@ -109,6 +109,28 @@ describe("EventBuffer", () => {
     });
   });
 
+  it("sends unanswered events again after the page was frozen", async () => {
+    const buffer = new EventBuffer();
+    // A request cut off by the bfcache is never answered.
+    vi.mocked(browser.runtime.sendMessage).mockImplementationOnce(
+      () => new Promise(() => {}),
+    );
+    await buffer.addEvent(testEvent("cut-off"));
+    void buffer.flushBatch();
+    await vi.advanceTimersByTimeAsync(0);
+
+    buffer.reconnect();
+    await buffer.addEvent(testEvent("after"));
+    await vi.advanceTimersByTimeAsync(3_000);
+
+    const stored = vi
+      .mocked(browser.runtime.sendMessage)
+      .mock.calls.map(([message]) => message as { type: string; events?: { id: string }[] })
+      .filter((message) => message.type === "STORE_EVENTS")
+      .map((message) => message.events?.map((event) => event.id));
+    expect(stored).toEqual([["cut-off"], ["cut-off", "after"]]);
+  });
+
   it("stores cursor click events without waiting for the storage timer", async () => {
     const buffer = new EventBuffer();
 

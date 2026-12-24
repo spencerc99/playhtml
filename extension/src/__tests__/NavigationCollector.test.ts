@@ -231,6 +231,36 @@ describe("NavigationCollector", () => {
       expect(call.from_url).toBe("https://example.com/page");
       expect(call.title).toBeTruthy();
     });
+
+    it("starts a new visit when the page stays after beforeunload", () => {
+      // A download link and a cancelled leave both fire beforeunload.
+      collector.enable();
+      window.dispatchEvent(new Event("beforeunload"));
+      emitCallback.mockClear();
+
+      document.dispatchEvent(new Event("pointermove"));
+
+      expect(emitCallback.mock.calls.map(([data]) => data.event)).toEqual(["focus"]);
+    });
+
+    it("closes the visit when the page goes without beforeunload", () => {
+      collector.enable();
+      emitCallback.mockClear();
+
+      collector.leavePage();
+
+      expect(emitCallback.mock.calls.map(([data]) => data.event)).toEqual(["blur"]);
+    });
+
+    it("does not close the visit twice", () => {
+      collector.enable();
+      window.dispatchEvent(new Event("beforeunload"));
+      emitCallback.mockClear();
+
+      collector.leavePage();
+
+      expect(emitCallback).not.toHaveBeenCalled();
+    });
   });
 
   describe("multiple events", () => {

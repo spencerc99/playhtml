@@ -1414,9 +1414,21 @@ export default defineContentScript({
         }
 
         // Best-effort final flush; browsers may not wait for async unload work.
+        // beforeunload also fires for download and mail links and when the
+        // person chooses to stay, so only pagehide stops collecting. A page
+        // that comes back from the bfcache starts again with current settings.
         window.addEventListener("beforeunload", () => {
-          void collectorManager?.stopAll().catch(console.error);
-        }, { once: true });
+          void manager.flushAll().catch(console.error);
+        });
+        window.addEventListener("pagehide", () => {
+          void manager.stopAll().catch(console.error);
+        });
+        window.addEventListener("pageshow", (event: PageTransitionEvent) => {
+          if (!event.persisted) return;
+          void getSiteLevel(window.location.hostname)
+            .then((level) => manager.resume(level))
+            .catch(console.error);
+        });
         if (VERBOSE) {
           console.log(
             "[Collections] Collector manager initialized successfully",
@@ -1464,11 +1476,10 @@ export default defineContentScript({
     // pageshow with event.persisted === true means the page was restored from
     // the bfcache with its script state intact but its resources released on
     // pagehide; re-establish the collaborative features so the resumed page
-    // isn't left with dead collaboration. teardown is idempotent, so a
-    // beforeunload+pagehide pair before a real unload is harmless.
+    // isn't left with dead collaboration. beforeunload is not used: it also
+    // fires for download and mail links, where the page stays.
     const teardownExtension = () => extensionInstance?.teardown();
     window.addEventListener("pagehide", teardownExtension);
-    window.addEventListener("beforeunload", teardownExtension);
     window.addEventListener("pageshow", (event: PageTransitionEvent) => {
       if (event.persisted) {
         void extensionInstance?.reinitCollaboration();

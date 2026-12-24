@@ -435,6 +435,40 @@ describe("Collector Integration", () => {
     });
   });
 
+  describe("leaving the page", () => {
+    it("keeps collecting after a flush, since the page may stay", async () => {
+      storageData.collection_mode_cursor = "shared";
+      const cursorCollector = new CursorCollector();
+      manager.registerCollector(cursorCollector);
+      await manager.init();
+
+      await manager.flushAll();
+
+      expect(cursorCollector.isEnabled()).toBe(true);
+    });
+
+    it("starts again with the settings as they are when the page comes back", async () => {
+      storageData.collection_mode_cursor = "shared";
+      storageData.collection_mode_navigation = "shared";
+      const cursorCollector = new CursorCollector();
+      const navigationCollector = new NavigationCollector();
+      manager.registerCollector(cursorCollector);
+      manager.registerCollector(navigationCollector);
+      await manager.init();
+      await manager.stopAll();
+      expect(cursorCollector.isEnabled()).toBe(false);
+
+      storageData.collection_mode_navigation = "off";
+      await manager.resume("everyone");
+      expect(cursorCollector.isEnabled()).toBe(true);
+      expect(navigationCollector.isEnabled()).toBe(false);
+
+      await manager.stopAll();
+      await manager.resume("off");
+      expect(cursorCollector.isEnabled()).toBe(false);
+    });
+  });
+
   describe("shutdown", () => {
     it("stops collectors without buffering, flushing, or saving collector state", async () => {
       const cursorCollector = new CursorCollector();

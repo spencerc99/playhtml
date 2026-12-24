@@ -110,12 +110,17 @@ export class NavigationCollector extends BaseCollector<NavigationEventData> {
     
     // Beforeunload handler (page leaving)
     this.beforeunloadHandler = (e: BeforeUnloadEvent) => {
-      // Don't dedupe beforeunload - it only fires once anyway
+      // Don't dedupe beforeunload
       this.emitDiscreteEvent({
         event: 'beforeunload',
         from_url: window.location.href,
         ...this.getPageSnapshot(window.location.href),
       });
+      this.updateLastEvent('beforeunload');
+      // The page stays when the link was a download or mail link, or the person
+      // chose to stay. The next input then resumes the session, as after idling.
+      this.clearIdleTimer();
+      this.idle = true;
     };
     
     // Any input marks the tab active and resumes a session that went idle
@@ -185,6 +190,20 @@ export class NavigationCollector extends BaseCollector<NavigationEventData> {
       window.removeEventListener('beforeunload', this.beforeunloadHandler);
       this.beforeunloadHandler = undefined;
     }
+  }
+
+  /**
+   * iPhone Safari sends no beforeunload, so close the visit here if nothing has.
+   */
+  leavePage(): void {
+    if (!this.enabled || this.idle || document.hidden) return;
+    this.emitDiscreteEvent({
+      event: 'blur',
+      visibility_state: 'hidden',
+      ...this.getPageSnapshot(),
+    });
+    this.updateLastEvent('blur');
+    this.idle = true;
   }
 
   /**
