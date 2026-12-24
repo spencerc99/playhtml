@@ -10,17 +10,20 @@
     "secret": "wrangler --config wrangler.toml secret",
     "secrets": "wrangler --config wrangler.toml secret list",
     "test": "vitest run",
-    "test:db": "../../supabase/tests/page_metadata_history_atomic.test.sh && ../../supabase/tests/participant_events_restore.test.sh && ../../supabase/tests/page_events_page.test.sh && ../../supabase/tests/collection_events_rpcs.test.sh && ../../supabase/tests/collection_events_v2.test.sh",
+    "test:db": "../../supabase/tests/page_metadata_history_atomic.test.sh && ../../supabase/tests/participant_events_restore.test.sh && ../../supabase/tests/page_events_page.test.sh && ../../supabase/tests/collection_events_rpcs.test.sh && ../../supabase/tests/collection_events_v2.test.sh && ../../supabase/tests/events_archive_export.test.sh",
     "upload-internet-map": "./scripts/upload-internet-map.sh"
   },
   "dependencies": {
     "@playhtml/extension-types": "workspace:*",
     "@supabase/supabase-js": "^2.39.0",
+    "fzstd": "0.1.1",
+    "hyparquet": "1.35.3",
     "resend": "^6.9.2",
     "tldts": "^7.0.19"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20240208.0",
+    "@duckdb/node-api": "^2.0.1-r.2",
     "miniflare": "^4.20260409.0",
     "vitest": "^2.1.8",
     "wrangler": "^4.81.1"

@@ -48,6 +48,7 @@ export interface Env {
   INTERNET_MAP_BUNDLES: R2Bucket; // Private internet map bundles (real browsing URLs)
   INTERNET_MAP_PASSWORD?: string; // Optional: shared password that opens map bundles only
   SHARED_COLLAGES: R2Bucket;      // Public, view-only shared collages and their pictures
+  EVENTS_ARCHIVE?: R2Bucket;      // Private: collection_events older than the Postgres window (Parquet)
   COLLAGE_SHARE_RATE_LIMITER: RateLimit; // Public collage share upload limiter
   EVENT_INGEST_RATE_LIMITER: RateLimit; // Public event ingest limiter, per client IP
   COLLAGE_VIEWER_ORIGIN?: string; // Optional: where share links open, for local development

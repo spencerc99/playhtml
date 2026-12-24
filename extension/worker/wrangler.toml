@@ -154,6 +154,15 @@ bucket_name = "wwo-internet-map"
 binding = "SHARED_COLLAGES"
 bucket_name = "wwo-published-collages"
 
+# Collection events older than the months kept in Postgres, as Parquet files written by
+# scripts/events-archive/ (layout in src/lib/eventsArchiveLayout.ts). Private: only
+# this Worker reads it, for restore, the archive day picker and year-back trails.
+# Nothing is read until v1/state.json exists. Must be created once before deploying:
+#   bunx wrangler r2 bucket create wwo-events-archive
+[[r2_buckets]]
+binding = "EVENTS_ARCHIVE"
+bucket_name = "wwo-events-archive"
+
 [[migrations]]
 tag = "v1"
 new_classes = ["LiveEventsHub"]

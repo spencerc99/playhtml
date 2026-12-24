@@ -7,6 +7,7 @@ import { createSupabaseClient, type Env } from '../lib/supabase';
 import { loadParticipantColors } from '../lib/participantColors';
 import { parseOptionalIsoDate, parseOptionalPositiveInt } from '../lib/requestInput';
 import { parseUrlHashes } from '../../../src/utils/pageEventUrls';
+import { archiveSplit, withArchive } from '../lib/archiveReads';
 import {
   buildPageRef,
   canonicalizeUrl,
@@ -271,12 +272,28 @@ export async function loadRecentEvents(
   if (urlHashes !== null && pageType === null) {
     throw new Error('A page query needs an event type');
   }
-  const { rows, error } = await loadRecentEventRows(query.limit, async (cursor, pageSize) => {
+  // Days before the archive cutoff are read from R2, but only for a read that asks
+  // for them with an explicit `from`. Reads without one (the trails overlay, the
+  // live portrait) stay on the recent days in Postgres.
+  const split =
+    query.from !== null ? await archiveSplit(env.EVENTS_ARCHIVE) : null;
+  const useArchive =
+    split !== null && query.from !== null && Date.parse(query.from) < split.cutoffMs;
+  // Postgres serves only the days after the cutoff, so rows it still holds from
+  // before (until the old table is dropped) are never returned twice.
+  const postgresFrom = useArchive && split ? split.cutoffIso : query.from;
+  const skipPostgres =
+    useArchive && split !== null && query.to !== null && Date.parse(query.to) < split.cutoffMs;
+
+  const loadPostgres = async (
+    cursor: RecentEventCursor | null,
+    pageSize: number,
+  ): Promise<RecentEventPage> => {
     if (urlHashes !== null) {
       const result = await supabase.rpc('page_events_page', {
         p_url_hashes: urlHashes,
         p_type: pageType,
-        p_from: query.from,
+        p_from: postgresFrom,
         p_to: query.to,
         ...(cursor ? { p_before_ts: cursor.ts, p_before_id: cursor.id } : {}),
         p_limit: pageSize,
@@ -291,7 +308,7 @@ export async function loadRecentEvents(
       p_type: query.type,
       p_domain: query.domain || null,
       p_participant_id: query.pid || null,
-      p_from: query.from,
+      p_from: postgresFrom,
       p_to: query.to,
       ...(cursor ? { p_before_ts: cursor.ts, p_before_id: cursor.id } : {}),
       p_limit: pageSize,
@@ -300,7 +317,25 @@ export async function loadRecentEvents(
       data: result.data as Record<string, unknown>[] | null,
       error: result.error,
     };
-  });
+  };
+
+  const loadPage =
+    useArchive && split
+      ? withArchive(
+          split,
+          supabase,
+          {
+            type: query.type,
+            domain: query.domain || null,
+            pid: query.pid || null,
+            urlHashes,
+            fromMs: query.from !== null ? Date.parse(query.from) : null,
+            toMs: query.to !== null ? Date.parse(query.to) : null,
+          },
+          skipPostgres ? null : loadPostgres,
+        )
+      : loadPostgres;
+  const { rows, error } = await loadRecentEventRows(query.limit, loadPage);
 
   if (error) return { events: null, error };
 
