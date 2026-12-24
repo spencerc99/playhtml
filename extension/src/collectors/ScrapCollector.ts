@@ -1112,6 +1112,9 @@ export class ScrapCollector extends BaseCollector<ScrapEventData> {
     if (level === undefined) return;
     if (level === 3 && this.h3CaptureCount >= MAX_H3_HEADINGS_PER_PAGE) return;
 
+    // A title in an editor is the person's own writing.
+    if (isBeingWritten(heading)) return;
+
     const text = headingText(heading);
     if (
       text.length < MIN_HEADING_TEXT_LENGTH ||
@@ -1393,6 +1396,11 @@ function headingText(heading: Element): string {
   };
   read(heading, true);
   return text.replace(/\s+/g, " ").trim();
+}
+
+/** Whether the element is text the person is writing, not the page's own. */
+function isBeingWritten(element: Element): boolean {
+  return element instanceof HTMLElement && element.isContentEditable;
 }
 
 /** Whether a computed style hides the element it belongs to and its subtree. */

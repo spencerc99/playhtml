@@ -1294,6 +1294,22 @@ describe("ScrapCollector", () => {
     expect(scraps[0].kind === "heading" && scraps[0].text).toBe("Hello");
   });
 
+  it("leaves alone a title the person is writing in an editor", () => {
+    const written = createHeading({ text: "My private diary" });
+    // jsdom has no editing, so it never reports an element as editable.
+    Object.defineProperty(written, "isContentEditable", { value: true });
+    const published = createHeading({ text: "The page's own title" });
+
+    collector.enable();
+    showForCapture([written, published]);
+
+    expect(
+      emitted("heading").map((data) =>
+        data.kind === "heading" ? data.text : "",
+      ),
+    ).toEqual(["The page's own title"]);
+  });
+
   it("skips empty, too-short, too-long, and invisible headings", () => {
     const empty = createHeading({ text: "   " });
     const tooShort = createHeading({ text: "a" });
