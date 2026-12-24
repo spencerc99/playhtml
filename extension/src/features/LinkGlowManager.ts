@@ -3,6 +3,7 @@
 
 import { computeGlowStyle, applyInlineGlow, applySingleLineGlow, buildPseudoElementCSS } from "./link-glow-renderer";
 import { isWikiArticleUrl } from "../custom-sites/wikipedia";
+import { canonicalWikipediaPath } from "../custom-sites/wikipedia-path";
 import type { PageDataChannel } from "@playhtml/common";
 
 export interface LinkClickEntry {
@@ -54,7 +55,7 @@ export class LinkGlowManager {
     document.head.appendChild(this.styleEl);
 
     this.channel = this.createPageData<PageLinkData>(
-      `link-glows:${location.pathname}`,
+      `link-glows:${canonicalWikipediaPath(location.pathname)}`,
       { links: {}, totalClicks: 0 },
     );
 

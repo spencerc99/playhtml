@@ -1121,9 +1121,8 @@ export default defineContentScript({
       }
 
       private async setupPresence() {
-        const { getCustomSiteSettings, initCustomSite } = await import(
-          "../custom-sites"
-        );
+        const { getCustomSiteRoom, getCustomSiteSettings, initCustomSite } =
+          await import("../custom-sites");
         const customSiteSettings = getCustomSiteSettings();
         if (
           !shouldInitializeCopresence({
@@ -1171,6 +1170,7 @@ export default defineContentScript({
         const { playhtml } = await import("playhtml");
         const startPath = window.location.pathname;
         await playhtml.init({
+          room: getCustomSiteRoom,
           defaultRoomOptions: customSiteSettings?.defaultRoomOptions,
           cursors: {
             enabled: enableCursors,
