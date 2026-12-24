@@ -1,5 +1,5 @@
 // ABOUTME: Full-page setup wizard for first-time extension configuration
-// ABOUTME: Handles consent, cursor color, new tab choice, product tour, and update signup
+// ABOUTME: Handles importing earlier data, consent, cursor color, new tab choice, product tour, and update signup
 import React, { useEffect, useRef, useState } from "react";
 import browser from "webextension-polyfill";
 import { getValidEventTypes } from "@playhtml/extension-types";
@@ -13,8 +13,13 @@ import {
 } from "../collectors/modes";
 import { useVisibleCollectorTypes } from "./useVisibleCollectorTypes";
 import { TrailsHero } from "./TrailsHero";
+import { DataImport, useDataImport } from "./DataImport";
 import { savePlayerColor } from "../storage/playerColor";
 import { getPublicPlayerIdentity } from "../storage/playerIdentity";
+import {
+  setupStorageEntries,
+  type ExportedSetup,
+} from "../utils/exportedSetup";
 import { LEGIBILITY_KEY } from "../utils/keyboardRedaction";
 import "./SetupPage.scss";
 import { cssColorToHex, hslToHex } from "../utils/color";
@@ -30,7 +35,7 @@ import {
 } from "../utils/safariWebsiteAccess";
 import { NEWTAB_TAKEOVER_KEY } from "../features/newtab/takeover";
 
-type Step = "welcome" | "configure" | "done";
+type Step = "welcome" | "configure" | "done" | "imported";
 type Preset = "abstain" | "participate" | "allIn";
 type CollectorMode = CollectionMode;
 type WebsiteAccess = "checking" | "needed" | "requesting" | "granted" | "error";
@@ -42,6 +47,25 @@ const SETUP_STEPS: Array<{ id: Step; label: string }> = [
 ];
 
 const DISCORD_INVITE_URL = "https://discord.gg/SKbsSf4ptU";
+
+const SUBSCRIBE_FAILED =
+  "Setup is complete, but we couldn’t sign you up for updates. You can try again later from Settings.";
+
+/** Signs an email up for updates. Returns whether it worked. */
+async function subscribe(email: string): Promise<boolean> {
+  try {
+    const response = await fetch(`${WORKER_URL}/subscribe`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, source: "extension-setup" }),
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+const presetOrder: Preset[] = ["abstain", "participate", "allIn"];
 
 interface PresetConfig {
   label: string;
@@ -128,6 +152,16 @@ export default function SetupPage() {
   const [completionWarning, setCompletionWarning] = useState<string | null>(
     null,
   );
+  const [importStatus, setImportStatus] = useState<{
+    type: "success" | "error";
+    message: string;
+  } | null>(null);
+  /** The file set the sharing choices, so the finished screen shows them. */
+  const [choicesFromFile, setChoicesFromFile] = useState(false);
+  /** Choices from an imported file that haven't been stored yet. */
+  const unsavedSetup = useRef<ExportedSetup | null>(null);
+  const subscribedEmail = useRef("");
+  const welcomeFormRef = useRef<HTMLFormElement>(null);
   const colorInputRef = useRef<HTMLInputElement>(null);
   const heroRef = useRef<HTMLDivElement>(null);
   const [heroSize, setHeroSize] = useState({ width: 0, height: 0 });
@@ -148,22 +182,45 @@ export default function SetupPage() {
     return () => ro.disconnect();
   }, []);
 
+  const loadIdentityColor = async () => {
+    try {
+      const playerIdentity = await getPublicPlayerIdentity();
+      const existing = playerIdentity?.playerStyle.colorPalette[0];
+      setColor(
+        existing && typeof existing === "string"
+          ? existing
+          : randomPrimaryColor(),
+      );
+    } catch {
+      setColor(randomPrimaryColor());
+    }
+  };
+
   useEffect(() => {
-    (async () => {
-      try {
-        const playerIdentity = await getPublicPlayerIdentity();
-        if (playerIdentity) {
-          const existing = playerIdentity.playerStyle.colorPalette[0];
-          if (existing && typeof existing === "string") setColor(existing);
-          else setColor(randomPrimaryColor());
-        } else {
-          setColor(randomPrimaryColor());
-        }
-      } catch {
-        setColor(randomPrimaryColor());
-      }
-    })();
+    void loadIdentityColor();
   }, []);
+
+  const dataImport = useDataImport({
+    inSetup: true,
+    onStart: () => setImportStatus(null),
+    onError: (message) => setImportStatus({ type: "error", message }),
+    onImported: async (message, setup) => {
+      setImportStatus({ type: "success", message });
+      if (setup) await finishFromImport(setup);
+      else setStep("configure");
+    },
+    // The next step saves the color it shows, so it has to show the imported
+    // person's color rather than the one picked for a new install.
+    onBecameYou: loadIdentityColor,
+  });
+
+  // Read the field directly: browser autofill can fill it without an input
+  // event, which a React-controlled value would discard.
+  const keepWelcomeEmail = () => {
+    if (!welcomeFormRef.current) return;
+    const submitted = new FormData(welcomeFormRef.current).get("email");
+    setEmail(typeof submitted === "string" ? submitted : "");
+  };
 
   useEffect(() => {
     if (!isSafari) return;
@@ -204,7 +261,10 @@ export default function SetupPage() {
     setBusy(true);
     setSaveError(null);
     try {
-      const toSet: Record<string, unknown> = {};
+      // Carries the parts this step doesn't show, like sites kept private.
+      const toSet: Record<string, unknown> = unsavedSetup.current
+        ? setupStorageEntries(unsavedSetup.current)
+        : {};
       for (const t of visibleTypes)
         toSet[collectionModeStorageKey(t)] = normalizeCollectionMode(
           t,
@@ -214,11 +274,78 @@ export default function SetupPage() {
 
       await browser.storage.local.set(toSet);
       await savePlayerColor(color);
-      setStep("done");
+      // Someone who brought their data has used this before: no tour.
+      if (importStatus?.type === "success") await completeImportedSetup();
+      else setStep("done");
     } catch {
       setSaveError(setupStorageError(isSafari));
     } finally {
       setBusy(false);
+    }
+  };
+
+  /** Keeps a choice changed on the finished screen, as Settings does. */
+  const saveChoice = async (entry: Record<string, unknown>) => {
+    setSaveError(null);
+    try {
+      await browser.storage.local.set(entry);
+    } catch {
+      setSaveError(setupStorageError(isSafari));
+    }
+  };
+
+  /** Marks setup done after an import. */
+  const completeImportedSetup = async (
+    entries: Record<string, unknown> = {},
+  ) => {
+    await browser.storage.local.set({
+      ...entries,
+      onboarding_complete: "true",
+    });
+    unsavedSetup.current = null;
+    setStep("imported");
+    void subscribeAfterImport();
+  };
+
+  const subscribeAfterImport = async () => {
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || subscribedEmail.current === trimmedEmail) return;
+    if (!(await subscribe(trimmedEmail))) {
+      setCompletionWarning(SUBSCRIBE_FAILED);
+      return;
+    }
+    subscribedEmail.current = trimmedEmail;
+    setCompletionWarning(null);
+    try {
+      await browser.storage.local.set({ setup_email: trimmedEmail });
+    } catch (error) {
+      console.error("Failed to keep the email:", error);
+    }
+  };
+
+  /** Puts the file's choices in place, or shows them to confirm if that fails. */
+  const finishFromImport = async (setup: ExportedSetup) => {
+    setCollectorModes(setup.modes);
+    setLegibilityPct(setup.legibility);
+    const same = presetOrder.find(
+      (key) =>
+        presets[key].legibilityPct === setup.legibility &&
+        visibleTypes.every((t) => presets[key].modes[t] === setup.modes[t]),
+    );
+    const shares = Object.values(setup.modes).includes("shared");
+    setPreset(same ?? (shares ? "participate" : "abstain"));
+    setCustomized(!same);
+    unsavedSetup.current = setup;
+    try {
+      await completeImportedSetup({
+        ...setupStorageEntries(setup),
+        [NEWTAB_TAKEOVER_KEY]:
+          !isSafari && !isFirefox && (setup.newTab ?? false),
+      });
+      setChoicesFromFile(true);
+    } catch {
+      setSaveError(setupStorageError(isSafari));
+      setStep("configure");
     }
   };
 
@@ -247,25 +374,8 @@ export default function SetupPage() {
       let subscriptionSucceeded = false;
       let subscriptionFailed = false;
       if (trimmedEmail) {
-        try {
-          const response = await fetch(`${WORKER_URL}/subscribe`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              email: trimmedEmail,
-              source: "extension-setup",
-            }),
-          });
-
-          if (!response.ok) {
-            throw new Error(
-              `Subscription failed with status ${response.status}`,
-            );
-          }
-          subscriptionSucceeded = true;
-        } catch {
-          subscriptionFailed = true;
-        }
+        subscriptionSucceeded = await subscribe(trimmedEmail);
+        subscriptionFailed = !subscriptionSucceeded;
       }
 
       await browser.storage.local.set({
@@ -275,9 +385,7 @@ export default function SetupPage() {
       });
 
       if (subscriptionFailed) {
-        setCompletionWarning(
-          "Setup is complete, but we couldn’t sign you up for updates. You can try again later from Settings.",
-        );
+        setCompletionWarning(SUBSCRIBE_FAILED);
         return;
       }
       await closeSetupTab();
@@ -288,7 +396,46 @@ export default function SetupPage() {
     }
   };
 
-  const presetOrder: Preset[] = ["abstain", "participate", "allIn"];
+  const websiteAccessPrompt = (
+    <>
+      {isSafari && websiteAccess !== "granted" && (
+        <div className="setup-step__website-access">
+          <h2 className="setup-step__subheading">Let it work across Safari</h2>
+          <p className="setup-step__desc">
+            Safari keeps the extension off on each new website until you allow
+            access. This access lets it collect only the trail you choose to
+            keep.
+          </p>
+          <button
+            type="button"
+            onClick={handleWebsiteAccess}
+            className="setup-step__btn-primary"
+            disabled={
+              websiteAccess === "checking" || websiteAccess === "requesting"
+            }
+          >
+            {websiteAccess === "requesting"
+              ? "Waiting for Safari…"
+              : "Allow on every website"}
+          </button>
+          <p className="setup-step__website-access-hint">
+            When Safari asks, choose “Always Allow.”
+          </p>
+          {websiteAccess === "error" && (
+            <p className="setup-step__website-access-error">
+              Safari didn’t change access. Try again, or open Safari Settings →
+              Websites → Extensions.
+            </p>
+          )}
+        </div>
+      )}
+      {isSafari && websiteAccess === "granted" && (
+        <p className="setup-step__website-access-success">
+          Safari website access is on.
+        </p>
+      )}
+    </>
+  );
 
   return (
     <div className="setup-page">
@@ -302,14 +449,19 @@ export default function SetupPage() {
         }
       >
         {step === "welcome" && (
+          <section className="setup-step" hidden={!dataImport.open}>
+            <h1 className="setup-step__title">we were online</h1>
+            <DataImport dataImport={dataImport} />
+          </section>
+        )}
+
+        {step === "welcome" && !dataImport.open && (
           <form
+            ref={welcomeFormRef}
             className="setup-step"
             onSubmit={(event) => {
               event.preventDefault();
-              // Read the field directly: browser autofill can fill it without
-              // an input event, which a React-controlled value would discard.
-              const submitted = new FormData(event.currentTarget).get("email");
-              setEmail(typeof submitted === "string" ? submitted : "");
+              keepWelcomeEmail();
               setStep("configure");
             }}
           >
@@ -336,45 +488,7 @@ export default function SetupPage() {
                 Join the Discord ↗
               </a>
             </div>
-            {isSafari && websiteAccess !== "granted" && (
-              <div className="setup-step__website-access">
-                <h2 className="setup-step__subheading">
-                  Let it work across Safari
-                </h2>
-                <p className="setup-step__desc">
-                  Safari keeps the extension off on each new website until you
-                  allow access. This access lets it collect only the trail you
-                  choose to keep on the next screen.
-                </p>
-                <button
-                  type="button"
-                  onClick={handleWebsiteAccess}
-                  className="setup-step__btn-primary"
-                  disabled={
-                    websiteAccess === "checking" ||
-                    websiteAccess === "requesting"
-                  }
-                >
-                  {websiteAccess === "requesting"
-                    ? "Waiting for Safari…"
-                    : "Allow on every website"}
-                </button>
-                <p className="setup-step__website-access-hint">
-                  When Safari asks, choose “Always Allow.”
-                </p>
-                {websiteAccess === "error" && (
-                  <p className="setup-step__website-access-error">
-                    Safari didn’t change access. Try again, or open Safari
-                    Settings → Websites → Extensions.
-                  </p>
-                )}
-              </div>
-            )}
-            {isSafari && websiteAccess === "granted" && (
-              <p className="setup-step__website-access-success">
-                Safari website access is on.
-              </p>
-            )}
+            {websiteAccessPrompt}
             <div className="setup-step__field">
               <label
                 className="setup-step__field-label"
@@ -403,11 +517,34 @@ export default function SetupPage() {
               </button>
               <span>takes about a minute</span>
             </div>
+            <p className="setup-step__import">
+              Used we were online in another browser?{" "}
+              <button
+                type="button"
+                className="setup-step__text-link"
+                onClick={() => {
+                  keepWelcomeEmail();
+                  dataImport.pickFiles();
+                }}
+              >
+                Import your data
+              </button>
+            </p>
+            {importStatus?.type === "error" && (
+              <p className="setup-step__save-error" role="alert">
+                {importStatus.message}
+              </p>
+            )}
           </form>
         )}
 
         {step === "configure" && (
           <section className="setup-step">
+            {importStatus?.type === "success" && (
+              <p className="setup-step__import-done" role="status">
+                {importStatus.message}
+              </p>
+            )}
             <h2 className="setup-step__heading">Personalize your portrait</h2>
 
             <div className="setup-step__color-section">
@@ -524,6 +661,52 @@ export default function SetupPage() {
             {saveError && (
               <p className="setup-step__save-error" role="alert">
                 {saveError}
+              </p>
+            )}
+          </section>
+        )}
+
+        {step === "imported" && (
+          <section className="setup-step">
+            <h2 className="setup-step__heading">All set!</h2>
+            <p className="setup-step__import-done" role="status">
+              {importStatus?.message}
+            </p>
+            {websiteAccessPrompt}
+            {choicesFromFile && (
+              <>
+                <h3 className="setup-step__subheading">Your sharing choices</h3>
+                <CollectorList
+                  modes={collectorModes}
+                  onModeChange={(type, mode) => {
+                    handleCollectorModeChange(type, mode);
+                    void saveChoice({ [collectionModeStorageKey(type)]: mode });
+                  }}
+                  keyboardLegibilityPct={legibilityPct}
+                  onKeyboardLegibilityChange={(pct) => {
+                    handleLegibilityChange(pct);
+                    void saveChoice({ [LEGIBILITY_KEY]: pct });
+                  }}
+                />
+                {saveError && (
+                  <p className="setup-step__save-error" role="alert">
+                    {saveError}
+                  </p>
+                )}
+              </>
+            )}
+            <div className="setup-step__actions">
+              <button
+                type="button"
+                onClick={() => void closeSetupTab()}
+                className="setup-step__btn-primary"
+              >
+                Close setup
+              </button>
+            </div>
+            {completionWarning && (
+              <p className="setup-step__save-error" role="alert">
+                {completionWarning}
               </p>
             )}
           </section>

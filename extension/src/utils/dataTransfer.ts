@@ -4,6 +4,7 @@
 import type { PlayerIdentity } from "@playhtml/common";
 import type { CollectionEvent } from "@playhtml/extension-types";
 import type { StoredPlayerIdentity } from "../storage/playerIdentity";
+import type { ExportedSetup } from "./exportedSetup";
 import type { ExportContents } from "./importStream";
 
 /** Events per export page; small enough that one page stays far below message limits. */
@@ -63,6 +64,8 @@ export interface ExportSections {
   identity: PlayerIdentity | null;
   /** The private side of the identity, only when the person chose to bring it. */
   you?: StoredPlayerIdentity | null;
+  /** Setup choices, so a new browser doesn't have to ask for them again. */
+  setup?: ExportedSetup | null;
   onProgress?: (
     section: "events" | "images" | "collages",
     written: number,
@@ -112,6 +115,7 @@ export async function gzipExport(sections: ExportSections): Promise<Blob> {
       yield "]";
     }
     yield `,"identity":${JSON.stringify(sections.identity)}`;
+    if (sections.setup) yield `,"setup":${JSON.stringify(sections.setup)}`;
     if (sections.you) yield `,"you":${JSON.stringify(sections.you)}`;
     yield "}";
   }
