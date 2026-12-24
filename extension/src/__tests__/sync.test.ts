@@ -137,6 +137,25 @@ describe("uploadEvents failures", () => {
     },
   );
 
+  it("gives up on an upload that is never answered so the batch is retried", async () => {
+    const giveUp = new AbortController();
+    vi.spyOn(AbortSignal, "timeout").mockReturnValue(giveUp.signal);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        (_url: string, init: RequestInit) =>
+          new Promise((_resolve, reject) =>
+            init.signal?.addEventListener("abort", () => reject(init.signal?.reason)),
+          ),
+      ),
+    );
+
+    const upload = uploadEvents([makeEvent("https://example.com/")]);
+    giveUp.abort(new DOMException("signal timed out", "TimeoutError"));
+    await expect(upload).rejects.toThrow("signal timed out");
+  });
+
   it("throws on a network failure so the batch is retried", async () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("Failed to fetch")));
     const error = vi.spyOn(console, "error").mockImplementation(() => {});

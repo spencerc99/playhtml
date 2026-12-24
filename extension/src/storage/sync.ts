@@ -40,6 +40,12 @@ function sanitizeForUpload(events: CollectionEvent[]): CollectionEvent[] {
 const UPLOAD_TIMEOUT_MS = 60_000;
 
 /**
+ * How long one upload may take. Uploads run one at a time, so a request that
+ * is never answered would hold back every later one until the browser restarts.
+ */
+const UPLOAD_TIMEOUT_MS = 2 * 60 * 1000;
+
+/**
  * Upload events to Cloudflare Worker API
  * 
  * The ingest endpoint is public (no auth required) because extension code is
