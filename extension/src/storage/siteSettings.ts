@@ -33,7 +33,16 @@ export function normalizeSiteHost(input: string): string {
   host = host.replace(/^[^@]*@/, "");
   host = host.split(":")[0] ?? "";
   host = host.replace(/\.$/, "").replace(/^www\./, "");
-  if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host)) return "";
+  // Pages report international names in punycode, so a typed one has to match it.
+  if (/[^\x00-\x7f]/.test(host)) {
+    try {
+      host = new URL(`http://${host}`).hostname;
+    } catch {
+      return "";
+    }
+  }
+  // Browsers open hosts with underscores, like my_app.example.com.
+  if (!/^[a-z0-9_-]+(\.[a-z0-9_-]+)+$/.test(host)) return "";
   return host;
 }
 

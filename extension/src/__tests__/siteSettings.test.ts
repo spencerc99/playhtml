@@ -21,6 +21,8 @@ describe("normalizeSiteHost", () => {
     ["secure.chase.com/login", "secure.chase.com"],
     ["  mail.google.com  ", "mail.google.com"],
     ["user@site.org/path", "site.org"],
+    ["my_app.example.com", "my_app.example.com"],
+    ["https://www.München.de/karte", "xn--mnchen-3ya.de"],
     ["localhost", ""],
     ["not a site", ""],
     ["", ""],
@@ -46,6 +48,7 @@ describe("site lookup", () => {
   it("covers subdomains and lets the most specific entry win", () => {
     expect(siteLevelFor(settings, "secure.chase.com")).toBe("off");
     expect(siteLevelFor(settings, "https://www.chase.com/")).toBe("off");
+    expect(siteLevelFor(settings, "my_app.chase.com")).toBe("off");
     expect(siteLevelFor(settings, "a.news.chase.com")).toBe("just-me");
     expect(findSiteSetting(settings, "news.chase.com")?.host).toBe(
       "news.chase.com",
