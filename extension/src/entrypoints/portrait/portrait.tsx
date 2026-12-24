@@ -20,6 +20,7 @@ import type { ScreenTimeSession } from "../../storage/LocalEventStore";
 import { portraitDayFromSearch } from "../../utils/portraitDay";
 import { singleDay, type DayRange } from "@movement/utils/dayRange";
 import { calculateCursorDistance } from "../../utils/cursorDistance";
+import { followTheme } from "../../utils/theme";
 
 /** Convert sessions to hour buckets (total ms per hour-of-day) for PortraitCard */
 function sessionsToHourBuckets(sessions: ScreenTimeSession[]): number[] {
@@ -357,6 +358,8 @@ const PortraitPage = () => {
     </div>
   );
 };
+
+followTheme();
 
 const container = document.getElementById("root");
 if (container) {

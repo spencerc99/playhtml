@@ -71,7 +71,7 @@ $font-wordmark:  'Source Serif 4', 'Lora', Georgia, serif;
 
 // ─── Dark theme ──────────────────────────────────────────────────────────────
 // `:root { @include root-tokens; }` opts a page in to following the system
-// setting. Light needs no declarations: every variable above falls back to it.
+// setting, or the choice in settings (`data-theme` on the root, from theme.ts). Light needs no declarations: every variable above falls back to it.
 @mixin dark-tokens {
   --wwo-bg:             #1f1c19;
   --wwo-surface:        #2e2b26;
@@ -120,6 +120,17 @@ $font-wordmark:  'Source Serif 4', 'Lora', Georgia, serif;
   color-scheme: light dark;
 
   @media (prefers-color-scheme: dark) {
+    &:not([data-theme="light"]) {
+      @include dark-tokens;
+    }
+  }
+
+  &[data-theme="light"] {
+    color-scheme: light;
+  }
+
+  &[data-theme="dark"] {
+    color-scheme: dark;
     @include dark-tokens;
   }
 }

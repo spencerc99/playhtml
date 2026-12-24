@@ -46,6 +46,7 @@ import {
   createMovementLoadingPreview,
   isMovementLoadingPreview,
 } from "./loadingPreview";
+import { followTheme } from "../../utils/theme";
 
 const DEFAULT_CURSOR_COLOR = "#4a9a8a";
 const PERIOD_RAIL_COUNT = 12;
@@ -427,4 +428,5 @@ if (!container) {
   throw new Error("Walking record root element is missing.");
 }
 
+followTheme();
 createRoot(container).render(<WalkingRecordEntryPage />);

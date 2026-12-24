@@ -9,6 +9,9 @@ import "@fontsource/martian-mono/latin-500.css";
 import "@fontsource/martian-mono/latin-600.css";
 import "@fontsource/martian-mono/latin-700.css";
 import { OptionsPage } from '../../components/OptionsPage';
+import { followTheme } from '../../utils/theme';
+
+followTheme();
 
 const container = document.getElementById('root');
 if (container) {

@@ -38,6 +38,7 @@ import {
   keepCollageImages,
   serveLocalScrapImages,
 } from "./localScrapImages";
+import { followTheme } from "../../utils/theme";
 
 serveLocalScrapImages();
 
@@ -715,6 +716,8 @@ export function ScrapsPage() {
     </main>
   );
 }
+
+followTheme();
 
 const container = document.getElementById("root");
 if (container) {

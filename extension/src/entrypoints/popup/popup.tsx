@@ -24,6 +24,7 @@ import {
 } from "../../features/inventory/siteVisibility";
 import { PlayerIdentity } from "../../types";
 import { findOpenCommuteTab, openOrFocusCommute } from "./commuteNavigation";
+import { followTheme } from "../../utils/theme";
 
 const PUBLIC_CHANGELOG_URL = "https://wewere.online/changelog/";
 
@@ -212,6 +213,8 @@ function PlayHTMLPopup() {
     />
   );
 }
+
+followTheme();
 
 // Mount the popup
 const container = document.getElementById("root");
