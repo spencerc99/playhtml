@@ -13,6 +13,7 @@ async function loadBackground() {
   vi.doMock("../storage/LocalEventStore", () => ({
     LocalEventStore: vi.fn(() => ({
       clearAll: vi.fn().mockResolvedValue(undefined),
+      getPendingEvents: vi.fn().mockResolvedValue([]),
       finishImport: vi.fn().mockResolvedValue(true),
       getGlobalStats: vi.fn().mockResolvedValue({
         totalTimeMs: 1_000,
