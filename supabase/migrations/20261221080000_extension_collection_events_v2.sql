@@ -61,7 +61,7 @@ CREATE TABLE IF NOT EXISTS public.event_pages (
   domain_no integer REFERENCES public.event_domains (domain_no)
 );
 CREATE TABLE IF NOT EXISTS public.event_timezones (
-  timezone_no smallint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  timezone_no integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   timezone text NOT NULL UNIQUE
 );
 ALTER TABLE public.event_participants ENABLE ROW LEVEL SECURITY;
@@ -93,7 +93,7 @@ CREATE TABLE IF NOT EXISTS public.collection_events_v2 (
   domain_no integer,
   viewport_width integer,
   viewport_height integer,
-  timezone_no smallint,
+  timezone_no integer,
   type text NOT NULL,
   id text NOT NULL,
   data jsonb NOT NULL,
@@ -177,6 +177,11 @@ SELECT public.ensure_collection_events_v2_partitions(
 -- (id, ts) pairs are skipped. With p_count, each new row also adds to daily_counts,
 -- which collection_events' own trigger does while that table is written. Returns how
 -- many rows were new.
+--
+-- Each lookup insert skips values already stored before it reaches ON CONFLICT: an
+-- identity column hands out a number for every row an INSERT attempts, including rows
+-- that then conflict, so inserting every batch's values would spend numbers on each
+-- upload. ON CONFLICT only handles two uploads adding the same new value at once.
 CREATE OR REPLACE FUNCTION public.collection_events_v2_copy(
   p_source text,
   p_rows jsonb,
@@ -193,29 +198,39 @@ DECLARE
 BEGIN
   EXECUTE 'INSERT INTO public.event_participants (pid)
     SELECT DISTINCT b.participant_id FROM (' || p_source || ') b
-    WHERE b.participant_id IS NOT NULL ORDER BY 1
+    WHERE b.participant_id IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM public.event_participants x WHERE x.pid = b.participant_id)
+    ORDER BY 1
     ON CONFLICT (pid) DO NOTHING' USING p_rows, p_from, p_to;
 
   EXECUTE 'INSERT INTO public.event_sessions (session_id)
     SELECT DISTINCT b.session_id FROM (' || p_source || ') b
-    WHERE b.session_id IS NOT NULL ORDER BY 1
+    WHERE b.session_id IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM public.event_sessions x WHERE x.session_id = b.session_id)
+    ORDER BY 1
     ON CONFLICT (session_id) DO NOTHING' USING p_rows, p_from, p_to;
 
   EXECUTE 'INSERT INTO public.event_timezones (timezone)
     SELECT DISTINCT b.timezone FROM (' || p_source || ') b
-    WHERE b.timezone IS NOT NULL ORDER BY 1
+    WHERE b.timezone IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM public.event_timezones x WHERE x.timezone = b.timezone)
+    ORDER BY 1
     ON CONFLICT (timezone) DO NOTHING' USING p_rows, p_from, p_to;
 
   EXECUTE 'INSERT INTO public.event_domains (domain)
     SELECT DISTINCT public.event_url_domain(b.url) FROM (' || p_source || ') b
-    WHERE b.url IS NOT NULL ORDER BY 1
+    WHERE b.url IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM public.event_domains x WHERE x.domain = public.event_url_domain(b.url))
+    ORDER BY 1
     ON CONFLICT (domain) DO NOTHING' USING p_rows, p_from, p_to;
 
   EXECUTE 'INSERT INTO public.event_pages (url, url_hash, domain_no)
     SELECT DISTINCT ON (md5(b.url)) b.url, md5(b.url), d.domain_no
     FROM (' || p_source || ') b
     JOIN public.event_domains d ON d.domain = public.event_url_domain(b.url)
-    WHERE b.url IS NOT NULL ORDER BY md5(b.url)
+    WHERE b.url IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM public.event_pages x WHERE x.url_hash = md5(b.url))
+    ORDER BY md5(b.url)
     ON CONFLICT (url_hash) DO NOTHING' USING p_rows, p_from, p_to;
 
   -- Left joins, so a row missing its participant or session fails on NOT NULL the

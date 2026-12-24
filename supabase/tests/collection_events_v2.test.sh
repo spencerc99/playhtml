@@ -186,6 +186,13 @@ assert_equals "100" "$(as_worker "select public.ingest_collection_events($(batch
 assert_equals "0" "$(as_worker "select public.ingest_collection_events($(batch_sql 1501 1600 a))")"
 assert_equals "1500|1600|1600" "$(run_sql "select (select count(*) from public.collection_events), (select count(*) from public.collection_events_v2), (select sum(count) from public.daily_counts)")"
 assert_equals "a01600" "$(as_worker "select id from public.recent_events_page(p_limit => 1)")"
+# Repeated uploads of known values spend no lookup numbers: after every batch and
+# retry above, each lookup's counter still equals its row count.
+for _ in 1 2 3 4 5; do
+  as_worker "select public.ingest_collection_events($(batch_sql 1501 1600 a))" >/dev/null
+done
+counter_matches() { echo "(select coalesce(pg_sequence_last_value(pg_get_serial_sequence('public.$1', '$2')), 0) = count(*) from public.$1)"; }
+assert_equals "true|true|true|true|true" "$(run_sql "select $(counter_matches event_participants participant_no) || '|' || $(counter_matches event_sessions session_no) || '|' || $(counter_matches event_pages page_no) || '|' || $(counter_matches event_domains domain_no) || '|' || $(counter_matches event_timezones timezone_no)")"
 # A row without a session fails the way collection_events would, instead of vanishing.
 if as_worker "select public.ingest_collection_events('[{\"id\":\"bad\",\"type\":\"cursor\",\"ts\":\"2026-12-01T00:00:00Z\",\"participant_id\":\"pk_0\",\"data\":{}}]')" >/dev/null 2>&1; then
   echo "v2 ingest accepted a row without a session_id" >&2
