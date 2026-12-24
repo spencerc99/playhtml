@@ -21,3 +21,11 @@ extension/website/public/changelog/media/ and reference them here:
 
 - Following someone on Wikipedia now scrolls all the way to where they are, keeps up with them when they click ahead, search, go back, or open an article in a new tab, and no longer drops them while their page is loading. Pressing F next to someone now works every time.
 - The new tab history page, popup, settings, portrait, scraps, and collage studio now have a dark mode. It follows your system setting, or you can choose light or dark in settings
+- What you type into password, card, and one-time code boxes is never recorded, even if the page shows it as plain text.
+- Anything collected as "local" or "just me" now stays on your device if you later turn on sharing.
+- The history page and portrait count screen time correctly when you switch tabs or use two windows. They used to miss a large part of it.
+- Collecting keeps going after you download a file, click an email link, or use the back button.
+- Updating from an old version now finishes even if you have a very long history.
+- Deleting a scrap or a site's data also removes its saved pictures, and deleted scraps no longer come back.
+- Collage links are kept if you leave the studio while a collage is being shared, and the same collage open in two tabs no longer overwrites itself.
+- Setup finishes even when the network does not respond.
