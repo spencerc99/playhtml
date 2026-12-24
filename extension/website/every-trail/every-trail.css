@@ -47,8 +47,8 @@ body {
 
 .panel {
   position: fixed;
+  top: 16px;
   right: 16px;
-  bottom: 16px;
   box-sizing: border-box;
   width: min(300px, calc(100vw - 32px));
   padding: 14px 16px;
