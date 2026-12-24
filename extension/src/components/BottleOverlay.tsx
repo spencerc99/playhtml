@@ -83,11 +83,12 @@ export function BottleOverlay({
 
     // Layout-shift observer: re-resolve when major DOM changes happen.
     let mo: MutationObserver | null = null;
-    if (typeof MutationObserver !== "undefined" && document.body) {
+    if (typeof MutationObserver !== "undefined") {
       mo = new MutationObserver((records) => {
         if (records.some(movesPageLayout)) onChange();
       });
-      mo.observe(document.body, {
+      // The root rather than the body, which some sites replace.
+      mo.observe(document.documentElement, {
         childList: true,
         subtree: true,
         // Skip attribute/character changes to keep it cheap

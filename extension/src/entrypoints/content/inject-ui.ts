@@ -20,7 +20,7 @@ interface ShadowOptions {
 
 /**
  * Creates a closed Shadow DOM root attached to a new host element appended to
- * document.body. Use this for raw HTML injection.
+ * the document. Use this for raw HTML injection.
  *
  * Returns the host element and shadow root — build your DOM inside shadow.
  * Caller is responsible for removing host from the page when done.
@@ -50,7 +50,10 @@ export function injectShadow(options: ShadowOptions = {}): {
     shadow.appendChild(styleEl);
   }
 
-  document.body.appendChild(host);
+  // Beside <body>, not in it: sites that swap the whole body as people navigate
+  // (Turbo and similar) would take the host with it, and a zoom or transform on
+  // the body would move everything fixed inside.
+  document.documentElement.appendChild(host);
 
   return { host, shadow };
 }
