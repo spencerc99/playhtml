@@ -13,6 +13,8 @@ describe('sanitizePublicUrl', () => {
     ['https://m.youtube.com/watch?v=dQw4w9WgXcQ', 'https://m.youtube.com/watch?v=dQw4w9WgXcQ'],
     ['https://notyoutube.com/watch?v=dQw4w9WgXcQ', 'https://notyoutube.com/watch'],
     ['https://www.youtube.com/results?search_query=private', 'https://www.youtube.com/results'],
+    ['https://www.youtube.com/embed/x?v=dQw4w9WgXcQ', 'https://www.youtube.com/embed/x'],
+    ['https://www.youtube.com/watch?v=not-an-id-secret-token', 'https://www.youtube.com/watch'],
   ])('cleans %s', (input, expected) => {
     expect(sanitizePublicUrl(input)).toBe(expected);
   });
@@ -51,6 +53,9 @@ describe('sanitizePublicUrl', () => {
     expect(
       sanitizePublicUrl('https://podcasts.apple.com/us/podcast/x/id1200361736?i=1000703181930&uo=4'),
     ).toBe('https://podcasts.apple.com/us/podcast/x/id1200361736?i=1000703181930');
+    expect(
+      sanitizePublicUrl('https://podcasts.apple.com/us/account?i=secret-token'),
+    ).toBe('https://podcasts.apple.com/us/account');
   });
 
   it('returns undefined for non-strings and unparseable URLs', () => {

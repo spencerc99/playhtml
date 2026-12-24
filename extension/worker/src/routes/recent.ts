@@ -338,7 +338,9 @@ function pageUrlsOf(events: CollectionEvent[]): string[] {
   const urls = new Set<string>();
   for (const event of events) {
     if (typeof event.meta.url === 'string' && event.meta.url) urls.add(event.meta.url);
-    const data = (event.data ?? {}) as Record<string, unknown>;
+    const raw: unknown = event.data;
+    if (typeof raw !== 'object' || raw === null) continue;
+    const data = raw as Record<string, unknown>;
     for (const key of PAGE_URL_DATA_KEYS) {
       if (typeof data[key] === 'string' && data[key]) urls.add(data[key] as string);
     }
@@ -422,7 +424,14 @@ export function toPublicEvent(
   event: CollectionEvent,
   cleanPageUrl: PublicPageUrlCleaner = publicPageUrlCleaner(new Map()),
 ): CollectionEvent {
-  const source = (event.data ?? {}) as Record<string, unknown>;
+  // Ingest only requires `data` to be truthy, so a stored row can hold a
+  // string or number; such data carries nothing a reader can use and is
+  // dropped rather than letting `in` throw on it.
+  const raw: unknown = event.data;
+  const source: Record<string, unknown> =
+    typeof raw === 'object' && raw !== null && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
   let data = source;
   if (PUBLIC_URL_DATA_KEYS.some((key) => key in source) || 'state' in source) {
     const { state, ...rest } = source;

@@ -1,17 +1,34 @@
 // ABOUTME: Cleans stored page URLs before a public endpoint returns them.
 // ABOUTME: Drops credentials, the fragment, and query parameters the page does not declare canonical.
 
+/** A YouTube video id, as commutePolicy.ts matches it. */
+const YOUTUBE_VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
+
+/** Whether `name=value` on a YouTube URL is the /watch video id. */
+function isYouTubeVideoId(url: URL, name: string, value: string): boolean {
+  return url.pathname === '/watch' && name === 'v' && YOUTUBE_VIDEO_ID.test(value);
+}
+
+/** Whether `name=value` on an Apple Podcasts URL is an episode id. */
+function isApplePodcastEpisode(url: URL, name: string, value: string): boolean {
+  return url.pathname.includes('/podcast/') && name === 'i' && /^\d{1,20}$/.test(value);
+}
+
 /**
  * Query parameters that name the page on sites whose canonical link does not
  * say so (Apple Podcasts episodes have no canonical at all), or for pages
- * recorded before canonicals were. Keyed by hostname.
+ * recorded before canonicals were. Keyed by hostname; each test sees the
+ * parameter's name and value and accepts only the page id itself.
  */
-const PAGE_PARAMS_BY_HOST: Record<string, readonly string[]> = {
-  'youtube.com': ['v'],
-  'www.youtube.com': ['v'],
-  'm.youtube.com': ['v'],
-  'music.youtube.com': ['v'],
-  'podcasts.apple.com': ['i'],
+const PAGE_PARAMS_BY_HOST: Record<
+  string,
+  (url: URL, name: string, value: string) => boolean
+> = {
+  'youtube.com': isYouTubeVideoId,
+  'www.youtube.com': isYouTubeVideoId,
+  'm.youtube.com': isYouTubeVideoId,
+  'music.youtube.com': isYouTubeVideoId,
+  'podcasts.apple.com': isApplePodcastEpisode,
 };
 
 /**
@@ -65,10 +82,10 @@ export function sanitizePublicUrl(
   }
 
   const declared = canonicalParams(declaredCanonicalUrl);
-  const pageParams = PAGE_PARAMS_BY_HOST[url.hostname] ?? [];
+  const isPageParam = PAGE_PARAMS_BY_HOST[url.hostname];
   const kept = [...url.searchParams].filter(
     ([name, paramValue]) =>
-      pageParams.includes(name) ||
+      (isPageParam?.(url, name, paramValue) ?? false) ||
       (!SEARCH_PARAMS.has(name.toLowerCase()) &&
         (declared?.getAll(name).includes(paramValue) ?? false)),
   );
