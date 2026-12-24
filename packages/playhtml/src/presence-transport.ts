@@ -17,7 +17,7 @@ import {
 import { PeerStore } from "./peer-store";
 
 export type PresenceSocket = Pick<PartySocket, "readyState" | "send" | "close"> &
-  Partial<Pick<PartySocket, "id">> &
+  Partial<Pick<PartySocket, "id" | "reconnect">> &
   Pick<EventTarget, "addEventListener" | "removeEventListener">;
 
 type HandlerPropertySocket = PresenceSocket & {
@@ -119,6 +119,16 @@ export class RealtimePresenceTransport {
     }
   };
 
+  // A page kept in the back/forward cache can hold its socket open for minutes,
+  // so everyone else would keep seeing a person who already left. Close it on
+  // the way out and reconnect if the page comes back; onOpen replays our state.
+  private onPageHide = (event: PageTransitionEvent) => {
+    if (event.persisted) this.socket.close();
+  };
+  private onPageShow = (event: PageTransitionEvent) => {
+    if (event.persisted) this.socket.reconnect?.();
+  };
+
   constructor(options: PresenceTransportOptions) {
     this.room = options.room;
     const socketFactory =
@@ -151,6 +161,8 @@ export class RealtimePresenceTransport {
       this.unreachableTimer = null;
       if (!this.hasEverOpened) this.markUnreachable();
     }, UNREACHABLE_GRACE_MS);
+    window.addEventListener("pagehide", this.onPageHide);
+    window.addEventListener("pageshow", this.onPageShow);
     // Connection identity stays stable when the player's public key changes.
     this.peers = new PeerStore(this, this.socket.id);
   }
@@ -248,6 +260,8 @@ export class RealtimePresenceTransport {
   }
 
   destroy(): void {
+    window.removeEventListener("pagehide", this.onPageHide);
+    window.removeEventListener("pageshow", this.onPageShow);
     if (this.unreachableTimer !== null) {
       clearTimeout(this.unreachableTimer);
       this.unreachableTimer = null;

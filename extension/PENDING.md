@@ -23,3 +23,4 @@ extension/website/public/changelog/media/ and reference them here:
 - The new tab history page, popup, settings, portrait, scraps, and collage studio now have a dark mode. It follows your system setting, or you can choose light or dark in settings
 - Pages keep collecting your trails after you go back to them, download a file, or click an email link.
 - The paper texture behind the trails shows in Firefox again.
+- On Wikipedia, people who have gone to another page no longer stay in the count of who is here.
