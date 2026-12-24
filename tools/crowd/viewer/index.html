@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A crowd on Wikipedia</title>
+    <meta
+      name="claude:search"
+      content="Simulated people browsing Wikipedia together with we were online: a recorded crowd driven by an open model, a live scripted crowd, and the bugs they found."
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header>
+      <h1>A crowd on Wikipedia</h1>
+      <nav id="scenes" aria-label="Crowd"></nav>
+    </header>
+    <main>
+      <section id="map" aria-label="All pages"><canvas></canvas></section>
+      <section id="stage" aria-label="One page">
+        <div id="bar">
+          <h2 id="page-title"></h2>
+          <span id="page-count"></span>
+          <label id="thoughts-toggle"
+            ><input type="checkbox" checked /> Show thoughts</label
+          >
+        </div>
+        <div id="scroller">
+          <div id="sheet">
+            <img alt="" /><canvas></canvas>
+            <div id="cursors"></div>
+          </div>
+        </div>
+        <form id="speak">
+          <input
+            type="text"
+            maxlength="80"
+            aria-label="Say something"
+            placeholder="Say something to people on this page"
+          />
+          <button>Say</button>
+        </form>
+      </section>
+      <aside id="panel">
+        <div role="tablist" id="tabs"></div>
+        <div id="panel-body"></div>
+      </aside>
+      <footer id="controls"></footer>
+    </main>
+    <p id="credit">
+      Page pictures are from
+      <a href="https://en.wikipedia.org">Wikipedia</a> articles, under
+      <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a
+      >. The people are simulated.
+    </p>
+    <script type="module" src="viewer/main.js"></script>
+  </body>
+</html>

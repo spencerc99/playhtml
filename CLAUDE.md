@@ -17,6 +17,7 @@ playhtml is a collaborative, interactive HTML library: data attributes turn elem
 - **extension/worker/**: Cloudflare Worker for event ingestion
 - **partykit/**: real-time sync server (PartyKit + Yjs). Production log searching: `partykit/README.md`.
 - **website/**: `playhtml.fun` demo site. Test pages go here.
+- **tools/crowd/**: simulated people browsing Wikipedia with the extension, for finding bugs and filming. Local only; see its `README.md`.
 - **apps/docs/**: Astro + Starlight docs, served under `/docs/`
 
 ## Commands
