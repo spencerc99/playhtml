@@ -23,6 +23,11 @@ import { MAX_EVENTS_MESSAGE_LENGTH } from "../utils/importStream";
 import { isImageContentHash } from "@movement/utils/scrapIdentity";
 import { keepAwake } from "./keepAwake";
 
+import {
+  ScreenTimeSessions,
+  type ScreenTimeSession,
+} from "./screenTimeSessions";
+
 const DB_NAME = "collection_events_db";
 const DB_VERSION = 16;
 const STORE_NAME = "events";
@@ -161,12 +166,7 @@ export interface StorageStats {
   countsByType: Record<string, number>;
 }
 
-export interface ScreenTimeSession {
-  url: string;
-  focusTs: number;
-  blurTs: number;
-  durationMs: number;
-}
+export type { ScreenTimeSession };
 
 /**
  * Pre-computed aggregates, updated incrementally on each event.
@@ -2436,10 +2436,9 @@ export class LocalEventStore {
       const events: CollectionEvent[] = [];
       const sampledCursorWindows = new Set<string>();
       const activityWindowsByUrl = new Map<string, Set<number>>();
-      const sessions: ScreenTimeSession[] = [];
+      const screenTime = new ScreenTimeSessions();
       const favicons = new Map<string, string>();
       let previousCursorEvent: CollectionEvent | null = null;
-      let pendingFocus: { ts: number; url: string } | null = null;
       let cursorDistancePx = 0;
 
       const recordActivity = (event: CollectionEvent) => {
@@ -2457,6 +2456,7 @@ export class LocalEventStore {
       request.onsuccess = () => {
         const cursor = request.result;
         if (!cursor) {
+          const sessions = screenTime.between();
           const visitedDomains = new Set(
             sessions.map((session) => extractDomain(session.url)),
           );
@@ -2476,12 +2476,12 @@ export class LocalEventStore {
         }
 
         const storedEvent = cursor.value as StoredCollectionEvent;
+        if (storedEvent.type === "navigation") screenTime.add(storedEvent);
         const event = toCollectionEvent(storedEvent);
 
         if (event.type === "navigation") {
           const data = event.data as NavigationEventData;
           if (data.event === "focus") {
-            pendingFocus = { ts: event.ts, url: event.meta.url };
             const faviconUrl = data.favicon_url;
             if (
               typeof faviconUrl === "string" &&
@@ -2505,20 +2505,6 @@ export class LocalEventStore {
               ...event,
               data: { event: data.event },
             });
-          } else if (
-            (data.event === "blur" || data.event === "beforeunload") &&
-            pendingFocus
-          ) {
-            const durationMs = event.ts - pendingFocus.ts;
-            if (durationMs >= 1_000 && durationMs <= 8 * 60 * 60_000) {
-              sessions.push({
-                url: pendingFocus.url,
-                focusTs: pendingFocus.ts,
-                blurTs: event.ts,
-                durationMs,
-              });
-            }
-            pendingFocus = null;
           }
           if (data.event === "popstate") recordActivity(event);
         } else if (event.type === "cursor") {
@@ -2871,31 +2857,9 @@ export class LocalEventStore {
     const navEvents = await this.queryByType("navigation", options);
     navEvents.sort((a, b) => a.ts - b.ts);
 
-    // Pair focus → blur into sessions
-    const sessions: ScreenTimeSession[] = [];
-    let pendingFocus: { ts: number; url: string } | null = null;
-
-    for (const evt of navEvents) {
-      const d = evt.data as NavigationEventData;
-      if (d.event === "focus") {
-        pendingFocus = { ts: evt.ts, url: evt.meta.url };
-      } else if (
-        (d.event === "blur" || d.event === "beforeunload") &&
-        pendingFocus
-      ) {
-        const durationMs = evt.ts - pendingFocus.ts;
-        // Discard sessions under 1s (noise) or over 8h (forgot to close tab)
-        if (durationMs >= 1000 && durationMs <= 8 * 60 * 60 * 1000) {
-          sessions.push({
-            url: pendingFocus.url,
-            focusTs: pendingFocus.ts,
-            blurTs: evt.ts,
-            durationMs,
-          });
-        }
-        pendingFocus = null;
-      }
-    }
+    const screenTime = new ScreenTimeSessions();
+    for (const event of navEvents) screenTime.add(event);
+    const sessions = screenTime.between();
 
     const totalMs = sessions.reduce((sum, s) => sum + s.durationMs, 0);
     return { totalMs, sessions };

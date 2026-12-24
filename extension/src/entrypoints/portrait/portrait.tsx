@@ -17,20 +17,11 @@ import {
 } from "@movement/components/registry";
 import type { PortraitCardProps } from "../../components/PortraitCard";
 import type { ScreenTimeSession } from "../../storage/LocalEventStore";
+import { hourBucketsForSessions } from "../../storage/screenTimeSessions";
 import { portraitDayFromSearch } from "../../utils/portraitDay";
 import { singleDay, type DayRange } from "@movement/utils/dayRange";
 import { calculateCursorDistance } from "../../utils/cursorDistance";
 import { followTheme } from "../../utils/theme";
-
-/** Convert sessions to hour buckets (total ms per hour-of-day) for PortraitCard */
-function sessionsToHourBuckets(sessions: ScreenTimeSession[]): number[] {
-  const buckets = new Array(24).fill(0);
-  for (const s of sessions) {
-    const hour = new Date(s.focusTs).getHours();
-    buckets[hour] += s.durationMs;
-  }
-  return buckets;
-}
 
 const PortraitPage = () => {
   const [events, setEvents] = useState<CollectionEvent[]>([]);
@@ -130,7 +121,7 @@ const PortraitPage = () => {
     return () => window.clearTimeout(handle);
   }, [loading]);
 
-  // Screen time stats: uses pre-computed global aggregate for unfiltered view,
+  // Screen time stats: uses the all-time stats for the unfiltered view,
   // falls back to GET_SCREEN_TIME for day-filtered views.
   const [globalStats, setGlobalStats] = useState<{
     totalTimeMs: number;
@@ -164,7 +155,7 @@ const PortraitPage = () => {
         );
       return;
     }
-    // No day filter: use pre-computed global stats (O(1) read)
+    // No day filter: all-time stats
     setDayScreenTime(null);
     browser.runtime
       .sendMessage({ type: "GET_GLOBAL_STATS" })
@@ -217,7 +208,7 @@ const PortraitPage = () => {
       return {
         domain: "",
         totalTimeMs: dayScreenTime.totalMs,
-        hourBuckets: sessionsToHourBuckets(dayScreenTime.sessions),
+        hourBuckets: hourBucketsForSessions(dayScreenTime.sessions),
         cursorDistancePx,
         // Local instants: a bare "YYYY-MM-DD" parses as UTC midnight, which
         // lands on the previous day west of UTC.

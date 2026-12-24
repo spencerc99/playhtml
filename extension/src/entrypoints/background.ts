@@ -14,6 +14,7 @@ import type {
   QueryOptions,
   WalkingRecordTraceTarget,
 } from '../storage/LocalEventStore'
+import { hourBucketsForSessions } from '../storage/screenTimeSessions'
 import { uploadEvents } from '../storage/sync'
 import { restoreEventsFromServer } from '../storage/restore'
 import {
@@ -1235,9 +1236,10 @@ export default defineBackground(() => {
     }
 
     if (message.type === 'GET_GLOBAL_STATS') {
-      store
-        .getGlobalStats()
-        .then((agg) => {
+      // Tabs report on their own schedule, so the running total sees one tab's
+      // focus before another's blur and loses time. Read it from the events.
+      Promise.all([store.getGlobalStats(), store.getScreenTime()])
+        .then(([agg, screenTime]) => {
           if (!agg) {
             reply({ success: true, stats: null })
             return
@@ -1245,9 +1247,9 @@ export default defineBackground(() => {
           reply({
             success: true,
             stats: {
-              totalTimeMs: agg.totalTimeMs,
-              hourBuckets: agg.hourBuckets,
-              sessionCount: agg.sessionCount,
+              totalTimeMs: screenTime.totalMs,
+              hourBuckets: hourBucketsForSessions(screenTime.sessions),
+              sessionCount: screenTime.sessions.length,
               eventsByType: agg.eventsByType,
               firstVisit: agg.firstVisit,
               lastVisit: agg.lastVisit,

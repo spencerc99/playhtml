@@ -13,6 +13,7 @@ import {
   type WalkingRecordTracePoint,
   type WalkingRecordTraceTarget,
 } from "../storage/LocalEventStore";
+import { hourBucketsForSessions } from "../storage/screenTimeSessions";
 import { risoInkColor } from "../utils/risoInk";
 import { calculateCursorDistance } from "../utils/cursorDistance";
 import { extractDomain, normalizeUrl } from "../utils/urlNormalization";
@@ -793,14 +794,6 @@ function cursorMovementByUrl(events: CollectionEvent[]): Map<string, number[]> {
   return movementByUrl;
 }
 
-function hourBuckets(sessions: ScreenTimeSession[]): number[] {
-  const buckets = new Array<number>(24).fill(0);
-  for (const session of sessions) {
-    buckets[new Date(session.focusTs).getHours()] += session.durationMs;
-  }
-  return buckets;
-}
-
 function deriveBrowsingPortrait({
   events,
   sessions,
@@ -821,7 +814,7 @@ function deriveBrowsingPortrait({
     cursorDistancePx:
       measuredCursorDistance ?? calculateCursorDistance(events),
     pageCount: uniquePages.size,
-    hourBuckets: hourBuckets(sessions),
+    hourBuckets: hourBucketsForSessions(sessions),
   };
 }
 
