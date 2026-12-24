@@ -112,7 +112,8 @@ export interface Departure {
 
 export interface SettledPlace {
   site: string;
-  href: string;
+  /** Absent for local files, which a page may not link to. */
+  href?: string;
   faviconUrl?: string;
   activeTime: string;
   evidence: string;
@@ -416,6 +417,16 @@ function sessionsByDomain(
   }
 
   return grouped;
+}
+
+/**
+ * Where a site's name links: the address last visited there, so a site keeps
+ * its port, plain http, or "www." when it needs them.
+ */
+function siteHref(sessions: ScreenTimeSession[]): string | undefined {
+  const latest = sessions.reduce((a, b) => (b.focusTs > a.focusTs ? b : a));
+  const { protocol, origin } = new URL(latest.url);
+  return protocol === "https:" || protocol === "http:" ? origin : undefined;
 }
 
 function faviconsByDomain(events: CollectionEvent[]): Map<string, string> {
@@ -764,7 +775,7 @@ function buildSettledPlaces(
       return [
         {
           site: group.domain,
-          href: `https://${group.domain}`,
+          href: siteHref(group.sessions),
           activeTime: `${formatCompactDuration(activeTimeMs)} active`,
           evidence: `${returnEvidence} · visited ${uniquePages} page${uniquePages === 1 ? "" : "s"}`,
           score,
@@ -998,7 +1009,7 @@ function buildTimeSpent(
       percentage: (row.totalMs / Math.max(totalMs, 1)) * 100,
       hue: paletteColorForIndex(index),
       note: "",
-      href: `https://${row.domain}`,
+      href: siteHref(row.sessions),
     }),
   );
   if (remainingMs > 0) {

@@ -58,6 +58,37 @@ function domain(
   };
 }
 
+describe("walking record links", () => {
+  it("links a site to the address visited, and a local file to nothing", () => {
+    const range = getWalkingRecordPeriodRange("week", 0, new Date(2026, 6, 30));
+    const session = (url: string, hours: number, durationMs: number) => ({
+      url,
+      focusTs: range.startTs + hours * 3_600_000,
+      blurTs: range.startTs + hours * 3_600_000 + durationMs,
+      durationMs,
+    });
+    const record = deriveWalkingRecord({
+      period: "week",
+      baseColor: "#4a9a8a",
+      events: [],
+      sessions: [
+        session("http://localhost:8080/old", 1, 4_000_000),
+        session("http://localhost:3000/app", 3, 4_000_000),
+        session("https://www.example.com/page?q=1", 5, 3_000_000),
+        session("file:///home/me/book.html", 7, 2_000_000),
+      ],
+      domains: [],
+      range,
+    });
+
+    expect(record.timeSpent.map(({ site, href }) => [site, href])).toEqual([
+      ["localhost", "http://localhost:3000"],
+      ["example.com", "https://www.example.com"],
+      ["file", undefined],
+    ]);
+  });
+});
+
 describe("walking record ranges", () => {
   it("uses the current Monday-to-Sunday week by default", () => {
     const range = getWalkingRecordPeriodRange(
