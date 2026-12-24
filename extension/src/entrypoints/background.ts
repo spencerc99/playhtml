@@ -1316,7 +1316,7 @@ export default defineBackground(() => {
     }
 
     if (message.type === 'CLEAR_ALL_EVENTS') {
-      rewriteHistory(() => withUploadsHeld(() => store.clearAll()))
+      rewriteHistory(() => store.clearAll())
         .then(async () => {
           await Promise.all([
             forgetDiscoveredSites(() => true),

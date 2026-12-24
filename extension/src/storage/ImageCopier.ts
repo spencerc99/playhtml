@@ -177,11 +177,14 @@ export class ImageCopier {
       const noted = await listDeletedSources();
       if (noted.length === 0) return;
       await this.pinCollagesWithoutPins();
-      const used = await this.store.imageSrcsInUse(noted);
-      const dropped = await dropImageSources(
-        noted.filter((src) => !used.has(src)),
+      const pinned = new Set(
+        (await listCollagePins()).flatMap((pin) => pin.srcs),
       );
-      await forgetMeaningVectors(noted.filter((src) => !used.has(src)));
+      const loose = noted.filter((src) => !pinned.has(src));
+      const used = await this.store.imageSrcsInUse(loose);
+      const unused = loose.filter((src) => !used.has(src));
+      const dropped = await dropImageSources(unused);
+      await forgetMeaningVectors(unused);
       // One a collage holds stays noted, and goes once the collage does.
       await settleDeletedSources([...used, ...dropped]);
     } catch (error) {

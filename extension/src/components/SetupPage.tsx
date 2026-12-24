@@ -52,10 +52,10 @@ const DISCORD_INVITE_URL = "https://discord.gg/SKbsSf4ptU";
 const SUBSCRIBE_FAILED =
   "Setup is complete, but we couldn’t sign you up for updates. You can try again later from Settings.";
 
-/** Signs an email up for updates. Returns whether it worked. */
 /** A dead connection must not keep someone from finishing setup. */
 const SUBSCRIBE_TIMEOUT_MS = 10_000;
 
+/** Signs an email up for updates. Returns whether it worked. */
 async function subscribe(email: string): Promise<boolean> {
   try {
     const response = await fetch(`${WORKER_URL}/subscribe`, {
