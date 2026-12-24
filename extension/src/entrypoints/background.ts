@@ -30,6 +30,7 @@ import { getScrapKey } from '../collectors/scrapUtils'
 import {
   collectionModeStorageKey,
   normalizeCollectionMode,
+  readCollectionModes,
   supportsSharedCollection,
 } from '../collectors/modes'
 import {
@@ -856,7 +857,14 @@ export default defineBackground(() => {
     }
 
     if (message.type === 'UPDATE_SITE_DISCOVERY') {
-      recordDiscoveredSite(message.domain).then(reply)
+      readCollectionModes(getValidEventTypes())
+        .then((modes) => {
+          // With nothing being collected, visited sites are not listed either.
+          if (Object.values(modes).every((mode) => mode === 'off')) return
+          return recordDiscoveredSite(message.domain)
+        })
+        .then(() => reply())
+        .catch(() => reply())
       return true
     }
 

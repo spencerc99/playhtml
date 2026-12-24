@@ -7,9 +7,8 @@ import type { CollectionEventType, CollectorStatus } from './types';
 import { EventBuffer } from '../storage/EventBuffer';
 import { VERBOSE } from '../config';
 import {
-  collectionModeStorageKey,
-  isCollectionMode,
-  normalizeCollectionMode,
+  ENABLED_COLLECTORS_KEY as STORAGE_KEY,
+  readCollectionModes,
   type CollectionMode,
 } from './modes';
 import type { SiteLevel } from '../storage/siteSettings';
@@ -18,8 +17,6 @@ import {
   INSTALLATION_PACE,
   watchInstallationMode,
 } from '../features/installationMode';
-
-const STORAGE_KEY = 'collection_enabled_collectors';
 
 /**
  * CollectorManager orchestrates all collectors
@@ -85,35 +82,32 @@ export class CollectorManager {
     
     this.watchInstallationPace();
 
-    // First, apply 3-way modes (off/local/shared) if present
     await this.applyModesFromStorage();
-    // Then, load legacy enabled flags for backward compatibility
-    await this.loadEnabledCollectors();
-    
-    this.initialized = true;
   }
 
   /**
-   * Enable/disable collectors based on per-collector mode in storage.
-   * - 'off' => disable
-   * - 'local' or 'shared' => enable
+   * Follow every collector's saved mode. All are applied in one go, so a change
+   * that arrives next is never undone by an older reading.
    */
   private async applyModesFromStorage(): Promise<void> {
     try {
-      const types = Array.from(this.collectors.keys());
-      const keys = types.map((t) => collectionModeStorageKey(t));
-      const result = await browser.storage.local.get(keys);
-      for (const type of types) {
-        const stored = result[collectionModeStorageKey(type)];
-        // Only act if a recognized mode is stored; leave the rest to loadEnabledCollectors
-        if (!isCollectionMode(stored)) continue;
-        await this.setMode(type, normalizeCollectionMode(type, stored));
+      const modes = await readCollectionModes(Array.from(this.collectors.keys()));
+      if (this.shutDown) return;
+      for (const [type, collector] of this.collectors) {
+        this.followMode(collector, modes[type]);
       }
-    } catch (e) {
-      if (VERBOSE) {
-        console.warn('[CollectorManager] Failed to apply modes from storage:', e);
-      }
+    } catch (error) {
+      console.error('Failed to load collection modes:', error);
     }
+    this.initialized = true;
+  }
+
+  private followMode(collector: BaseCollector<any>, mode: CollectionMode): void {
+    collector.flushPending();
+    if (mode === 'shared') this.sharedTypes.add(collector.type);
+    else this.sharedTypes.delete(collector.type);
+    if (mode !== 'off' && this.siteLevel !== 'off') collector.enable();
+    else collector.disable();
   }
   
   /**
@@ -226,27 +220,6 @@ export class CollectorManager {
   }
   
   /**
-   * Load enabled collectors from storage
-   */
-  private async loadEnabledCollectors(): Promise<void> {
-    try {
-      const result = await browser.storage.local.get([STORAGE_KEY]);
-      const enabledCollectors = result[STORAGE_KEY] || {};
-      
-      // Apply saved state to all registered collectors
-      for (const [type, collector] of this.collectors.entries()) {
-        if (enabledCollectors[type] && this.siteLevel !== 'off' && !this.shutDown) {
-          collector.enable();
-        } else {
-          collector.disable();
-        }
-      }
-    } catch (error) {
-      console.error('Failed to load enabled collectors:', error);
-    }
-  }
-  
-  /**
    * Follow the current site's level. Call before init() so nothing starts on a
    * site that is off. Turning off stops every collector without touching the
    * saved per-collector settings; turning back on restores them. "just-me"
@@ -269,7 +242,6 @@ export class CollectorManager {
       await Promise.all(stopping.map((c) => c.waitForPendingEvents()));
     } else if (wasOff) {
       await this.applyModesFromStorage();
-      await this.loadEnabledCollectors();
     }
   }
 
@@ -342,7 +314,6 @@ export class CollectorManager {
     this.eventBuffer.reconnect();
     this.watchInstallationPace();
     await this.applyModesFromStorage();
-    await this.loadEnabledCollectors();
   }
 
   /**

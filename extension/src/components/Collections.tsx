@@ -11,6 +11,7 @@ import {
   collectionModeStorageKey,
   collectionModesFor,
   normalizeCollectionMode,
+  settleCollectionModes,
   type CollectionMode,
 } from "../collectors/modes";
 import { triggerDownload } from "../utils/portraitExport";
@@ -421,25 +422,11 @@ export function Collections({
 
   const loadModes = async () => {
     try {
-      const types = getValidEventTypes();
       // Every valid type is read so a dev-enabled collector keeps its saved
-      // mode, but only the visible ones are rendered.
-      const keys = types.map((t) => collectionModeStorageKey(t));
-      const result = await browser.storage.local.get(keys);
-      const next: Record<string, CollectionMode> = {};
-      for (const t of types) {
-        next[t] = normalizeCollectionMode(
-          t,
-          result[collectionModeStorageKey(t)],
-        );
-      }
-      setModes(next);
-      const toSet: Record<string, string> = {};
-      for (const t of types) {
-        if (result[collectionModeStorageKey(t)] !== next[t])
-          toSet[collectionModeStorageKey(t)] = next[t];
-      }
-      if (Object.keys(toSet).length > 0) await browser.storage.local.set(toSet);
+      // mode, but only the visible ones are rendered. Before
+      // setup is done nothing is saved, or opening Settings would start
+      // collecting.
+      setModes(await settleCollectionModes(getValidEventTypes()));
     } catch (e) {
       // ignore
     }

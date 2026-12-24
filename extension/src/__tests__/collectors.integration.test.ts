@@ -123,9 +123,9 @@ describe("Collector Integration", () => {
 
       expect(cursorCollector.isEnabled()).toBe(false);
       expect(navigationCollector.isEnabled()).toBe(false);
-      expect(storageData.collection_enabled_collectors).toEqual({
-        cursor: true,
-        navigation: true,
+      expect(storageData).toEqual({
+        collection_mode_cursor: "shared",
+        collection_mode_navigation: "local",
       });
 
       // A mode change made elsewhere is saved but does not start collection here.
@@ -146,7 +146,38 @@ describe("Collector Integration", () => {
 
       await manager.setSiteLevel("off");
       expect(cursorCollector.isEnabled()).toBe(false);
-      expect(storageData.collection_enabled_collectors).toEqual({ cursor: true });
+      expect(storageData).toEqual({ collection_mode_cursor: "shared" });
+    });
+
+    it("stops everything when the site is turned off while starting", async () => {
+      storageData.collection_mode_cursor = "shared";
+      const cursorCollector = new CursorCollector();
+      manager.registerCollector(cursorCollector);
+
+      const starting = manager.init();
+      await manager.setSiteLevel("off");
+      await starting;
+
+      expect(cursorCollector.isEnabled()).toBe(false);
+    });
+  });
+
+  describe("starting", () => {
+    it("starts nothing before the person has finished setup", async () => {
+      const cursorCollector = new CursorCollector();
+      manager.registerCollector(cursorCollector);
+      await manager.init();
+      expect(cursorCollector.isEnabled()).toBe(false);
+      expect(storageData).toEqual({});
+    });
+
+    it("follows the saved mode over an old switch another tab wrote", async () => {
+      storageData.collection_mode_keyboard = "off";
+      storageData.collection_enabled_collectors = { keyboard: true };
+      const keyboardCollector = new KeyboardCollector();
+      manager.registerCollector(keyboardCollector);
+      await manager.init();
+      expect(keyboardCollector.isEnabled()).toBe(false);
     });
   });
 

@@ -32,6 +32,7 @@ import {
 import {
   collectionModeStorageKey,
   normalizeCollectionMode,
+  settleCollectionModes,
 } from "../collectors/modes";
 import { VERBOSE } from "../config";
 import { getFaviconUrl, getPageTitle } from "../utils/pageMetadata";
@@ -53,18 +54,6 @@ import { watchInstallationContent } from "./content/installationContent";
 import { MILESTONE_TOASTS_ENABLED_KEY } from "../milestones/state";
 import { getSiteLevel, watchSiteLevel } from "../storage/siteSettings";
 import { createLiveCursorClient } from "../features/liveCursorClient";
-
-// Scraps are local-only, so normalize any unsupported stored mode before the
-// collector starts.
-async function ensureScrapCollectionMode(): Promise<void> {
-  const key = collectionModeStorageKey("element");
-  const result = await browser.storage.local.get(key);
-  const stored = result[key];
-  const normalized = normalizeCollectionMode("element", stored);
-  if (stored !== normalized) {
-    await browser.storage.local.set({ [key]: normalized });
-  }
-}
 
 export default defineContentScript({
   matches: ["<all_urls>"],
@@ -1392,7 +1381,9 @@ export default defineContentScript({
         collectorManager.registerCollector(keyboardCollector);
 
         if (await isFeatureEnabled("SCRAPS")) {
-          await ensureScrapCollectionMode();
+          // Scraps are local-only, so an unsupported saved mode is replaced
+          // before the collector starts.
+          await settleCollectionModes(["element"]);
           const scrapCollector = new ScrapCollector();
           collectorManager.registerCollector(scrapCollector);
           watchScrapsDebugOverlay(scrapCollector);
