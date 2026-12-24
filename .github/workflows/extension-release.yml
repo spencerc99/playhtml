@@ -40,6 +40,14 @@ concurrency: ${{ github.workflow }}
 permissions:
   contents: write
 
+env:
+  DRY_RUN: ${{ inputs.dry-run && 'true' || 'false' }}
+  SKIP_CHROME: ${{ inputs.skip-chrome && 'true' || 'false' }}
+  SKIP_EDGE: ${{ inputs.skip-edge && 'true' || 'false' }}
+  SKIP_FIREFOX: ${{ inputs.skip-firefox && 'true' || 'false' }}
+  SKIP_SAFARI: ${{ inputs.skip-safari && 'true' || 'false' }}
+  REVIEW_SAFARI_BUILD: ${{ inputs.review-safari-build || '' }}
+
 jobs:
   guard:
     name: Should this run trigger a release?
@@ -52,6 +60,15 @@ jobs:
         uses: actions/checkout@v6
         with:
           fetch-depth: 2
+
+      - name: Validate Safari review retry
+        run: |
+          if [ -n "$REVIEW_SAFARI_BUILD" ]; then
+            if [ "$DRY_RUN" = "true" ] || [ "$SKIP_SAFARI" = "true" ] || [ "$SKIP_CHROME" != "true" ] || [ "$SKIP_EDGE" != "true" ] || [ "$SKIP_FIREFOX" != "true" ]; then
+              echo "Reviewing an existing Safari build requires a live Safari-only dispatch."
+              exit 1
+            fi
+          fi
 
       - name: Decide
         id: check
@@ -92,34 +109,72 @@ jobs:
             echo "should_release=false" >> "$GITHUB_OUTPUT"
           fi
 
-  submit:
-    name: Build and submit to stores
+  # Each store group runs in its own job so a missing macOS runner only holds
+  # up Safari. Chrome, Edge and Firefox build and submit on Linux. The
+  # Extension Release Retry workflow re-runs any job GitHub never gave a
+  # runner to; jobs that already ran are never re-run, so no store gets the
+  # same version twice.
+  safari-preflight:
+    name: Choose Safari App Store version
     needs: guard
-    if: needs.guard.outputs.should_release == 'true'
-    runs-on: macos-26
-    env:
-      DRY_RUN: ${{ inputs.dry-run && 'true' || 'false' }}
-      SKIP_CHROME: ${{ inputs.skip-chrome && 'true' || 'false' }}
-      SKIP_EDGE: ${{ inputs.skip-edge && 'true' || 'false' }}
-      SKIP_FIREFOX: ${{ inputs.skip-firefox && 'true' || 'false' }}
-      SKIP_SAFARI: ${{ inputs.skip-safari && 'true' || 'false' }}
-      REVIEW_SAFARI_BUILD: ${{ inputs.review-safari-build || '' }}
-      VERSION: ${{ needs.guard.outputs.version }}
+    if: needs.guard.outputs.should_release == 'true' && !inputs.skip-safari
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.safari-version.outputs.version }}
     steps:
       - name: Checkout repo
         uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-          token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Validate Safari review retry
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Prepare App Store Connect key
+        id: apple-key
+        env:
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
         run: |
-          if [ -n "$REVIEW_SAFARI_BUILD" ]; then
-            if [ "$DRY_RUN" = "true" ] || [ "$SKIP_SAFARI" = "true" ] || [ "$SKIP_CHROME" != "true" ] || [ "$SKIP_EDGE" != "true" ] || [ "$SKIP_FIREFOX" != "true" ]; then
-              echo "Reviewing an existing Safari build requires a live Safari-only dispatch."
-              exit 1
-            fi
+          if [ -z "$APPLE_API_KEY_ID" ] || [ -z "$APPLE_API_PRIVATE_KEY" ]; then
+            echo "APPLE_API_KEY_ID and APPLE_API_PRIVATE_KEY are required."
+            exit 1
           fi
+          KEY_PATH="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY_ID}.p8"
+          printf '%s' "$APPLE_API_PRIVATE_KEY" > "$KEY_PATH"
+          chmod 600 "$KEY_PATH"
+          echo "path=$KEY_PATH" >> "$GITHUB_OUTPUT"
+
+      # Chrome, Edge and Firefox wait for this step, so a Safari version stuck
+      # in App Review stops the whole release instead of splitting the stores.
+      - name: Choose Safari App Store version
+        id: safari-version
+        working-directory: extension
+        env:
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_API_KEY_PATH: ${{ steps.apple-key.outputs.path }}
+        run: node scripts/safariRelease.mjs prepare
+
+  web-stores:
+    name: Build and submit to Chrome, Edge and Firefox
+    needs: [guard, safari-preflight]
+    if: >-
+      always() && needs.guard.outputs.should_release == 'true'
+      && (inputs.skip-safari || needs.safari-preflight.result == 'success')
+      && !(inputs.skip-chrome && inputs.skip-edge && inputs.skip-firefox)
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.guard.outputs.version }}
+    outputs:
+      build_chrome: ${{ steps.build-chrome.outcome }}
+      build_firefox: ${{ steps.build-firefox.outcome }}
+      chrome: ${{ steps.submit-chrome.outcome }}
+      edge: ${{ steps.submit-edge.outcome }}
+      firefox: ${{ steps.submit-firefox.outcome }}
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v6
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -137,32 +192,6 @@ jobs:
       - name: Build packages
         run: bun run build-packages
 
-      - name: Prepare App Store Connect key
-        id: apple-key
-        if: env.SKIP_SAFARI != 'true'
-        env:
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
-        run: |
-          if [ -z "$APPLE_API_KEY_ID" ] || [ -z "$APPLE_API_PRIVATE_KEY" ]; then
-            echo "APPLE_API_KEY_ID and APPLE_API_PRIVATE_KEY are required."
-            exit 1
-          fi
-          KEY_PATH="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY_ID}.p8"
-          printf '%s' "$APPLE_API_PRIVATE_KEY" > "$KEY_PATH"
-          chmod 600 "$KEY_PATH"
-          echo "path=$KEY_PATH" >> "$GITHUB_OUTPUT"
-
-      - name: Choose Safari App Store version
-        id: safari-version
-        if: env.SKIP_SAFARI != 'true'
-        working-directory: extension
-        env:
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
-          APPLE_API_KEY_PATH: ${{ steps.apple-key.outputs.path }}
-        run: node scripts/safariRelease.mjs prepare
-
       - name: Build Chrome zip
         id: build-chrome
         if: env.SKIP_CHROME != 'true' || env.SKIP_EDGE != 'true'
@@ -179,15 +208,6 @@ jobs:
         working-directory: extension
         run: WXT_OUT_DIR=publish bun run zip:firefox
 
-      - name: Build Safari zip
-        id: build-safari
-        if: env.SKIP_SAFARI != 'true'
-        continue-on-error: true
-        working-directory: extension
-        run: |
-          WXT_OUT_DIR=publish bun run zip:safari
-          node scripts/validateExtensionBuild.mjs publish/safari-mv3 safari
-
       - name: Resolve zip paths
         id: zips
         if: always()
@@ -196,17 +216,15 @@ jobs:
           CHROME_ZIP=$(ls publish/*-"$VERSION"-chrome.zip 2>/dev/null | head -1 || true)
           FIREFOX_ZIP=$(ls publish/*-"$VERSION"-firefox.zip 2>/dev/null | head -1 || true)
           SOURCES_ZIP=$(ls publish/*-"$VERSION"-sources.zip 2>/dev/null | head -1 || true)
-          SAFARI_ZIP=$(ls publish/*-"$VERSION"-safari.zip 2>/dev/null | head -1 || true)
           echo "chrome=$CHROME_ZIP" >> "$GITHUB_OUTPUT"
           echo "firefox=$FIREFOX_ZIP" >> "$GITHUB_OUTPUT"
           echo "sources=$SOURCES_ZIP" >> "$GITHUB_OUTPUT"
-          echo "safari=$SAFARI_ZIP" >> "$GITHUB_OUTPUT"
           echo "Built artifacts:"
-          ls -la publish/
+          ls -la publish/ || true
 
       - name: Submit to Chrome
         id: submit-chrome
-        if: always() && env.SKIP_CHROME != 'true' && steps.build-chrome.outcome == 'success' && (env.SKIP_SAFARI == 'true' || steps.safari-version.outcome == 'success')
+        if: always() && env.SKIP_CHROME != 'true' && steps.build-chrome.outcome == 'success'
         continue-on-error: true
         working-directory: extension
         env:
@@ -228,7 +246,7 @@ jobs:
 
       - name: Submit to Edge
         id: submit-edge
-        if: always() && env.SKIP_EDGE != 'true' && steps.build-chrome.outcome == 'success' && (env.SKIP_SAFARI == 'true' || steps.safari-version.outcome == 'success')
+        if: always() && env.SKIP_EDGE != 'true' && steps.build-chrome.outcome == 'success'
         continue-on-error: true
         working-directory: extension
         env:
@@ -246,7 +264,7 @@ jobs:
 
       - name: Submit to Firefox
         id: submit-firefox
-        if: always() && env.SKIP_FIREFOX != 'true' && steps.build-firefox.outcome == 'success' && (env.SKIP_SAFARI == 'true' || steps.safari-version.outcome == 'success')
+        if: always() && env.SKIP_FIREFOX != 'true' && steps.build-firefox.outcome == 'success'
         continue-on-error: true
         working-directory: extension
         env:
@@ -271,9 +289,77 @@ jobs:
             scripts/submitFirefox.sh "${FIREFOX_ARGS[@]}"
           fi
 
+      - name: Upload zips as artifacts
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: extension-${{ env.VERSION }}-web
+          path: extension/publish/*.zip
+          retention-days: 30
+          if-no-files-found: warn
+          overwrite: true
+
+  safari:
+    name: Build and submit to the Mac App Store
+    needs: [guard, safari-preflight]
+    if: always() && needs.guard.outputs.should_release == 'true' && needs.safari-preflight.result == 'success'
+    runs-on: macos-26
+    env:
+      VERSION: ${{ needs.guard.outputs.version }}
+      SAFARI_VERSION: ${{ needs.safari-preflight.outputs.version }}
+    outputs:
+      apple_key: ${{ steps.apple-key.outcome }}
+      build_safari: ${{ steps.build-safari.outcome }}
+      upload: ${{ steps.submit-safari.outcome }}
+      review: ${{ steps.review-safari.outcome }}
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.13
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build packages
+        run: bun run build-packages
+
+      - name: Prepare App Store Connect key
+        id: apple-key
+        continue-on-error: true
+        env:
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+        run: |
+          if [ -z "$APPLE_API_KEY_ID" ] || [ -z "$APPLE_API_PRIVATE_KEY" ]; then
+            echo "APPLE_API_KEY_ID and APPLE_API_PRIVATE_KEY are required."
+            exit 1
+          fi
+          KEY_PATH="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY_ID}.p8"
+          printf '%s' "$APPLE_API_PRIVATE_KEY" > "$KEY_PATH"
+          chmod 600 "$KEY_PATH"
+          echo "path=$KEY_PATH" >> "$GITHUB_OUTPUT"
+
+      - name: Build Safari zip
+        id: build-safari
+        continue-on-error: true
+        working-directory: extension
+        run: |
+          WXT_OUT_DIR=publish bun run zip:safari
+          node scripts/validateExtensionBuild.mjs publish/safari-mv3 safari
+
       - name: Package and upload Safari app
         id: submit-safari
-        if: always() && env.SKIP_SAFARI != 'true' && env.REVIEW_SAFARI_BUILD == '' && steps.build-safari.outcome == 'success' && steps.safari-version.outcome == 'success'
+        if: always() && env.REVIEW_SAFARI_BUILD == '' && steps.build-safari.outcome == 'success' && steps.apple-key.outcome == 'success'
         continue-on-error: true
         working-directory: extension
         env:
@@ -282,9 +368,9 @@ jobs:
           APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
           APPLE_API_KEY_PATH: ${{ steps.apple-key.outputs.path }}
           BUILD_NUMBER: ${{ github.run_number }}
-          VERSION: ${{ steps.safari-version.outputs.version }}
+          VERSION: ${{ env.SAFARI_VERSION }}
         run: |
-          if [ -z "${{ steps.zips.outputs.safari }}" ]; then
+          if ! ls publish/*-"${{ needs.guard.outputs.version }}"-safari.zip >/dev/null 2>&1; then
             echo "Safari zip was not found."
             exit 1
           fi
@@ -296,7 +382,7 @@ jobs:
 
       - name: Submit Safari app for review
         id: review-safari
-        if: always() && env.SKIP_SAFARI != 'true' && env.DRY_RUN != 'true' && (steps.submit-safari.outcome == 'success' || env.REVIEW_SAFARI_BUILD != '') && steps.safari-version.outcome == 'success'
+        if: always() && env.DRY_RUN != 'true' && (steps.submit-safari.outcome == 'success' || env.REVIEW_SAFARI_BUILD != '') && steps.apple-key.outcome == 'success'
         continue-on-error: true
         working-directory: extension
         env:
@@ -304,25 +390,57 @@ jobs:
           APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
           APPLE_API_KEY_PATH: ${{ steps.apple-key.outputs.path }}
           BUILD_NUMBER: ${{ inputs.review-safari-build || github.run_number }}
-          VERSION: ${{ steps.safari-version.outputs.version }}
+          VERSION: ${{ env.SAFARI_VERSION }}
         run: node scripts/safariRelease.mjs complete
+
+      - name: Upload zips as artifacts
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: extension-${{ env.VERSION }}-safari
+          path: extension/publish/*.zip
+          retention-days: 30
+          if-no-files-found: warn
+          overwrite: true
+
+  finish:
+    name: Check stores, tag and announce
+    needs: [guard, safari-preflight, web-stores, safari]
+    if: always() && needs.guard.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.guard.outputs.version }}
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
 
       - name: Check store submissions
         id: check
-        if: always()
         env:
-          BUILD_CHROME_OUTCOME: ${{ steps.build-chrome.outcome }}
-          BUILD_FIREFOX_OUTCOME: ${{ steps.build-firefox.outcome }}
-          BUILD_SAFARI_OUTCOME: ${{ steps.build-safari.outcome }}
-          CHROME_OUTCOME: ${{ steps.submit-chrome.outcome }}
-          EDGE_OUTCOME: ${{ steps.submit-edge.outcome }}
-          FIREFOX_OUTCOME: ${{ steps.submit-firefox.outcome }}
-          APPLE_KEY_OUTCOME: ${{ steps.apple-key.outcome }}
-          SAFARI_VERSION_OUTCOME: ${{ steps.safari-version.outcome }}
-          SAFARI_OUTCOME: ${{ steps.submit-safari.outcome }}
-          SAFARI_REVIEW_OUTCOME: ${{ steps.review-safari.outcome }}
+          SAFARI_VERSION_OUTCOME: ${{ needs.safari-preflight.result }}
+          WEB_JOB: ${{ needs.web-stores.result }}
+          SAFARI_JOB: ${{ needs.safari.result }}
+          BUILD_CHROME_OUTCOME: ${{ needs.web-stores.outputs.build_chrome }}
+          BUILD_FIREFOX_OUTCOME: ${{ needs.web-stores.outputs.build_firefox }}
+          CHROME_OUTCOME: ${{ needs.web-stores.outputs.chrome }}
+          EDGE_OUTCOME: ${{ needs.web-stores.outputs.edge }}
+          FIREFOX_OUTCOME: ${{ needs.web-stores.outputs.firefox }}
+          APPLE_KEY_OUTCOME: ${{ needs.safari.outputs.apple_key }}
+          BUILD_SAFARI_OUTCOME: ${{ needs.safari.outputs.build_safari }}
+          SAFARI_OUTCOME: ${{ needs.safari.outputs.upload }}
+          SAFARI_REVIEW_OUTCOME: ${{ needs.safari.outputs.review }}
         run: |
           FAILED=0
+          echo "Store jobs: web=$WEB_JOB safari=$SAFARI_JOB (an empty outcome below means the job never ran)."
           # A store that took the release, or a run that skipped every store
           # (the recovery dispatch that only tags and announces), still tags,
           # releases and announces even when another store failed.
@@ -341,7 +459,7 @@ jobs:
             STORE="$1"
             OUTCOME="$2"
             if [ "$OUTCOME" != "success" ]; then
-              echo "::error::$STORE failed with outcome: $OUTCOME"
+              echo "::error::$STORE failed with outcome: ${OUTCOME:-did not run}"
               FAILED=1
             fi
           }
@@ -359,9 +477,9 @@ jobs:
             check_outcome "Firefox submission" "$FIREFOX_OUTCOME"
           fi
           if [ "$SKIP_SAFARI" != "true" ]; then
-            check_outcome "Safari build" "$BUILD_SAFARI_OUTCOME"
-            check_outcome "App Store Connect key" "$APPLE_KEY_OUTCOME"
             check_outcome "Safari version selection" "$SAFARI_VERSION_OUTCOME"
+            check_outcome "App Store Connect key" "$APPLE_KEY_OUTCOME"
+            check_outcome "Safari build" "$BUILD_SAFARI_OUTCOME"
             if [ "$DRY_RUN" != "true" ]; then
               check_outcome "Safari review submission" "$SAFARI_REVIEW_OUTCOME"
             fi
@@ -407,12 +525,3 @@ jobs:
           REPO_URL: ${{ github.server_url }}/${{ github.repository }}
           CHANGELOG_URL: https://wewere.online/changelog/
         run: node .github/scripts/announce-extension-release.mjs
-
-      - name: Upload zips as artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: extension-${{ env.VERSION }}
-          path: extension/publish/*.zip
-          retention-days: 30
-          if-no-files-found: warn

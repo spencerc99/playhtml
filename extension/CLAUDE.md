@@ -110,6 +110,12 @@ pending notes into `CHANGELOG.md`.
   app to App Store Connect, and pushes a
   `@playhtml/extension@x.y.z` tag. Non-dry-run releases also announce the
   version in Discord with a link to the public changelog.
+- Chrome, Edge and Firefox build and submit on Linux; only Safari waits for a
+  macOS runner. When GitHub has no free macOS runner it drops that job after
+  about 15 minutes, and `.github/workflows/extension-release-retry.yml`
+  re-runs it (up to three times, five minutes apart). It only re-runs jobs
+  that never got a runner, so a store that already took the version is never
+  submitted to again.
 
 **To bump minor or major instead of patch:** edit `extension/package.json`
 on the release branch directly (in the GitHub PR UI is fine). The prep
