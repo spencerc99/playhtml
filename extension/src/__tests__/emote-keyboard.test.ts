@@ -102,4 +102,15 @@ describe("initEmotes proximity hint", () => {
     expect(vi.getTimerCount()).toBe(0);
     cleanup();
   });
+
+  it("does not teach a keyboard shortcut on a touch screen", () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === "(pointer: coarse)",
+    }));
+    const { deps } = createDeps(new Map([["pk_peer", { cursor: { x: 0, y: 0 } }]]));
+    const cleanup = initEmotes(deps);
+    expect(vi.getTimerCount()).toBe(0);
+    cleanup();
+    vi.unstubAllGlobals();
+  });
 });

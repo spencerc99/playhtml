@@ -86,7 +86,11 @@ export function initEmotes(
 
   const emotes = options.emotes ?? ACTIVE_EMOTES;
   const shortcut = options.shortcut ?? "modifier-e";
-  const showProximityHint = options.showProximityHint ?? true;
+  // The hint names a keyboard shortcut. On a touch screen, tapping someone's
+  // cursor opens the emotes instead (see PeerTapMenu).
+  const showProximityHint =
+    options.showProximityHint ??
+    !window.matchMedia?.("(pointer: coarse)").matches;
 
   const { host, shadow } = injectShadow({
     hostStyle: "position:fixed;inset:0;pointer-events:none;z-index:2147483645;",
