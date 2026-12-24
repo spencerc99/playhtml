@@ -5,7 +5,7 @@ import type { PresenceView } from "@playhtml/common";
 import type { CustomSiteDeps } from "./index";
 import { FollowManager } from "../features/FollowManager";
 import { isSameArticle } from "../features/followDestination";
-import { registerExtensionShadowRoot } from "../features/extensionPageUi";
+import { isTypingEvent, registerExtensionShadowRoot } from "../features/extensionPageUi";
 
 const LOBBY_HEARTBEAT_MS = 60_000;
 // How long a link click stays announced if the page never goes away, such as
@@ -236,16 +236,6 @@ export function currentWikipediaArticleName(): string | null {
   const match = path.match(/\/wiki\/(.+)$/);
   if (!match) return null;
   return decodeURIComponent(match[1]).replace(/_/g, " ");
-}
-
-// True when a keyboard event target is a text input the user is typing into,
-// so we don't hijack keys like "/" out from under them.
-function isEditableTarget(el: HTMLElement | null): boolean {
-  if (!el) return false;
-  const tag = el.tagName;
-  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
-  if (el.isContentEditable) return true;
-  return false;
 }
 
 // Matches /wiki/ArticleName but not /wiki/Special: /wiki/Talk: etc. Wikipedia
@@ -536,14 +526,10 @@ export async function initWikipedia(deps: CustomSiteDeps): Promise<() => void> {
 
   // "/" opens the chat (or focuses its input if already open) — never closes
   // it. Closing is Esc or the minimize button. Ignored while typing anywhere,
-  // including our own chat input, where "/" should just type a slash.
+  // including our own chat input and bottle notes, where "/" is just a slash.
   function onSlashKey(e: KeyboardEvent) {
     if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey) return;
-    const target = e.target as HTMLElement | null;
-    if (isEditableTarget(target)) return;
-    // Events originating inside our chat panel's shadow root are retargeted to
-    // the shadow host at the document level — guard against that too.
-    if (target && target.id === "wewere-chat-panel-host") return;
+    if (isTypingEvent(e)) return;
     e.preventDefault();
     chatManager.openOrFocus();
   }
