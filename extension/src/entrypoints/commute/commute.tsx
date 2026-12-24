@@ -890,6 +890,8 @@ const CommuteCar = withSharedState<CarData, RiderAwareness, CommuteCarProps>(
       () => new Set(displayedRiders.keys()),
       [displayedRiders],
     );
+    const occupiedSeatIdsRef = useRef(occupiedSeatIds);
+    occupiedSeatIdsRef.current = occupiedSeatIds;
     const nearbySeat =
       mobileBoarded && mySeatId === null
         ? findNearbyCommuteSeat(avatarPosition, SEATS, occupiedSeatIds)
@@ -1125,7 +1127,8 @@ const CommuteCar = withSharedState<CarData, RiderAwareness, CommuteCarProps>(
           pendingSeatId.current = null;
           clickDestination.current = null;
           setAvatarWalking(false);
-          if (seatId !== null) {
+          // Someone else may have sat down while we were walking over.
+          if (seatId !== null && !occupiedSeatIdsRef.current.has(seatId)) {
             cancelPositionPublish();
             setMyAwarenessRef.current({ seatId });
           }
