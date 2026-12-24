@@ -73,7 +73,9 @@ import {
   checkEdgeRateLimit,
   checkMessageRate,
   DEFAULT_MAX_SHARED_PERMISSION_ENTRIES,
+  getOverloadWarning,
   isDurableObjectOverloadError,
+  type OverloadLogState,
   countOtherConnections,
   isRoomAtConnectionLimit,
   ROOM_FULL_CLOSE_CODE,
@@ -3755,6 +3757,8 @@ export class PartyServer extends YServer {
   }
 }
 
+const overloadLogState: OverloadLogState = new Map();
+
 export default {
   // Set up your fetch handler to use configured Servers
   async fetch(request: Request, workerEnv: Env): Promise<Response> {
@@ -3777,6 +3781,13 @@ export default {
       );
     } catch (error) {
       if (isDurableObjectOverloadError(error)) {
+        const warning = getOverloadWarning(
+          overloadLogState,
+          request.url,
+          error,
+          Date.now()
+        );
+        if (warning) console.warn(warning);
         return new Response("Service Busy", {
           status: 503,
           headers: {
