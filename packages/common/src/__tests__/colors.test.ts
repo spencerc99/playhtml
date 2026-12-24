@@ -81,6 +81,12 @@ describe("normalizePersonName", () => {
     expect(normalizePersonName(42)).toBeUndefined();
   });
 
+  test("turns tabs, newlines and other control characters into a space", () => {
+    expect(normalizePersonName("Ana\tSmith")).toBe("Ana Smith");
+    expect(normalizePersonName("Li\r\nLee\u0000")).toBe("Li Lee");
+    expect(normalizePersonName("\n\t")).toBeUndefined();
+  });
+
   test("doesn't split emoji at the cap", () => {
     const name = "\u{1F600}".repeat(40);
     expect(Array.from(normalizePersonName(name)!)).toHaveLength(32);

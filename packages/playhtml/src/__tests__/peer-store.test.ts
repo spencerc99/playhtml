@@ -139,7 +139,8 @@ describe("PeerStore", () => {
       updates: { "conn-1": { cursor: { at: 2 } } },
       removes: {},
     });
-    expect(store.getPeers().get("conn-1")!.cursor).toEqual({ at: 2 });
+    // Live updates are stamped with the time they arrived.
+    expect(store.getPeers().get("conn-1")!.cursor).toEqual({ at: Date.now() });
 
     source.emit({
       type: "presence-changes",
@@ -364,20 +365,48 @@ describe("PeerStore", () => {
     expect("identity" in ghost).toBe(true);
   });
 
-  it("prunes a touched peer's already-stale channels on the message that folds them", () => {
+  it("keeps live updates from a peer whose clock is behind", () => {
     const source = makeSource();
     const store = new PeerStore(source);
-    const cb = vi.fn();
-    store.subscribe("presence", cb);
-    cb.mockClear();
+    const start = Date.now();
+    const slow = start - PRESENCE_STALE_MS - 60_000;
     source.emit({
       type: "presence-changes",
       updates: {
-        "conn-late": {
-          identity: identity("pk_late"),
-          "presence:status": { at: Date.now() - PRESENCE_STALE_MS - 1, value: { t: 1 } },
+        "conn-slow": {
+          identity: identity("pk_slow"),
+          cursor: { at: slow, cursor: { x: 1, y: 1 } },
+          "presence:status": { at: slow, value: "hi" },
         },
       },
+      removes: {},
+    });
+    expect(store.getPeers().get("conn-slow")).toEqual({
+      identity: identity("pk_slow"),
+      cursor: { at: start, cursor: { x: 1, y: 1 } },
+      "presence:status": { at: start, value: "hi" },
+    });
+
+    // It still ages out once the peer goes quiet.
+    vi.advanceTimersByTime(PRESENCE_STALE_MS + 1_000);
+    expect(Object.keys(store.getPeers().get("conn-slow")!)).toEqual(["identity"]);
+  });
+
+  it("prunes a touched peer's already-stale channels on the message that folds them", () => {
+    const source = makeSource();
+    const store = new PeerStore(source);
+    const start = Date.now();
+    source.emit({
+      type: "presence-sync",
+      peers: { "conn-late": { "presence:status": { at: start, value: { t: 1 } } } },
+    });
+    const cb = vi.fn();
+    store.subscribe("presence", cb);
+    cb.mockClear();
+    vi.setSystemTime(start + PRESENCE_STALE_MS + 1);
+    source.emit({
+      type: "presence-changes",
+      updates: { "conn-late": { identity: identity("pk_late") } },
       removes: {},
     });
     const peer = store.getPeers().get("conn-late")!;

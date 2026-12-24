@@ -184,7 +184,8 @@ describe("CursorPresenceStore", () => {
       y: 20,
       pointer: "mouse",
     });
-    expect(store.getPresenceByStableId("pk_bob")?.lastSeen).toBe(116);
+    // The time it arrived, not the sender's clock.
+    expect(store.getPresenceByStableId("pk_bob")?.lastSeen).toBe(Date.now());
   });
 
   it("keeps the identity after the cursor channel is removed", () => {

@@ -63,6 +63,7 @@ import {
   SubscribeRequest,
   ApplySubtreesImmediateRequest,
   SubscribeResponse,
+  ExportPermissionsRequest,
   ExportPermissionsResponse,
   ApplySubtreesResponse,
   isSubscribeRequest,
@@ -290,6 +291,8 @@ export class PartyServer extends YServer {
   // Only peers that share one of these get an apply, so edits to elements
   // nobody shares never fan out.
   private pendingBridgeChanges = new Set<string>();
+  // The subset of pendingBridgeChanges whose whole record a client created.
+  private pendingBridgeCreations = new Set<string>();
   private static readonly BRIDGE_DEBOUNCE_MS = 500;
 
   // Per-peer circuit breaker: stops re-sending bridge applies to a peer that
@@ -1898,6 +1901,39 @@ export class PartyServer extends YServer {
       const permission = getSharedElementPermission(perms, id);
       if (permission) filtered[id] = permission;
     }
+
+    // This room only stores permissions for its own shared elements. For
+    // elements it reads from other pages, ask the page that shares them.
+    const references = await this.getSharedReferences();
+    await Promise.all(
+      references.map(async (reference) => {
+        const requestedIds = reference.elementIds.filter((id) =>
+          elementIds.includes(id)
+        );
+        if (!requestedIds.length) return;
+        try {
+          const sourceRoom = await getServerByName(
+            env.Main,
+            reference.sourceRoomId
+          );
+          const request: ExportPermissionsRequest = {
+            action: "export-permissions",
+            elementIds: requestedIds,
+          };
+          const response = await sourceRoom.fetch(
+            internalRequest("/permissions", request)
+          );
+          if (!response.ok) return;
+          const { permissions } =
+            (await response.json()) as ExportPermissionsResponse;
+          Object.assign(filtered, permissions);
+        } catch (error) {
+          console.warn(
+            `[Bridge] Permission request failed: consumer=${this.name} source=${reference.sourceRoomId}: ${getErrorMessage(error)}`
+          );
+        }
+      })
+    );
 
     // Send permissions back to the requesting client
     this.sendCustomMessage(sender, JSON.stringify({ permissions: filtered }));
@@ -3606,6 +3642,8 @@ export class PartyServer extends YServer {
 
     const changed = this.pendingBridgeChanges;
     this.pendingBridgeChanges = new Set();
+    const created = this.pendingBridgeCreations;
+    this.pendingBridgeCreations = new Set();
     if (!changed.size) return;
 
     const subscribers = await this.pruneBridgeLeases();
@@ -3644,10 +3682,18 @@ export class PartyServer extends YServer {
 
     // Push back to sources (consumer -> source direction)
     const refs = await this.getSharedReferences();
-    for (const { sourceRoomId, elementIds, sourceResetEpoch } of refs) {
+    const refsWithCreations: SharedRefEntry[] = [];
+    for (const ref of refs) {
+      const { sourceRoomId, elementIds, sourceResetEpoch } = ref;
       if (!elementIds?.length) continue;
       if (!touchesAny(changed, elementIds)) continue;
-      const subtrees = this.extractPlaySubtrees(yDoc, new Set(elementIds));
+      // A client only creates a whole record to fill in an element's default
+      // data, never to edit it. Creating it at the same moment the source's
+      // copy arrives can discard that copy, so a created record is not pushed:
+      // it would reset the source. It takes the source's data below instead.
+      const editedIds = elementIds.filter((id) => !touchesAny(created, [id]));
+      if (editedIds.length < elementIds.length) refsWithCreations.push(ref);
+      const subtrees = this.extractPlaySubtrees(yDoc, new Set(editedIds));
       if (!Object.keys(subtrees).length) continue;
       await this.sendBridgeApply(sourceRoomId, {
         action: "apply-subtrees-immediate",
@@ -3659,6 +3705,9 @@ export class PartyServer extends YServer {
           sourceResetEpoch,
         }),
       });
+    }
+    if (refsWithCreations.length) {
+      await this.subscribeAndHydrate(refsWithCreations);
     }
   }
 
@@ -3743,7 +3792,9 @@ export class PartyServer extends YServer {
       collectChangedPlayElementIds(
         transaction,
         playMap,
-        this.pendingBridgeChanges
+        this.pendingBridgeChanges,
+        // Admin edits run locally and rewrite whole records on purpose.
+        transaction.local ? undefined : this.pendingBridgeCreations
       );
       // Nothing under play changed yet (page data, no-op transaction): skip.
       if (!this.pendingBridgeChanges.size) return;

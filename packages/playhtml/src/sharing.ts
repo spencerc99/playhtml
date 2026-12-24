@@ -11,6 +11,11 @@ export function setSharedPermission(
   sharedPermissions.set(elementId, permission);
 }
 
+/** Forgets what sources allowed. Element ids mean other elements in a new room. */
+export function clearSharedPermissions(): void {
+  sharedPermissions.clear();
+}
+
 /**
  * Reads a `shared` attribute value as a permission mode. Empty or absent means
  * read-write; "read-only" anywhere in the value, or exactly "ro", means read-only.
@@ -73,10 +78,10 @@ export function isSharedReadOnly(
   element: HTMLElement,
   elementId?: string | null,
 ): boolean {
-  const isConsumer = element.hasAttribute("data-source");
-  const isReadOnlyExplicit =
-    isConsumer && element.hasAttribute("data-source-read-only");
-  if (isReadOnlyExplicit) return true;
+  // Read-only restricts the pages that read a shared element. The page that
+  // shares it can always write.
+  if (!element.hasAttribute("data-source")) return false;
+  if (element.hasAttribute("data-source-read-only")) return true;
   const eid = elementId ?? getIdForElement(element);
   if (!eid) return false;
   return sharedPermissions.get(eid) === "read-only";

@@ -175,6 +175,16 @@ export class CursorChat {
     document.body.appendChild(this.chatElement);
   }
 
+  /** Puts the chat box and its styles back after a page swap removed them. */
+  public reattach(): void {
+    if (this.styleElement && !this.styleElement.isConnected) {
+      document.head.appendChild(this.styleElement);
+    }
+    if (this.chatElement && !this.chatElement.isConnected) {
+      document.body.appendChild(this.chatElement);
+    }
+  }
+
   private updateChatDisplay(): void {
     if (!this.chatElement) return;
 
