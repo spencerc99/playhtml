@@ -1498,6 +1498,7 @@ function SlowModeProgress({
       : stopIndex - 1;
   const stopsLeft = Math.max(0, destinationStopIndex - completedIndex);
 
+  const stopsLeftLabel = `${stopsLeft} ${stopsLeft === 1 ? "stop" : "stops"}`;
   return (
     <section className="slow-mode-progress" aria-label="Scenic route progress">
       <div className="slow-mode-progress__map" aria-hidden="true">
@@ -1516,8 +1517,8 @@ function SlowModeProgress({
           </React.Fragment>
         ))}
       </div>
-      <strong>{stopsLeft} stops until {destinationDomain}</strong>
-      <span className="slow-mode-progress__pill">{stopsLeft} stops</span>
+      <strong>{stopsLeftLabel} until {destinationDomain}</strong>
+      <span className="slow-mode-progress__pill">{stopsLeftLabel}</span>
     </section>
   );
 }
