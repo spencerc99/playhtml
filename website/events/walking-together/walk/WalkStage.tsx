@@ -20,6 +20,7 @@ import type { CollectionEvent } from "@movement/types";
 import { useStickyState } from "../../../hooks/useStickyState";
 import {
   freezeSteps,
+  refreshedWalker,
   spreadLabels,
   stepsByWalker,
   stopPoint,
@@ -150,6 +151,10 @@ export function WalkStage({ active }: { active: boolean }) {
   const liveStepsRef = useRef(liveSteps);
   liveStepsRef.current = liveSteps;
   const steps = walkSteps(data ?? EMPTY_WALKERS, liveSteps);
+  const walkerColors = Object.values(walkers)
+    .map((w) => `${w.pid}:${w.color}`)
+    .sort()
+    .join(",");
 
   const trailStates = useMemo(
     () =>
@@ -158,10 +163,28 @@ export function WalkStage({ active }: { active: boolean }) {
         return state ? [state] : [];
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [steps, walkerKey, size.width, size.height],
+    [steps, walkerKey, walkerColors, size.width, size.height],
   );
 
   const joined = !!pid && !!walkers[pid];
+
+  // Changing your name or color mid-walk updates your trail too. Reads the
+  // walkers through a ref so other people's writes never re-run this.
+  const walkersRef = useRef(walkers);
+  walkersRef.current = walkers;
+  useEffect(() => {
+    if (!pid || !joined || ended) return;
+    const next = refreshedWalker(walkersRef.current[pid], name, color);
+    if (!next) return;
+    setData((draft) => {
+      const mine = draft.walkers?.[pid];
+      if (!mine) return;
+      mine.name = next.name;
+      mine.color = next.color;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pid, name, color, joined, ended]);
+
   const walkingCount = Object.keys(walkers).length;
 
   // One label per stop, even when several walkers passed it. A stop someone

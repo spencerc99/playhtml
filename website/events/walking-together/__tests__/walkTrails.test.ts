@@ -6,6 +6,7 @@ import type { CollectionEvent } from "@movement/types";
 import {
   freezeSteps,
   MAX_STEPS_PER_WALKER,
+  refreshedWalker,
   stepLabel,
   stepsByWalker,
   stepUrl,
@@ -36,6 +37,24 @@ const nav = (
 });
 
 const isEventPage = (url: string) => url.includes("/events/walking-together");
+
+describe("refreshedWalker", () => {
+  const unnamed = { pid: "sam", name: "someone", color: "#888888", joinedAt: 1000 };
+
+  it("takes a name typed and a color picked after joining", () => {
+    expect(refreshedWalker(unnamed, "sam", "#4a9a8a")).toEqual({
+      pid: "sam",
+      name: "sam",
+      color: "#4a9a8a",
+      joinedAt: 1000,
+    });
+  });
+
+  it("needs no write when nothing changed or nothing has loaded yet", () => {
+    expect(refreshedWalker(walkers.maya, "maya", "#c4724e")).toBeNull();
+    expect(refreshedWalker(walkers.maya, undefined, "")).toBeNull();
+  });
+});
 
 describe("stepUrl and stepLabel", () => {
   it("keeps host and path, drops query, hash, and www", () => {

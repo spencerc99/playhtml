@@ -16,6 +16,24 @@ export interface Walker {
 
 export type Walkers = Record<string, Walker>;
 
+/**
+ * The walker with the name and color they have now, or null when nothing needs
+ * saving. People often join before typing a name. A name or color that hasn't
+ * loaded yet never replaces a saved one.
+ */
+export function refreshedWalker(
+  walker: Walker,
+  name: string | undefined,
+  color: string | undefined,
+): Walker | null {
+  const next = {
+    ...walker,
+    name: name || walker.name,
+    color: color || walker.color,
+  };
+  return next.name === walker.name && next.color === walker.color ? null : next;
+}
+
 export interface WalkersData {
   walkers: Walkers;
   /** When the admin ended the walk. */
