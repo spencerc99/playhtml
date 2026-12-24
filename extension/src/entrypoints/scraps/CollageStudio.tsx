@@ -865,13 +865,18 @@ export function CollageStudio({
     const id = collageIdRef.current;
     const had = publicationRef.current;
     if (had) return changeCollageLink(id, had.id, next);
-    if (!next || (await keepCollageLink(id, next))) return;
-    await deletePublishedCollage(WORKER_URL, next);
+    if (!next) return;
+    if (await keepCollageLink(id, next)) publicationRef.current = next;
+    else await deletePublishedCollage(WORKER_URL, next);
   };
+  /** One at a time: a new link can be brought up to date right after it lands. */
+  const lateLinkRef = useRef<Promise<void>>(Promise.resolve());
   const noteLateLink = (next: CollagePublication | undefined) => {
-    settleLateLink(next).catch((error: unknown) =>
-      console.warn("[collage publish] could not keep the link:", error),
-    );
+    lateLinkRef.current = lateLinkRef.current
+      .then(() => settleLateLink(next))
+      .catch((error: unknown) =>
+        console.warn("[collage publish] could not keep the link:", error),
+      );
   };
 
   // A shared collage trades edits with everyone else. Pieces this person is

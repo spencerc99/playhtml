@@ -136,6 +136,11 @@ export function PublishSection({
     };
   }, [signer]);
 
+  /** The update waiting for the collage to settle, sent early on leaving. */
+  const waitingRef = useRef<CollagePublication | null>(null);
+  /** Set once the studio has gone, when no later check can catch the link up. */
+  const closedRef = useRef(false);
+
   /** The stamp this share carries; a typed name becomes the maker's name everywhere. */
   const signNow = async () => {
     const signature = signatureFor(identity, choice);
@@ -173,11 +178,13 @@ export function PublishSection({
       );
       const next = await uploadPublishedCollage(workerUrl, built);
       const at = Date.now();
-      onShared({
+      const shown = {
         ...next,
         ...(signature ? { signature } : {}),
         contentKey: publicationContentKey(snapshot, signature),
-      });
+      };
+      onShared(shown);
+      catchUpAfterClosing(shown);
       dispatch({
         kind: "shareSucceeded",
         at,
@@ -208,6 +215,7 @@ export function PublishSection({
    * next change.
    */
   const updateNow = async (current: CollagePublication) => {
+    waitingRef.current = null;
     dispatch({ kind: "updateStarted", at: Date.now() });
     let key: string | null = null;
     try {
@@ -222,17 +230,42 @@ export function PublishSection({
       );
       const next = await updatePublishedCollage(workerUrl, current, built);
       const { signature: _old, ...rest } = next;
-      onShared({
+      const shown = {
         ...rest,
         ...(signature ? { signature } : {}),
         contentKey: key,
-      });
+      };
+      onShared(shown);
+      catchUpAfterClosing(shown);
       dispatch({ kind: "updateSucceeded" });
     } catch (error) {
       dispatch({ kind: "updateFailed", key });
       onProblem(`could not update the link — ${reason(error)}`);
     }
   };
+
+  /**
+   * Sends what changed while a request was under way when the studio closed
+   * before it came back: nothing else will look at the link again until the
+   * collage is next opened.
+   */
+  const catchUpAfterClosing = (current: CollagePublication) => {
+    if (!closedRef.current) return;
+    const key = publicationContentKey(record(), signatureFor(identity, choice));
+    if (key !== current.contentKey) void updateNow(current);
+  };
+
+  // Leaving the studio sends a waiting update straight away. Otherwise a piece
+  // taken off just before leaving would stay on the public page.
+  const updateNowRef = useRef(updateNow);
+  updateNowRef.current = updateNow;
+  useEffect(() => {
+    closedRef.current = false;
+    return () => {
+      closedRef.current = true;
+      if (waitingRef.current) void updateNowRef.current(waitingRef.current);
+    };
+  }, []);
 
   // A shared link follows the collage: once it and its signature have been
   // still for a moment, the link catches up. Nothing runs until the maker is
@@ -274,6 +307,7 @@ export function PublishSection({
     // and the timer never disagree.
     dispatch({ kind: "checked", ...check });
     const { updateInMs } = checkLink(link, check);
+    waitingRef.current = updateInMs === null ? null : (share ?? null);
     if (!share || updateInMs === null) return;
     const timer = window.setTimeout(() => void updateNow(share), updateInMs);
     return () => window.clearTimeout(timer);
