@@ -4,9 +4,19 @@
 import type { CollectionEvent, ImageScrapData } from "../collectors/types";
 import type { LocalEventStore } from "./LocalEventStore";
 import { makeImageCopy, type DownloadedBytes } from "./imageCopyMaking";
+import { forgetMeaningVectors } from "../entrypoints/scraps/meaning/meaningIndex";
+import { listCollages, loadCollage } from "../entrypoints/scraps/collageStore";
 import {
+  dropImageSources,
   hasImageCopy,
+  listCollagePins,
+  listDeletedSources,
+  listImageSources,
+  listImageSourcesStoredBefore,
+  noteDeletedSources,
+  pinCollageSources,
   readImageCopyMeta,
+  settleDeletedSources,
   storeImageCopy,
   trimImageCopies,
   writeImageCopyMeta,
@@ -28,6 +38,13 @@ const MAX_HANDED_BYTES = 32 * 1024 * 1024;
 const BACKFILL_DONE_KEY = "backfill-done";
 /** Timestamp of the oldest scrap the backfill has reached, so a restart resumes. */
 const BACKFILL_REACHED_KEY = "backfill-reached-ts";
+/** Set once copies left behind by deletions made before copies were dropped are gone. */
+const LEFTOVERS_DROPPED_KEY = "leftovers-dropped";
+/**
+ * A copy newer than this is not judged a leftover: an import stores pictures
+ * before the collages that hold them.
+ */
+const LEFTOVER_MIN_AGE_MS = 24 * 60 * 60 * 1000;
 
 function imageSrcOf(event: CollectionEvent): string | undefined {
   const data = event.data as Partial<ImageScrapData> | null;
@@ -43,6 +60,7 @@ export class ImageCopier {
   private running = false;
   private storedSinceTrim = 0;
   private backfilling = false;
+  private dropWanted = false;
   private handed = new Map<string, DownloadedBytes>();
   private handedBytes = 0;
 
@@ -90,6 +108,83 @@ export class ImageCopier {
     this.drain();
   }
 
+  /**
+   * Drops the copies of pictures whose scraps were just deleted, so deleting a
+   * scrap also removes its picture from this device. The URLs are written down
+   * first, and a later pass finishes the job if the browser stops midway.
+   */
+  async forgetDeleted(srcs: readonly string[]): Promise<void> {
+    await noteDeletedSources(srcs);
+    this.finishDeletions();
+  }
+
+  /** The same for a cleared history: every copy no collage holds goes. */
+  async forgetAll(): Promise<void> {
+    await this.forgetDeleted((await listImageSources()).map((row) => row.src));
+  }
+
+  /** Drops copies noted as deleted, between downloads so the two never overlap. */
+  finishDeletions(): void {
+    this.dropWanted = true;
+    this.drain();
+  }
+
+  private async dropDeleted(): Promise<void> {
+    this.dropWanted = false;
+    try {
+      const noted = await listDeletedSources();
+      if (noted.length === 0) return;
+      await this.pinCollagesWithoutPins();
+      const used = await this.store.imageSrcsInUse(noted);
+      const dropped = await dropImageSources(
+        noted.filter((src) => !used.has(src)),
+      );
+      await forgetMeaningVectors(noted.filter((src) => !used.has(src)));
+      // One a collage holds stays noted, and goes once the collage does.
+      await settleDeletedSources([...used, ...dropped]);
+    } catch (error) {
+      console.warn("[ImageCopier] deleted pictures not dropped yet:", error);
+    }
+  }
+
+  /** Collages last saved before pins existed hold pictures that no pin protects. */
+  private async pinCollagesWithoutPins(): Promise<void> {
+    const pinned = new Set(
+      (await listCollagePins()).map((pin) => pin.collageId),
+    );
+    for (const entry of await listCollages()) {
+      if (pinned.has(entry.id)) continue;
+      if ("unreadable" in entry) {
+        throw new Error(`collage ${entry.id} cannot say which pictures it holds`);
+      }
+      const record = await loadCollage(entry.id);
+      if (!record) continue;
+      await pinCollageSources(
+        record.id,
+        record.pieces.flatMap((piece) =>
+          piece.scrap.kind === "image" && piece.scrap.src
+            ? [piece.scrap.src]
+            : [],
+        ),
+      );
+    }
+  }
+
+  /** Once: clears copies whose scraps were deleted before deleting dropped them. */
+  async dropLeftovers(): Promise<void> {
+    try {
+      if ((await readImageCopyMeta(LEFTOVERS_DROPPED_KEY)) !== true) {
+        await noteDeletedSources(
+          await listImageSourcesStoredBefore(Date.now() - LEFTOVER_MIN_AGE_MS),
+        );
+        await writeImageCopyMeta(LEFTOVERS_DROPPED_KEY, true);
+      }
+      this.finishDeletions();
+    } catch (error) {
+      console.warn("[ImageCopier] leftover pictures not checked:", error);
+    }
+  }
+
   private drain(): void {
     if (this.running) return;
     this.running = true;
@@ -99,6 +194,7 @@ export class ImageCopier {
         // this loop still counts as running, so the queue is checked again
         // after it rather than left for a later collection to restart.
         do {
+          if (this.dropWanted) await this.dropDeleted();
           while (this.queue.length > 0) {
             const src = this.queue.shift()!;
             try {
@@ -106,9 +202,10 @@ export class ImageCopier {
             } finally {
               this.queued.delete(src);
             }
+            if (this.dropWanted) await this.dropDeleted();
           }
           await this.trim();
-        } while (this.queue.length > 0);
+        } while (this.queue.length > 0 || this.dropWanted);
       } finally {
         this.running = false;
       }
@@ -120,7 +217,10 @@ export class ImageCopier {
     const handed = this.takeHanded(src);
     try {
       if (await hasImageCopy(src)) return false;
-      const stored = await storeImageCopy(await makeImageCopy(src, handed));
+      const copy = await makeImageCopy(src, handed);
+      // Deleted while its picture was downloading: nothing is kept of it.
+      if (!(await this.store.imageSrcsInUse([src])).has(src)) return false;
+      const stored = await storeImageCopy(copy);
       if (stored && ++this.storedSinceTrim >= TRIM_EVERY) await this.trim();
       return stored;
     } catch (error) {

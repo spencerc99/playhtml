@@ -86,3 +86,15 @@ export async function clearMeaningVectors(): Promise<void> {
   transaction.objectStore(VECTORS).clear();
   await done(transaction);
 }
+
+/** Forgets what was seen in these pictures, once their scraps are deleted. */
+export async function forgetMeaningVectors(
+  srcs: readonly string[],
+): Promise<void> {
+  if (srcs.length === 0) return;
+  const db = await openDatabase();
+  const transaction = db.transaction(VECTORS, "readwrite");
+  const store = transaction.objectStore(VECTORS);
+  for (const src of srcs) store.delete(src);
+  await done(transaction);
+}

@@ -14,7 +14,11 @@ import {
   readCollageFile,
 } from "../entrypoints/scraps/collageFile";
 import type { CollageRecord } from "../entrypoints/scraps/collageRecord";
-import { pinCollageSources, unpinCollage } from "../storage/ScrapImageCopies";
+import {
+  noteDeletedSources,
+  pinCollageSources,
+  unpinCollage,
+} from "../storage/ScrapImageCopies";
 import {
   connectSharedContainer,
   type SharedContainer,
@@ -96,7 +100,11 @@ export function syncDevices(
           },
           getAllEvents: () => store.getAllEvents(),
           addSyncedEvents: (events) => store.addSyncedEvents(events),
-          deleteScrapEvents: (ids) => store.deleteScrapEvents(ids),
+          async deleteScrapEvents(ids) {
+            const removed = await store.deleteScrapEvents(ids);
+            await noteDeletedSources(removed.imageSrcs);
+            return removed.ids.length;
+          },
         },
         collages: collageAdapter,
         storage: {

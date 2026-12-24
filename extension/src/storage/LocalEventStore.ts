@@ -20,7 +20,10 @@ import {
 
 import { MAX_EVENTS_MESSAGE_LENGTH } from "../utils/importStream";
 
-import { isImageContentHash } from "@movement/utils/scrapIdentity";
+import {
+  canonicalImageKey,
+  isImageContentHash,
+} from "@movement/utils/scrapIdentity";
 import { keepAwake } from "./keepAwake";
 
 import {
@@ -133,6 +136,19 @@ export interface AggregateDay {
 
 // Aggregate key for cross-domain totals (all browsing activity combined)
 const GLOBAL_STATS_KEY = "__global__";
+
+/** What a scrap deletion removed: the event ids, and the pictures they pointed at. */
+export interface DeletedScraps {
+  ids: string[];
+  imageSrcs: string[];
+}
+
+/** What deleting a site's history removed. */
+export interface DeletedSiteEvents {
+  deleted: number;
+  scrapIds: string[];
+  imageSrcs: string[];
+}
 
 export interface QueryOptions {
   type?: CollectionEventType;
@@ -269,6 +285,21 @@ function prepareStoredEvent(event: CollectionEvent): StoredCollectionEvent {
   storedEvent.uploadState = getUploadState(storedEvent);
   storedEvent.uploaded = storedEvent.uploadState === UPLOAD_STATE_UPLOADED;
   return storedEvent;
+}
+
+/** The image address a stored scrap was saved from, or undefined for anything else. */
+function scrapImageSrc(event: CollectionEvent): string | undefined {
+  if (event.type !== "element") return undefined;
+  const data = event.data as Partial<ImageScrapData> | null;
+  return data?.kind === "image" && typeof data.src === "string"
+    ? data.src
+    : undefined;
+}
+
+/** Every encounter key of one scrap: a JSON array that leads with its identity. */
+function encounterKeyRange(identity: string): IDBKeyRange {
+  const prefix = `${JSON.stringify([identity]).slice(0, -1)},`;
+  return IDBKeyRange.bound(prefix, `${prefix}\uffff`);
 }
 
 function toCollectionEvent(event: StoredCollectionEvent): CollectionEvent {
@@ -448,13 +479,6 @@ function evenlySpacedPaths(
  */
 function extractDomain(url: string | null): string {
   return extractDomainUtil(url);
-}
-
-export interface SiteDeletion {
-  deleted: number;
-  scrapIds: string[];
-  /** Images collected only on the deleted site. */
-  imageSrcs: string[];
 }
 
 /**
@@ -3540,17 +3564,18 @@ export class LocalEventStore {
    * missing event or one that is not a scrap are left alone, so a stale or
    * mistaken id can never remove other browsing history.
    */
-  async deleteScrapEvents(ids: string[]): Promise<number> {
+  async deleteScrapEvents(ids: string[]): Promise<DeletedScraps> {
     await this.ensureInitialized();
-    if (ids.length === 0) return 0;
+    if (ids.length === 0) return { ids: [], imageSrcs: [] };
 
-    return new Promise<number>((resolve, reject) => {
+    return new Promise<DeletedScraps>((resolve, reject) => {
       if (!this.db) {
         reject(new Error("Database not initialized"));
         return;
       }
 
-      let deleted = 0;
+      const deleted: string[] = [];
+      const imageSrcs = new Set<string>();
       const transaction = this.db.transaction(
         [STORE_NAME, EVENT_KEYS_STORE_NAME],
         "readwrite",
@@ -3563,15 +3588,79 @@ export class LocalEventStore {
           const evt = getRequest.result as StoredCollectionEvent | undefined;
           if (evt?.type !== "element") return;
           keysStore.delete(id);
-          const deleteRequest = store.delete(id);
-          deleteRequest.onsuccess = () => {
-            deleted++;
-          };
+          store.delete(id);
+          deleted.push(id);
+          const src = scrapImageSrc(evt);
+          if (src !== undefined) imageSrcs.add(src);
         };
       }
-      transaction.oncomplete = () => resolve(deleted);
+      transaction.oncomplete = () =>
+        resolve({ ids: deleted, imageSrcs: [...imageSrcs] });
       transaction.onerror = () => reject(transaction.error);
       transaction.onabort = () => reject(transaction.error);
+    });
+  }
+
+  /**
+   * Which of these image addresses some stored scrap still points at. Pictures
+   * are deleted on this answer, so an address the index does not find is looked
+   * for in every scrap: ones kept by older versions are indexed under the
+   * identity those versions gave them.
+   */
+  async imageSrcsInUse(srcs: readonly string[]): Promise<Set<string>> {
+    await this.ensureInitialized();
+    const used = new Set<string>();
+    const missing = new Set(srcs);
+    if (missing.size === 0) return used;
+
+    const settle = (event: StoredCollectionEvent) => {
+      const src = scrapImageSrc(event);
+      if (src !== undefined && missing.delete(src)) used.add(src);
+    };
+    await this.readEvents((store) => {
+      const index = store.index("canonicalScrapKey");
+      for (const src of srcs) {
+        // One identity can cover several addresses (resized or cache-busted
+        // copies), so each match is checked for this exact one.
+        const request = index.openCursor(
+          encounterKeyRange(canonicalImageKey(src)),
+        );
+        request.onsuccess = () => {
+          const cursor = request.result;
+          if (!cursor || !missing.has(src)) return;
+          settle(cursor.value as StoredCollectionEvent);
+          cursor.continue();
+        };
+      }
+    });
+    if (missing.size > 0) {
+      await this.readEvents((store) => {
+        const request = store
+          .index("type")
+          .openCursor(IDBKeyRange.only("element"));
+        request.onsuccess = () => {
+          const cursor = request.result;
+          if (!cursor || missing.size === 0) return;
+          settle(cursor.value as StoredCollectionEvent);
+          cursor.continue();
+        };
+      });
+    }
+    return used;
+  }
+
+  /** Runs one read of the event store, resolving once everything it asked for is in. */
+  private readEvents(read: (store: IDBObjectStore) => void): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      if (!this.db) {
+        reject(new Error("Database not initialized"));
+        return;
+      }
+      const transaction = this.db.transaction(STORE_NAME, "readonly");
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
+      read(transaction.objectStore(STORE_NAME));
     });
   }
 
@@ -3579,16 +3668,17 @@ export class LocalEventStore {
    * Permanently deletes every event whose page is on one of the sites the
    * matcher accepts (it gets the event's domain, without "www."), then
    * recounts the stats so totals no longer include them. Returns how many
-   * events were removed, and the scraps and images among them.
+   * events were removed, and the ids and image addresses of any scraps among
+   * them.
    */
   async deleteEventsForSite(
     matchesDomain: (domain: string) => boolean,
-  ): Promise<SiteDeletion> {
+  ): Promise<DeletedSiteEvents> {
     await this.ensureInitialized();
     await this.ensureSessionStatsBackfilled();
     await this.ensureAggregateDaysBackfilled();
 
-    const result = await new Promise<SiteDeletion>(
+    const result = await new Promise<DeletedSiteEvents>(
       (resolve, reject) => {
         if (!this.db) {
           reject(new Error("Database not initialized"));
@@ -3596,8 +3686,7 @@ export class LocalEventStore {
         }
         let deleted = 0;
         const scrapIds: string[] = [];
-        const deletedImages = new Set<string>();
-        const keptImages = new Set<string>();
+        const imageSrcs = new Set<string>();
         const transaction = this.db.transaction(
           [STORE_NAME, EVENT_KEYS_STORE_NAME],
           "readwrite",
@@ -3611,29 +3700,19 @@ export class LocalEventStore {
           const domain =
             (evt as { domain?: string }).domain ||
             extractDomain(evt.meta?.url ?? null);
-          const matches = !!domain && matchesDomain(domain);
-          const src =
-            evt.type === "element"
-              ? (evt.data as { src?: unknown } | null)?.src
-              : undefined;
-          if (typeof src === "string") {
-            (matches ? deletedImages : keptImages).add(src);
-          }
-          if (matches) {
+          if (domain && matchesDomain(domain)) {
             keysStore.delete(evt.id);
             cursor.delete();
             deleted++;
             if (evt.type === "element") scrapIds.push(evt.id);
+            const src = scrapImageSrc(evt);
+            if (src !== undefined) imageSrcs.add(src);
           }
           cursor.continue();
         };
         request.onerror = () => reject(request.error);
         transaction.oncomplete = () =>
-          resolve({
-            deleted,
-            scrapIds,
-            imageSrcs: [...deletedImages].filter((src) => !keptImages.has(src)),
-          });
+          resolve({ deleted, scrapIds, imageSrcs: [...imageSrcs] });
         transaction.onerror = () => reject(transaction.error);
         transaction.onabort = () => reject(transaction.error);
       },

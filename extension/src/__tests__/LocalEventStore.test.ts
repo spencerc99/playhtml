@@ -969,31 +969,6 @@ describe("LocalEventStore site deletion", () => {
   });
 });
 
-describe("LocalEventStore images of a deleted site", () => {
-  it("names the images collected nowhere else", async () => {
-    const store = createStore();
-    const image = (id: string, url: string, src: string) => {
-      const base = contentScriptEvent(id, "element");
-      return {
-        ...base,
-        meta: { ...base.meta, url },
-        data: { ...(base.data as object), kind: "image", src },
-      };
-    };
-    await store.addEvents([
-      image("a", "https://chase.com/", "https://cdn.example/only-chase.png"),
-      image("b", "https://chase.com/", "https://cdn.example/both.png"),
-      image("c", "https://example.com/", "https://cdn.example/both.png"),
-    ]);
-
-    const { imageSrcs } = await store.deleteEventsForSite(
-      (domain) => domain === "chase.com",
-    );
-
-    expect(imageSrcs).toEqual(["https://cdn.example/only-chase.png"]);
-  });
-});
-
 describe("LocalEventStore walking record events", () => {
   it("derives screen time while reading walking-record events", async () => {
     const store = createStore();
@@ -1871,10 +1846,66 @@ describe("LocalEventStore pending uploads", () => {
       "missing",
     ]);
 
-    expect(deleted).toBe(2);
+    expect(deleted.ids.sort()).toEqual(["drop", "drop-button"]);
     const remaining = await store.queryEventPage("element", 10);
     expect(remaining.events.map(({ id }) => id)).toEqual(["keep"]);
     expect(await store.countEventsOfType("cursor")).toBe(1);
+  });
+
+  it("names the pictures a deletion let go of, and which are still in use", async () => {
+    const store = createStore();
+    const small = "https://assets.example/a.png?w=100";
+    const large = "https://assets.example/a.png?w=900";
+    await store.addEvents([
+      { ...scrapEvent("small", small), ts: Date.UTC(2026, 0, 1) },
+      { ...scrapEvent("large", large), ts: Date.UTC(2026, 0, 2) },
+      buttonScrapEvent("button"),
+    ]);
+    expect(await store.imageSrcsInUse([small, large, "https://x.test/"])).toEqual(
+      new Set([small, large]),
+    );
+
+    const removed = await store.deleteScrapEvents(["small", "button"]);
+
+    expect(removed.imageSrcs).toEqual([small]);
+    expect(await store.imageSrcsInUse([small, large])).toEqual(
+      new Set([large]),
+    );
+  });
+
+  it("still finds pictures stored under the identity older versions gave them", async () => {
+    const store = createStore();
+    const src = "https://assets.example/photo?id=42";
+    await store.addEvents([scrapEvent("old", src)]);
+    // Before October 2026 an image's identity left out its whole query.
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open("collection_events_db");
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    await new Promise<void>((resolve, reject) => {
+      const transaction = db.transaction("events", "readwrite");
+      const events = transaction.objectStore("events");
+      const request = events.get("old");
+      request.onsuccess = () => {
+        const [, page, day] = JSON.parse(request.result.canonicalScrapKey);
+        events.put({
+          ...request.result,
+          canonicalScrapKey: JSON.stringify([
+            "https://assets.example/photo",
+            page,
+            day,
+          ]),
+        });
+      };
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error);
+    });
+    db.close();
+
+    expect(
+      await store.imageSrcsInUse([src, "https://assets.example/photo?id=43"]),
+    ).toEqual(new Set([src]));
   });
 
   it("counts one event type without reading the others", async () => {

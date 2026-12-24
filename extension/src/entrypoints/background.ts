@@ -8,7 +8,6 @@ import type { ScrapSource } from '@movement/utils/scrapPhotoGroups'
 import { LocalEventStore } from '../storage/LocalEventStore'
 import { ImageFingerprints } from '../storage/imageFingerprints'
 import { ImageCopier } from '../storage/ImageCopier'
-import { deleteImageCopies } from '../storage/ScrapImageCopies'
 import { clearWalkingRecordCache } from '../history/walkingRecordCache'
 import type {
   QueryOptions,
@@ -309,6 +308,15 @@ const imageCopier = new ImageCopier(store)
 const imageFingerprints = new ImageFingerprints(store, (src, image) =>
   imageCopier.handDownload(src, image),
 )
+
+/** Drops the local pictures of deleted scraps; a failure never fails the delete. */
+async function forgetScrapPictures(imageSrcs: string[]): Promise<void> {
+  await imageCopier
+    .forgetDeleted(imageSrcs)
+    .catch((e) =>
+      console.warn('[Background] could not drop scrap pictures:', e),
+    )
+}
 
 const LOCAL_RAW_EVENT_RETENTION_ENABLED = false
 const LOCAL_RAW_EVENT_RETENTION_DAYS = 30
@@ -644,6 +652,7 @@ export default defineBackground(() => {
     }
 
     if (alarm.name === IMAGE_COPY_BACKFILL_ALARM) {
+      await imageCopier.dropLeftovers()
       await imageCopier.backfill()
       return
     }
@@ -763,6 +772,7 @@ export default defineBackground(() => {
     try {
       const result = await syncDevices(store, options)
       if (!result) return null
+      imageCopier.finishDeletions()
       if (result.adoptedIdentity) await initializeIdentityServices()
       if (result.importedScraps.length > 0) {
         imageCopier.noteCollected(result.importedScraps)
@@ -1111,11 +1121,12 @@ export default defineBackground(() => {
       }
       store
         .deleteScrapEvents(ids)
-        .then(async (deleted) => {
+        .then(async (removed) => {
           await recordScrapDeletions(ids).catch((e) =>
             console.warn('[Background] could not record scrap deletions:', e),
           )
-          reply({ deleted })
+          await forgetScrapPictures(removed.imageSrcs)
+          reply({ deleted: removed.ids.length })
           // Tells the other copy of the extension on this iPhone right away.
           runDeviceSyncPass().catch(() => {})
         })
@@ -1299,9 +1310,11 @@ export default defineBackground(() => {
         .then(async () => {
           await Promise.all([
             forgetDiscoveredSites(() => true),
-            deleteImageCopies('all').catch((e) =>
-              console.warn('[Background] could not delete image copies:', e),
-            ),
+            imageCopier
+              .forgetAll()
+              .catch((e) =>
+                console.warn('[Background] could not drop scrap pictures:', e),
+              ),
           ])
           reply({ success: true })
         })
@@ -1563,9 +1576,7 @@ export default defineBackground(() => {
               return { serverDeleted, ...local }
             })
           await forgetDiscoveredSites((domain) => siteCovers(host, domain))
-          await deleteImageCopies(imageSrcs).catch((e) =>
-            console.warn('[Background] could not delete image copies:', e),
-          )
+          await forgetScrapPictures(imageSrcs)
           if (scrapIds.length > 0) {
             await recordScrapDeletions(scrapIds).catch((e) =>
               console.warn('[Background] could not record scrap deletions:', e),

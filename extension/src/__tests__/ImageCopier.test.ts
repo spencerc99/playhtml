@@ -1,0 +1,187 @@
+// ABOUTME: Tests the background picture copier: dropping deleted scraps' pictures and picking up after a stop.
+// ABOUTME: Runs against a real IndexedDB implementation, with only the image download stood in for.
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Blob as StructuredCloneableBlob } from "node:buffer";
+import {
+  IDBKeyRange as fakeIDBKeyRange,
+  indexedDB as fakeIndexedDB,
+} from "fake-indexeddb";
+import type { CollectionEvent } from "../collectors/types";
+import { saveCollage } from "../entrypoints/scraps/collageStore";
+import type { LocalEventStore } from "../storage/LocalEventStore";
+import { ImageCopier } from "../storage/ImageCopier";
+import { makeImageCopy } from "../storage/imageCopyMaking";
+import {
+  closeImageCopies,
+  listDeletedSources,
+  listImageSources,
+  pinCollageSources,
+  readImageCopy,
+  storeImageCopy,
+  unpinCollage,
+} from "../storage/ScrapImageCopies";
+
+vi.mock("../storage/imageCopyMaking", () => ({ makeImageCopy: vi.fn() }));
+
+const originalIndexedDB = globalThis.indexedDB;
+const originalIDBKeyRange = globalThis.IDBKeyRange;
+
+function copyOf(src: string, hash = src) {
+  return {
+    src,
+    hash,
+    blob: new StructuredCloneableBlob([new Uint8Array(10)], {
+      type: "image/webp",
+    }) as unknown as Blob,
+    form: "reduced" as const,
+    mimeType: "image/webp",
+  };
+}
+
+function scrap(src: string): CollectionEvent {
+  return {
+    id: src,
+    type: "element",
+    ts: 1,
+    data: { kind: "image", src },
+  } as unknown as CollectionEvent;
+}
+
+/** The image URLs that stored scraps point at, standing in for the event store. */
+const held = new Set<string>();
+const store = {
+  imageSrcsInUse: async (srcs: readonly string[]) =>
+    new Set(srcs.filter((src) => held.has(src))),
+  queryByType: async () => [],
+} as unknown as LocalEventStore;
+
+const copied = async () =>
+  (await listImageSources()).map((row) => row.src).sort();
+
+beforeEach(() => {
+  globalThis.indexedDB = fakeIndexedDB;
+  globalThis.IDBKeyRange = fakeIDBKeyRange;
+  held.clear();
+  vi.mocked(makeImageCopy).mockImplementation(async (src) => copyOf(src));
+});
+
+afterEach(async () => {
+  await closeImageCopies();
+  for (const name of ["scrap_image_copies_db", "scrap_collages_db"]) {
+    await new Promise<void>((resolve, reject) => {
+      const request = fakeIndexedDB.deleteDatabase(name);
+      request.onsuccess = () => resolve();
+      request.onerror = () => reject(request.error);
+    });
+  }
+  globalThis.indexedDB = originalIndexedDB;
+  globalThis.IDBKeyRange = originalIDBKeyRange;
+});
+
+describe("ImageCopier deletions", () => {
+  it("drops a deleted scrap's picture, keeping bytes another scrap shares", async () => {
+    await storeImageCopy(copyOf("https://a.test/gone.png"));
+    await storeImageCopy(copyOf("https://a.test/twin.png", "shared"));
+    await storeImageCopy(copyOf("https://b.test/twin.png", "shared"));
+    held.add("https://b.test/twin.png");
+
+    await new ImageCopier(store).forgetDeleted([
+      "https://a.test/gone.png",
+      "https://a.test/twin.png",
+    ]);
+
+    await vi.waitFor(async () =>
+      expect(await copied()).toEqual(["https://b.test/twin.png"]),
+    );
+    expect(await readImageCopy("https://a.test/gone.png")).toBeUndefined();
+    expect(await readImageCopy("shared")).toBeDefined();
+    await vi.waitFor(async () =>
+      expect(await listDeletedSources()).toEqual([]),
+    );
+  });
+
+  it("keeps a picture a collage holds until that collage is deleted", async () => {
+    const src = "https://a.test/pinned.png";
+    await storeImageCopy(copyOf(src));
+    await pinCollageSources("collage", [src]);
+    const copier = new ImageCopier(store);
+
+    await copier.forgetDeleted([src]);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(await copied()).toEqual([src]);
+
+    await unpinCollage("collage");
+    copier.finishDeletions();
+    await vi.waitFor(async () => expect(await copied()).toEqual([]));
+  });
+
+  it("drops nothing while a collage cannot say which pictures it holds", async () => {
+    const src = "https://a.test/maybe-held.png";
+    await storeImageCopy(copyOf(src));
+    await saveCollage({ id: "damaged" } as never);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    await new ImageCopier(store).forgetDeleted([src]);
+
+    await vi.waitFor(() => expect(warn).toHaveBeenCalled());
+    expect(await copied()).toEqual([src]);
+    expect(await listDeletedSources()).toEqual([src]);
+    warn.mockRestore();
+  });
+
+  it("does not keep a picture whose scrap was deleted while it downloaded", async () => {
+    const src = "https://a.test/slow.png";
+    held.add(src);
+    let finish!: () => void;
+    vi.mocked(makeImageCopy).mockImplementation(
+      (url) =>
+        new Promise((resolve) => {
+          finish = () => resolve(copyOf(url));
+        }),
+    );
+    const copier = new ImageCopier(store);
+    copier.noteCollected([scrap(src)]);
+    await vi.waitFor(() => expect(finish).toBeDefined());
+
+    held.delete(src);
+    await copier.forgetDeleted([src]);
+    finish();
+
+    await vi.waitFor(async () =>
+      expect(await listDeletedSources()).toEqual([]),
+    );
+    expect(await copied()).toEqual([]);
+  });
+
+  it("finishes a deletion the browser stopped partway through", async () => {
+    const src = "https://a.test/left.png";
+    await storeImageCopy(copyOf(src));
+    const { noteDeletedSources } = await import("../storage/ScrapImageCopies");
+    await noteDeletedSources([src]);
+
+    await new ImageCopier(store).dropLeftovers();
+
+    await vi.waitFor(async () => expect(await copied()).toEqual([]));
+  });
+
+  it("clears old copies no scrap uses once, sparing recent ones", async () => {
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now - 3 * 86_400_000);
+    await storeImageCopy(copyOf("https://a.test/old-deleted.png"));
+    await storeImageCopy(copyOf("https://a.test/old-kept.png"));
+    clock.mockReturnValue(now);
+    await storeImageCopy(copyOf("https://a.test/just-imported.png"));
+    held.add("https://a.test/old-kept.png");
+
+    await new ImageCopier(store).dropLeftovers();
+
+    await vi.waitFor(async () =>
+      expect(await copied()).toEqual([
+        "https://a.test/just-imported.png",
+        "https://a.test/old-kept.png",
+      ]),
+    );
+    clock.mockRestore();
+  });
+});
