@@ -282,6 +282,32 @@ describe("PresenceCountPill", () => {
     pill.destroy();
   });
 
+  it("repaints a person's dot when they change their color", () => {
+    vi.useFakeTimers();
+    setLocation("https://en.wikipedia.org/wiki/Current");
+    const peer = identity("peer");
+    const page = new Map([
+      ["me", { isMe: true, playerIdentity: identity("me") }],
+      ["peer", { isMe: false, playerIdentity: peer }],
+    ]);
+    const pill = new PresenceCountPill(
+      presenceApi("me", page),
+      presenceApi("me", new Map()),
+    );
+    pill.init();
+    const dot = () =>
+      [...document.querySelectorAll<HTMLElement>("span")].find(
+        (span) => span.style.width === "6px",
+      )?.style.background;
+    expect(dot()).toBe("rgb(74, 154, 138)");
+
+    peer.playerStyle.colorPalette[0] = "#1144ff";
+    vi.advanceTimersByTime(1000);
+
+    expect(dot()).toBe("rgb(17, 68, 255)");
+    pill.destroy();
+  });
+
   it("does not count an identity after its stamped online presence expires", () => {
     setLocation("https://en.wikipedia.org/wiki/Current");
     const pagePresence = presenceApi("me", new Map([

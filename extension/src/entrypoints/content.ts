@@ -53,6 +53,7 @@ import { watchInstallationContent } from "./content/installationContent";
 import { MILESTONE_TOASTS_ENABLED_KEY } from "../milestones/state";
 import { getSiteLevel, watchSiteLevel } from "../storage/siteSettings";
 import { createLiveCursorClient } from "../features/liveCursorClient";
+import { PLAYER_IDENTITY_STORAGE_KEY } from "../storage/playerIdentity";
 
 // Scraps are local-only, so normalize any unsupported stored mode before the
 // collector starts.
@@ -109,15 +110,7 @@ export default defineContentScript({
         if (this.isInitialized) return;
 
         try {
-          // Get public player identity from background script
-          const publicPlayerIdentity = await browser.runtime.sendMessage({
-            type: "GET_PUBLIC_PLAYER_IDENTITY",
-          });
-          const presenceIdentity = toPublicPlayerIdentity(publicPlayerIdentity);
-          this.presencePlayerIdentity = presenceIdentity?.playerStyle
-            .colorPalette[0]
-            ? presenceIdentity
-            : undefined;
+          await this.loadPresenceIdentity();
 
           // Notify background about site discovery, unless the person
           // turned this site off.
@@ -143,6 +136,28 @@ export default defineContentScript({
         } catch (error) {
           console.error("Failed to initialize PlayHTML Extension:", error);
         }
+      }
+
+      private async loadPresenceIdentity() {
+        // Get public player identity from background script
+        const publicPlayerIdentity = await browser.runtime.sendMessage({
+          type: "GET_PUBLIC_PLAYER_IDENTITY",
+        });
+        const presenceIdentity = toPublicPlayerIdentity(publicPlayerIdentity);
+        this.presencePlayerIdentity = presenceIdentity?.playerStyle
+          .colorPalette[0]
+          ? presenceIdentity
+          : undefined;
+      }
+
+      // Shows a color picked in Settings on pages that are already open.
+      async refreshPresenceIdentity() {
+        if (!this.isInitialized) return;
+        await this.loadPresenceIdentity();
+        if (!this.presencePlayerIdentity) return;
+        this.playhtmlInstance?.cursorClient?.configure({
+          playerIdentity: this.presencePlayerIdentity,
+        });
       }
 
       public checkPlayHTMLStatus() {
@@ -1503,6 +1518,11 @@ export default defineContentScript({
     // Once the extension context is gone the background is unreachable, so
     // collectors stop listening and buffered events are dropped, not retried.
     ctx?.onInvalidated(() => collectorManager?.shutdown());
+
+    browser.storage.onChanged.addListener((changes, area) => {
+      if (area !== "local" || !changes[PLAYER_IDENTITY_STORAGE_KEY]) return;
+      void extensionInstance?.refreshPresenceIdentity().catch(console.error);
+    });
 
     // Keyboard shortcut for overlay (Cmd/Ctrl+Shift+H)
     document.addEventListener("keydown", (e) => {

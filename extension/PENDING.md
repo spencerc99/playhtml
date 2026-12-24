@@ -25,3 +25,4 @@ extension/website/public/changelog/media/ and reference them here:
 - The paper texture behind the trails shows in Firefox again.
 - On Wikipedia, people who have gone to another page no longer stay in the count of who is here.
 - The people count and chat on Wikipedia no longer disappear after you click an email link.
+- A new cursor color now shows right away on Wikipedia articles you already have open.

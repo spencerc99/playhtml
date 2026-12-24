@@ -102,7 +102,7 @@ describe("LinkGlowManager", () => {
     `;
 
     const manager = new LinkGlowManager(
-      "#4a9a8a",
+      () => "#4a9a8a",
       createPageDataWith({
         links: {
           "/wiki/Wikipedia": {
@@ -139,6 +139,29 @@ describe("LinkGlowManager", () => {
         .some((className) => className.startsWith("plh-glow-")),
     ).toBe(false);
 
+    manager.destroy();
+  });
+
+  it("records clicks in the color the person has now", () => {
+    setLocation("https://en.wikipedia.org/wiki/Penguin");
+    document.body.innerHTML = "";
+    let color = "#4a9a8a";
+    const channel = createPageDataWith({ links: {}, totalClicks: 0 })(
+      "",
+      {} as any,
+    );
+    const manager = new LinkGlowManager(
+      () => color,
+      (() => channel) as any,
+    );
+    manager.init();
+
+    color = "#1144ff";
+    manager.recordClick("/wiki/Octopus");
+
+    expect(
+      (channel.getData() as PageLinkData).links["/wiki/Octopus"].recentColors,
+    ).toEqual(["#1144ff"]);
     manager.destroy();
   });
 });

@@ -6,10 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const storageGet = vi.hoisted(() => vi.fn());
 const runtimeSendMessage = vi.hoisted(() => vi.fn());
+const onStorageChanged = vi.hoisted(() => vi.fn());
 const playhtml = vi.hoisted(() => ({
   createPageData: vi.fn(),
   createPresenceRoom: vi.fn(),
-  cursorClient: {},
+  cursorClient: { configure: vi.fn() },
   init: vi.fn().mockResolvedValue(undefined),
   presence: {},
 }));
@@ -25,7 +26,7 @@ vi.mock("webextension-polyfill", () => ({
         get: storageGet,
         set: vi.fn().mockResolvedValue(undefined),
       },
-      onChanged: { addListener: vi.fn() },
+      onChanged: { addListener: onStorageChanged },
     },
     runtime: {
       getURL: vi.fn((path: string) => `chrome-extension://test/${path}`),
@@ -190,5 +191,27 @@ describe("Wikipedia launch contract", () => {
 
     pageTransition("pagehide");
     expect(cleanup).toHaveBeenCalledOnce();
+  });
+
+  it("applies a color picked in Settings to the open page", async () => {
+    await start(vi.fn());
+    await vi.waitFor(() => expect(maybeInjectAnnouncementToast).toHaveBeenCalled(), {
+      timeout: 3_000,
+    });
+    const identity = {
+      publicKey: "pk_test",
+      playerStyle: { colorPalette: ["#1144ff"] },
+    };
+    runtimeSendMessage.mockResolvedValue(identity);
+
+    for (const [listener] of onStorageChanged.mock.calls) {
+      listener({ playerIdentity: { newValue: {} } }, "local");
+    }
+
+    await vi.waitFor(() =>
+      expect(playhtml.cursorClient.configure).toHaveBeenCalledWith({
+        playerIdentity: expect.objectContaining(identity),
+      }),
+    );
   });
 });

@@ -43,7 +43,7 @@ export class LinkGlowManager {
   private styleEl: HTMLStyleElement | null = null;
 
   constructor(
-    private playerColor: string,
+    private playerColor: () => string,
     private createPageData: <T>(name: string, defaultValue: T) => PageDataChannel<T>,
   ) {}
 
@@ -80,8 +80,9 @@ export class LinkGlowManager {
       }
       draft.links[destPath].count += 1;
       const colors = draft.links[destPath].recentColors;
-      if (!colors.includes(this.playerColor)) {
-        colors.push(this.playerColor);
+      const color = this.playerColor();
+      if (!colors.includes(color)) {
+        colors.push(color);
         if (colors.length > MAX_RECENT_COLORS) colors.shift();
       }
 

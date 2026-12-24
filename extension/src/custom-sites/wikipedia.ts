@@ -318,9 +318,14 @@ export function createChatEchoTracker(): (
 export async function initWikipedia(deps: CustomSiteDeps): Promise<() => void> {
   const cleanups: (() => void)[] = [];
 
+  // Read when used, so a color changed in Settings applies to open pages.
+  const playerColor = () =>
+    deps.presence.getMyIdentity().playerStyle.colorPalette[0] ??
+    deps.playerColor;
+
   // Link glow
   const { LinkGlowManager } = await import("../features/LinkGlowManager");
-  const glowManager = new LinkGlowManager(deps.playerColor, deps.createPageData);
+  const glowManager = new LinkGlowManager(playerColor, deps.createPageData);
   glowManager.init();
   cleanups.push(() => glowManager.destroy());
 
@@ -438,7 +443,7 @@ export async function initWikipedia(deps: CustomSiteDeps): Promise<() => void> {
   }
 
   const { WikipediaLiveSelections } = await import("../features/WikipediaLiveSelections");
-  const liveSelections = new WikipediaLiveSelections(deps.presence, deps.playerColor);
+  const liveSelections = new WikipediaLiveSelections(deps.presence, playerColor);
   liveSelections.init();
   cleanups.push(() => liveSelections.destroy());
 
