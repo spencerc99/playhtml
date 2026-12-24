@@ -5,6 +5,7 @@ import { describe, it, expect } from "vitest";
 import {
   DEFAULT_LEGIBILITY,
   REDACTION_CHAR,
+  containsPII,
   parseLegibility,
   redactPII,
   redactSequencePII,
@@ -70,6 +71,20 @@ describe("redactPII", () => {
 
   it("leaves non-PII text intact", () => {
     expect(redactPII("hello world")).toBe("hello world");
+  });
+});
+
+describe("containsPII", () => {
+  it("finds what redactPII would hide", () => {
+    expect(containsPII("mail me at a.b@example.com")).toBe(true);
+    expect(containsPII("call 415-555-0123")).toBe(true);
+    expect(containsPII("ssn 123-45-6789")).toBe(true);
+    expect(containsPII("cats in hats")).toBe(false);
+  });
+
+  it("gives the same answer on repeated calls", () => {
+    expect(containsPII("a.b@example.com")).toBe(true);
+    expect(containsPII("a.b@example.com")).toBe(true);
   });
 });
 
