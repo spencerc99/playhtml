@@ -510,7 +510,7 @@ Per-user, un-synced state (a panel toggle, a text draft) is plain React `useStat
 ```tsx
 import { useState } from "react";
 
-export const Panel = withSharedState({ defaultData: {} }, () => {
+export const Panel = withSharedState({ id: "panel", defaultData: {} }, () => {
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -527,7 +527,7 @@ Render the collection straight from `data`. **Key by a stable unique id** (`cryp
 
 ```tsx
 export const Guestbook = withSharedState(
-  { defaultData: { entries: [] } },
+  { id: "guestbook", defaultData: { entries: [] } },
   ({ data, setData }) => {
     const [text, setText] = useState("");
     const submit = (e) => {
@@ -577,11 +577,11 @@ export const Online = withSharedState(
 
 ### Reusing the component many times
 
-Render the component as many times as you like — give each a stable `id`. `defaultData` can be a function of the component's props.
+Render the component as many times as you like, and give each one a stable `id`. Pass a function of the component's props as the config, and return the `id` and `defaultData` from it.
 
 ```tsx
 const Note = withSharedState(
-  ({ color }) => ({ defaultData: { text: "", color } }),
+  ({ id, color }) => ({ id, defaultData: { text: "", color } }),
   ({ data, setData }) => (
     <textarea
       className={`note note--${data.color}`}
@@ -628,7 +628,7 @@ A component can nest **other** `withSharedState` components, each with its own i
 
 ```tsx
 const Chat = withSharedState(
-  ({ name }) => ({ defaultData: { messages: [] } }),
+  ({ name }) => ({ id: `chat-${name}`, defaultData: { messages: [] } }),
   ({ data }, { name }) => (
     <>
       <strong>{name}</strong>
@@ -639,7 +639,11 @@ const Chat = withSharedState(
 
 const Chats = withSharedState(
   { defaultData: { rooms: ["general"] } },
-  ({ data }) => data.rooms.map((n) => <Chat key={n} id={`chat-${n}`} name={n} />),
+  ({ data }) => (
+    <div id="chats">
+      {data.rooms.map((n) => <Chat key={n} name={n} />)}
+    </div>
+  ),
 );
 ```
 

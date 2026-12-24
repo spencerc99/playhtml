@@ -166,3 +166,14 @@ button {
 input {
   border: 1px solid #ccc;
 }
+
+@media (max-width: 600px) {
+  .user-setup {
+    top: 3.5em;
+  }
+
+  .url-chat {
+    width: calc(100vw - 2em);
+    height: 320px;
+  }
+}

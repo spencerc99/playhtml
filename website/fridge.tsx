@@ -1226,6 +1226,7 @@ function Main() {
   );
 }
 
-mountExperimentBadge({ experiment: "EX-03" });
+// The toolbox sits in the bottom right corner.
+mountExperimentBadge({ experiment: "EX-03", position: "bottom-left" });
 
 createRoot(document.getElementById("fridge") as HTMLElement).render(<Main />);
