@@ -425,7 +425,7 @@ sidebar.people.setMyPresence("focus", { section: "comments" });
 sidebar.destroy();
 ```
 
-Throws if called before `init()` completes sync.
+You don't have to wait for `ready`: it works as soon as [`people`](#people) does, even if the page's saved data is slow to load. Before that, it throws.
 
 ---
 

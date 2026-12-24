@@ -72,6 +72,8 @@ vi.mock("../collectors/KeyboardCollector", () => ({
   KeyboardCollector: class {},
 }));
 
+const { anyGlobalFeatureActive } = await import("../features/global");
+
 describe("Wikipedia launch contract", () => {
   beforeEach(() => {
     vi.resetModules();
@@ -79,7 +81,7 @@ describe("Wikipedia launch contract", () => {
     document.documentElement.removeAttribute("data-playhtml");
     document.head.innerHTML = "";
     document.body.innerHTML = "";
-    playhtml.init.mockClear();
+    playhtml.init.mockReset().mockResolvedValue(undefined);
     initWikipedia.mockClear();
     maybeInjectAnnouncementToast.mockClear();
 
@@ -177,6 +179,29 @@ describe("Wikipedia launch contract", () => {
       { timeout: 3_000 },
     );
   });
+
+  it("shows who is here when the page's saved data does not load", async () => {
+    let loadSavedData!: () => void;
+    playhtml.init.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        loadSavedData = resolve;
+      }),
+    );
+    vi.mocked(anyGlobalFeatureActive).mockClear();
+    await start(vi.fn());
+    await vi.waitFor(
+      () => expect(maybeInjectAnnouncementToast).toHaveBeenCalled(),
+      { timeout: 9_000 },
+    );
+    expect(initWikipedia).toHaveBeenCalledOnce();
+
+    // Bottles live in the saved data, so they start only once it arrives.
+    expect(anyGlobalFeatureActive).not.toHaveBeenCalled();
+    loadSavedData();
+    await vi.waitFor(() => expect(anyGlobalFeatureActive).toHaveBeenCalled());
+    const { savedData } = initWikipedia.mock.calls[0][0];
+    await expect(savedData).resolves.toBeUndefined();
+  }, 12_000);
 
   it("keeps running when a navigation is cancelled", async () => {
     const cleanup = vi.fn();

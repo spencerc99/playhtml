@@ -67,6 +67,25 @@ async function ensureScrapCollectionMode(): Promise<void> {
   }
 }
 
+// Longer than nearly every page takes to load its saved data.
+const SAVED_DATA_WAIT_MS = 5_000;
+
+/** Whether the promise resolves in time. Rejects when it does. */
+async function settlesWithin(
+  promise: Promise<unknown>,
+  ms: number,
+): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => resolve(false), ms);
+  });
+  try {
+    return await Promise.race([promise.then(() => true), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export default defineContentScript({
   matches: ["<all_urls>"],
   allFrames: false,
@@ -105,6 +124,10 @@ export default defineContentScript({
       // Whether the page runs its own playhtml, resolved once per page so the
       // presence path and the social-experiment path share one detection wait.
       private nativePlayhtmlDetection: Promise<boolean> | null = null;
+      // Settles when the shared instance has loaded this page's saved data.
+      private savedData: Promise<unknown> = Promise.resolve();
+      // Changes on every teardown, so late work knows its page visit is over.
+      private visit = 0;
       private pageChangeListeners = new Set<() => void>();
 
       async init() {
@@ -1111,8 +1134,20 @@ export default defineContentScript({
         // experiments run on every page. Set up presence first (which may init
         // our own playhtml for cursor sites), then always give the experiments
         // a chance to run — ensureGlobalFeatures is idempotent and self-gating.
-        await this.setupPresence();
-        await this.ensureGlobalFeatures();
+        const visit = this.visit;
+        const savedDataLoaded = await this.setupPresence();
+        if (savedDataLoaded) {
+          await this.ensureGlobalFeatures();
+        } else {
+          // Don't hold up the rest of the page for data that may never load.
+          this.savedData.then(
+            () => {
+              if (visit === this.visit) void this.ensureGlobalFeatures();
+            },
+            (error) =>
+              console.error("[we-were-online] saved data failed:", error),
+          );
+        }
 
         // Surface any pending announcements as a toast (no-op if all seen / no match)
         try {
@@ -1125,7 +1160,8 @@ export default defineContentScript({
         }
       }
 
-      private async setupPresence() {
+      /** Returns whether features that need saved data can start right away. */
+      private async setupPresence(): Promise<boolean> {
         const { getCustomSiteRoom, getCustomSiteSettings, initCustomSite } =
           await import("../custom-sites");
         const customSiteSettings = getCustomSiteSettings();
@@ -1147,7 +1183,7 @@ export default defineContentScript({
           ) {
             this.injectIdentityIntoMainWorld();
           }
-          return;
+          return true;
         }
 
         // On pages that already run playhtml, defer presence/cursors to the
@@ -1158,7 +1194,7 @@ export default defineContentScript({
           if (VERBOSE) console.log("[we-were-online] Native playhtml detected");
           this.injectIdentityIntoMainWorld();
           this.listenForPresenceCount();
-          return;
+          return true;
         }
 
         // Initialize PlayHTML only for sites with explicit extension cursor support.
@@ -1169,12 +1205,12 @@ export default defineContentScript({
             cursorsEnabled: enableCursors,
           })
         ) {
-          return;
+          return true;
         }
 
         const { playhtml } = await import("playhtml");
         const startPath = window.location.pathname;
-        await playhtml.init({
+        const initialized = playhtml.init({
           room: getCustomSiteRoom,
           defaultRoomOptions: customSiteSettings?.defaultRoomOptions,
           cursors: {
@@ -1183,13 +1219,23 @@ export default defineContentScript({
             coordinateMode: "absolute",
           },
         });
-        // Wikipedia redirects rewrite the address soon after load. playhtml
-        // only starts watching the address once it has connected, so a change
-        // before then would leave us in a different room from everyone who
-        // came by the article's real address.
-        if (window.location.pathname !== startPath) {
-          await playhtml.handleNavigation();
-        }
+        this.savedData = initialized.then(async () => {
+          // Wikipedia redirects rewrite the address soon after load. playhtml
+          // only starts watching the address once it has connected, so a change
+          // before then would leave us in a different room from everyone who
+          // came by the article's real address.
+          if (window.location.pathname !== startPath) {
+            await playhtml.handleNavigation();
+          }
+        });
+        // Cursors, the people count and chat don't need the page's saved data,
+        // so a page that can't load it still shows who is here.
+        const savedDataLoaded = await settlesWithin(
+          this.savedData,
+          SAVED_DATA_WAIT_MS,
+        );
+        // Without a cursor client playhtml has not connected at all yet.
+        if (!savedDataLoaded && !playhtml.cursorClient) await this.savedData;
         this.playhtmlInstance = playhtml;
         this.listenForPresenceCount();
 
@@ -1207,6 +1253,7 @@ export default defineContentScript({
             this.customSiteCleanup = await initCustomSite({
               createPageData: playhtml.createPageData,
               createPresenceRoom: playhtml.createPresenceRoom,
+              savedData: this.savedData,
               presence: playhtml.presence,
               cursorClient,
               playerColor:
@@ -1248,6 +1295,7 @@ export default defineContentScript({
             }
           }
         }
+        return savedDataLoaded;
       }
 
       // Registered once per page; a bfcache restore re-runs presence setup and
@@ -1289,6 +1337,7 @@ export default defineContentScript({
       // they don't leak across page navigation or extension invalidation. Safe
       // to call more than once; each cleanup is cleared after running.
       teardown() {
+        this.visit++;
         this.customSiteCleanup?.();
         this.customSiteCleanup = null;
         this.liveCursorCleanup?.();

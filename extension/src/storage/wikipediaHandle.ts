@@ -7,6 +7,8 @@ import { containsProfanity } from "@movement/profanity";
 const STORAGE_KEY = "wiki_chat_handle";
 const RANDOM_URL = "https://en.wikipedia.org/api/rest_v1/page/random/summary";
 const MAX_ROLL_RETRIES = 5;
+// Names are saved one at a time, so a request that hangs would block the rest.
+const ROLL_TIMEOUT_MS = 5_000;
 const FALLBACK = "Anonymous";
 
 let operations: Promise<void> = Promise.resolve();
@@ -26,7 +28,9 @@ function enqueue<T>(operation: () => Promise<T>): Promise<T> {
 
 async function rollOnce(): Promise<string | null> {
   try {
-    const response = await fetch(RANDOM_URL);
+    const response = await fetch(RANDOM_URL, {
+      signal: AbortSignal.timeout(ROLL_TIMEOUT_MS),
+    });
     if (!response.ok) return null;
     const data = (await response.json()) as { title?: string };
     if (typeof data.title !== "string" || data.title.length === 0) return null;
