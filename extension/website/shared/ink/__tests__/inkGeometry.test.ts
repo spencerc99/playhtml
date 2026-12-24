@@ -71,6 +71,30 @@ describe("buildInkGeometry", () => {
     });
   });
 
+  it("leaves out points a straight line doesn't need, keeping the tapers", () => {
+    const straight = Array.from({ length: 500 }, (_, i) => ({ x: i * 2, y: 0 }));
+    const geometry = buildInkGeometry(straight);
+    expect(geometry.count).toBeLessThan(80);
+    expect(geometry.length).toBeCloseTo(998);
+    const points = unpack(geometry);
+    expect(points.filter(({ x }) => x < 20).length).toBeGreaterThan(8);
+  });
+
+  it("keeps enough points that the tip stays where the cursor is", () => {
+    // Someone who stops partway: the path is straight but the pace isn't.
+    const xs = Array.from({ length: 200 }, (_, i) => (i < 100 ? i * 4 : 400 + i / 10));
+    const path = xs.map((x) => ({ x, y: 0 }));
+    const points = unpack(buildInkGeometry(path));
+    for (let progress = 0; progress < 1; progress += 0.01) {
+      const next = points.findIndex((point) => point.progress > progress);
+      const a = points[next - 1];
+      const b = points[next];
+      const along = (progress - a.progress) / (b.progress - a.progress);
+      const tip = a.x + (b.x - a.x) * along;
+      expect(Math.abs(tip - curvePointAt(path, progress).x)).toBeLessThan(1);
+    }
+  });
+
   it("makes nothing of a trail with fewer than two points", () => {
     expect(buildInkGeometry([]).count).toBe(0);
     expect(buildInkGeometry([{ x: 1, y: 1 }]).count).toBe(0);

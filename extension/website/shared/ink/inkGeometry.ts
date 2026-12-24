@@ -21,6 +21,12 @@ const TAPER_PX = 20;
 const FLATNESS_PX = 0.04;
 const MAX_CURVE_STEPS = 12;
 
+/** Points this close to a straight chord between their neighbors are left out,
+ * as long as the tip would still pass within half a pixel of where it was. */
+const STRAIGHT_PX = 0.05;
+const TIP_DRIFT_PX = 0.5;
+const MAX_MERGED = 24;
+
 export interface InkGeometry {
   /** WORDS_PER_POINT words per point; the slot word is left at 0. */
   words: Uint32Array;
@@ -75,9 +81,9 @@ export function buildInkGeometry(
   bluntStart = false,
 ): InkGeometry {
   const last = points.length - 1;
-  const xs: number[] = [];
-  const ys: number[] = [];
-  const ts: number[] = [];
+  let xs: number[] = [];
+  let ys: number[] = [];
+  let ts: number[] = [];
   const push = (x: number, y: number, t: number) => {
     xs.push(x);
     ys.push(y);
@@ -119,13 +125,21 @@ export function buildInkGeometry(
     push(points[last].x, points[last].y, 1);
   }
 
-  const count = xs.length;
-  const lengths = new Float64Array(count);
-  for (let i = 1; i < count; i++) {
-    lengths[i] =
-      lengths[i - 1] + Math.hypot(xs[i] - xs[i - 1], ys[i] - ys[i - 1]);
+  const sampled = xs.length;
+  let lengths: number[] = sampled > 0 ? [0] : [];
+  for (let i = 1; i < sampled; i++) {
+    lengths.push(
+      lengths[i - 1] + Math.hypot(xs[i] - xs[i - 1], ys[i] - ys[i - 1]),
+    );
   }
-  const total = count > 0 ? lengths[count - 1] : 0;
+  const total = sampled > 0 ? lengths[sampled - 1] : 0;
+
+  const kept = straighten(xs, ys, ts, lengths);
+  xs = kept.map((i) => xs[i]);
+  ys = kept.map((i) => ys[i]);
+  ts = kept.map((i) => ts[i]);
+  lengths = kept.map((i) => lengths[i]);
+  const count = kept.length;
 
   const words = new Uint32Array(count * WORDS_PER_POINT);
   const floats = new Float32Array(words.buffer);
@@ -160,6 +174,54 @@ export function buildInkGeometry(
   }
 
   return { words, count, chunkBounds, length: total };
+}
+
+/** The points a stroke can't do without: every quad saved is one the GPU
+ * doesn't draw, every frame the stroke moves. The tapered ends keep all of
+ * theirs, since width runs straight between points too. */
+function straighten(
+  xs: readonly number[],
+  ys: readonly number[],
+  ts: readonly number[],
+  lengths: readonly number[],
+): number[] {
+  const last = xs.length - 1;
+  if (last < 0) return [];
+  const total = lengths[last];
+  const isStraight = (from: number, to: number) => {
+    const dx = xs[to] - xs[from];
+    const dy = ys[to] - ys[from];
+    const length = Math.hypot(dx, dy);
+    if (length === 0) return false;
+    for (let i = from + 1; i < to; i++) {
+      const x = xs[i] - xs[from];
+      const y = ys[i] - ys[from];
+      const off = Math.abs(x * dy - y * dx) / length;
+      const along = (x * dx + y * dy) / length;
+      const expected = (length * (ts[i] - ts[from])) / (ts[to] - ts[from]);
+      if (off > STRAIGHT_PX || Math.abs(along - expected) > TIP_DRIFT_PX) {
+        return false;
+      }
+    }
+    return true;
+  };
+  const kept = [0];
+  let from = 0;
+  while (from < last) {
+    let to = from + 1;
+    while (
+      to < last &&
+      to - from < MAX_MERGED &&
+      lengths[from] >= TAPER_PX &&
+      total - lengths[to + 1] >= TAPER_PX &&
+      isStraight(from, to + 1)
+    ) {
+      to++;
+    }
+    kept.push(to);
+    from = to;
+  }
+  return kept;
 }
 
 /**

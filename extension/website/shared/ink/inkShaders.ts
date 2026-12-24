@@ -29,12 +29,23 @@ flat out vec4 vSegment;
 flat out vec4 vRadii;   // start radius, end radius, plate growth, textured
 flat out vec4 vInk;     // color, opacity
 flat out vec4 vPlate;   // color, opacity
+flat out vec4 vJoins;   // directions of the segments before and after, 0: none
 flat out int vPhase;
 out vec2 vPage;
 
 uvec4 pointAt(int i) { return texelFetch(uPoints, ivec2(i % ${POINTS_WIDTH}, i / ${POINTS_WIDTH}), 0); }
 vec4 slotTexel(int slot, int k) {
   return texelFetch(uTable, ivec2((slot % ${SLOTS_PER_ROW}) * ${TEXELS_PER_SLOT} + k, slot / ${SLOTS_PER_ROW}), 0);
+}
+
+// Which way the stroke runs in the segment past the end, or 0 when there is none
+// or it doubles back.
+vec2 joining(vec2 end, int first, int beyond, int count, float ahead, vec2 along) {
+  if (beyond < 0 || beyond >= count) return vec2(0.0);
+  vec2 run = (uintBitsToFloat(pointAt(first + beyond).xy) - end) * ahead;
+  float len = length(run);
+  if (len < 1e-6 || dot(run, along) <= 0.0) return vec2(0.0);
+  return run / len;
 }
 
 void main() {
@@ -53,7 +64,7 @@ void main() {
   float order = uLayer == 0 ? extra.z : extra.w;
 
   gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-  vSegment = vec4(0.0); vRadii = vec4(0.0); vInk = vec4(0.0); vPlate = vec4(0.0);
+  vSegment = vec4(0.0); vRadii = vec4(0.0); vInk = vec4(0.0); vPlate = vec4(0.0); vJoins = vec4(0.0);
   vPhase = phase; vPage = vec2(0.0);
   if (segment >= count - 1 || stroke.z <= 0.0) return;
 
@@ -82,14 +93,29 @@ void main() {
   vInk = vec4(ink.rgb, opacity * alphas.x);
   vPlate = vec4(plate.rgb, opacity * alphas.y);
 
-  float reach = max(vRadii.x, vRadii.y) + plate.w + uPx + place.z * 1.5;
+  // The solid phase only fills pixels the ink covers whole.
+  float widest = max(vRadii.x, vRadii.y);
+  float reach = phase == 0 ? widest - 0.5 * uPx : widest + plate.w + uPx;
+  if (reach <= 0.0) return;
+  float wobble = place.z * 1.5;
+  reach += wobble;
   vec2 along = to - from;
   float len = length(along);
   along = len > 1e-6 ? along / len : vec2(1.0, 0.0);
   vec2 across = vec2(-along.y, along.x);
   bool end = corner == 1 || corner == 2 || corner == 4;
   bool far = corner == 2 || corner == 4 || corner == 5;
-  vPage = (end ? to + along * reach : from - along * reach) + across * (far ? reach : -reach);
+  // Only the stroke's own ends need room for a round cap. Where it carries on
+  // into the next segment, the quads just have to meet around the bend.
+  if (len > 1e-6) {
+    if (stroke.x < ta) vJoins.xy = joining(pa, first, segment - 1, count, -1.0, along);
+    if (stroke.y > tb) vJoins.zw = joining(pb, first, segment + 2, count, 1.0, along);
+  }
+  vec2 join = end ? vJoins.zw : vJoins.xy;
+  float past = join == vec2(0.0)
+    ? reach
+    : min(reach, reach * abs(dot(join, across)) + uPx + wobble);
+  vPage = (end ? to + along * past : from - along * past) + across * (far ? reach : -reach);
   vec2 ndc = (vPage - uView.xy) / uView.zw * 2.0 - 1.0;
   // Higher order is nearer. The step is well above the depth buffer's own.
   gl_Position = vec4(ndc.x, -ndc.y, 1.0 - (order + 1.0) * ${2 ** -21}, 1.0);
@@ -103,6 +129,7 @@ flat in vec4 vSegment;
 flat in vec4 vRadii;
 flat in vec4 vInk;
 flat in vec4 vPlate;
+flat in vec4 vJoins;
 flat in int vPhase;
 in vec2 vPage;
 out vec4 outColor;
@@ -132,19 +159,24 @@ void main() {
   }
   vec2 along = vSegment.zw - vSegment.xy;
   vec2 offset = page - vSegment.xy;
+  if (vPhase > 0) {
+    // Past a joint the edge belongs to the next segment, which is nearer.
+    float slack = 0.02 * uPx;
+    vec2 beyond = page - vSegment.zw;
+    if (dot(offset, along) < 0.0 && dot(offset, vJoins.xy) < -slack) discard;
+    if (dot(beyond, along) > 0.0 && dot(beyond, vJoins.zw) > slack) discard;
+  }
   float h = clamp(dot(offset, along) / max(dot(along, along), 1e-9), 0.0, 1.0);
   float radius = mix(vRadii.x, vRadii.y, h);
   float edge = radius - length(offset - along * h);
   // A stroke thinner than a pixel covers only part of it.
   float ink = clamp(edge / uPx + 0.5, 0.0, 1.0) * min(1.0, 2.0 * radius / uPx);
   float solid = clamp(edge / uPx + 0.5, 0.0, 1.0);
-  if (vPhase == 0) {
-    if (solid < 1.0) discard;
-  } else if (vPhase == 1) {
-    if (solid <= 0.0 || solid >= 1.0) discard;
-  } else {
-    if (solid > 0.0 || vRadii.z <= 0.0) discard;
-  }
+  // Later phases leave alone what earlier ones drew because of its depth, so
+  // they only turn away pixels that are too far out, never ones too far in: the
+  // two could round differently and leave a pixel to neither.
+  if (vPhase == 0 && solid < 1.0) discard;
+  if (vPhase == 1 && solid <= 0.0) discard;
   float inkA = ink * vInk.a;
   float plateA = vRadii.z > 0.0
     ? clamp((edge + vRadii.z) / uPx + 0.5, 0.0, 1.0) * vPlate.a * (1.0 - inkA)

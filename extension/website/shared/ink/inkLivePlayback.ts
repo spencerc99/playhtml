@@ -28,6 +28,10 @@ const DIM_FADE_MS = 1200;
 const RECENT_MS = 60_000;
 const MAX_RECENT = 60;
 const SINK_MS = 8000;
+/** With more than this many sinking at once they go faster, down to a second
+ * each, so a crowd never leaves thousands of strokes to redraw every frame. */
+const EASY_SINKING = 150;
+const MIN_SINK_MS = 1000;
 const TAPER_MS = 400;
 
 /** One stretch of a person's trail. Coming back after a rest starts another. */
@@ -38,6 +42,8 @@ interface Segment {
   to: number;
   settledAt: number | null;
   sinksAt: number;
+  /** How far it has sunk toward the resting ink, 0 to 1. */
+  sunk: number;
 }
 
 interface LiveEntry {
@@ -74,14 +80,13 @@ interface LiveFrameOptions {
   }) => void;
 }
 
-/** How visible a stretch is, some ms after it finished and began to sink. */
+/** How visible a stretch is, some ms after it finished and part way sunk. */
 export function settledOpacity(
   sinceSettled: number,
-  sinceSinking: number,
+  sunk: number,
   resting: number,
 ): number {
   const dimmed = Math.min(1, Math.max(0, sinceSettled / DIM_FADE_MS));
-  const sunk = Math.min(1, Math.max(0, sinceSinking / SINK_MS));
   const recent = 1 - (1 - COMPLETED_OPACITY) * dimmed;
   return recent + (resting - recent) * sunk;
 }
@@ -98,6 +103,8 @@ export class InkLivePlayback {
   private restedInk = 0;
   private pageArea = 0;
   private strokesStarted = 0;
+  private sinking = 0;
+  private lastClockMs: number | null = null;
 
   constructor(
     private readonly ink: InkCanvas,
@@ -168,10 +175,17 @@ export class InkLivePlayback {
     const finished: string[] = [];
     this.heads.length = 0;
     this.cursors.length = 0;
+    const sinkMs = Math.max(
+      MIN_SINK_MS,
+      SINK_MS * Math.min(1, EASY_SINKING / Math.max(1, this.sinking)),
+    );
+    const sinkStep = (clockMs - (this.lastClockMs ?? clockMs)) / sinkMs;
+    this.lastClockMs = clockMs;
+    this.sinking = 0;
 
     for (const [id, entry] of this.entries) {
       const tracing = this.advance(entry, clockMs);
-      this.drawSegments(entry, clockMs);
+      this.drawSegments(entry, clockMs, sinkStep);
       if (tracing) this.addHead(id, entry);
       if (showClicks) this.openClicks(entry, clockMs, onClick);
       if (entry.segments.length === 0) {
@@ -228,6 +242,7 @@ export class InkLivePlayback {
       to: variedPoints.length - 1,
       settledAt: null,
       sinksAt: Infinity,
+      sunk: 0,
     });
   }
 
@@ -298,12 +313,16 @@ export class InkLivePlayback {
     if (this.recent.length > MAX_RECENT) this.recent.shift()!.sinksAt = clockMs;
   }
 
-  private drawSegments(entry: LiveEntry, clockMs: number): void {
+  private drawSegments(
+    entry: LiveEntry,
+    clockMs: number,
+    sinkStep: number,
+  ): void {
     const { trailOpacity } = this.settings;
     const last = entry.trail.variedPoints.length - 1;
     const resting = this.restingOpacity;
     entry.segments = entry.segments.filter((segment) => {
-      const { slot, from, to, settledAt, sinksAt } = segment;
+      const { slot, from, to, settledAt } = segment;
       if (settledAt === null) {
         this.ink.drawActiveStroke(slot, {
           to: Math.min(1, (entry.progress * last - from) / (to - from)),
@@ -312,7 +331,11 @@ export class InkLivePlayback {
         });
         return true;
       }
-      if (clockMs - sinksAt >= SINK_MS) {
+      if (clockMs > segment.sinksAt) {
+        segment.sunk += sinkStep;
+        this.sinking++;
+      }
+      if (segment.sunk >= 1) {
         this.ink.rest(slot, resting * trailOpacity, true);
         this.restedInk += this.ink.strokeArea(slot);
         return false;
@@ -321,7 +344,7 @@ export class InkLivePlayback {
       this.ink.drawStroke(slot, {
         to: 1,
         opacity:
-          settledOpacity(since, clockMs - sinksAt, resting) * trailOpacity,
+          settledOpacity(since, segment.sunk, resting) * trailOpacity,
         endTaper: Math.min(1, since / TAPER_MS),
       });
       return true;

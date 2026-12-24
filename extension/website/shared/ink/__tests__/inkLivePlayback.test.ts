@@ -137,4 +137,13 @@ describe("InkLivePlayback", () => {
     play(SETTLE_MS + 30_100, LONG_AFTER);
     expect(ink.rested.size).toBe(80);
   });
+
+  it("sinks a crowd's trails faster, so few are left to redraw", () => {
+    const crowd = Array.from({ length: 1000 }, (_, i) => makeTrail(`c${i}`, 5));
+    playback.setTrails(crowd, 0);
+    play(0, SETTLE_MS + 5000);
+    // The newest stay half visible for their minute; the rest are ink by now.
+    expect(ink.rested.size).toBeGreaterThan(900);
+    expect(ink.drawn.length).toBeLessThan(100);
+  });
 });
