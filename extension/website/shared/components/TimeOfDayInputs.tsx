@@ -14,7 +14,7 @@ const inputStyle: React.CSSProperties = {
   padding: "1px 3px",
   border: "1px solid color-mix(in srgb, var(--wwo-ink, #3d3833) 25%, transparent)",
   borderRadius: 3,
-  background: "rgba(255,255,255,0.6)",
+  background: "var(--wwo-raised, rgba(255,255,255,0.6))",
   color: TEXT,
 };
 

@@ -395,17 +395,17 @@ const LIGHTBOX_STYLES = `
     gap: 8px;
     margin-top: 18px;
     padding-top: 14px;
-    border-top: 1px solid rgba(61, 56, 51, 0.14);
+    border-top: 1px solid var(--wwo-border, rgba(61, 56, 51, 0.14));
   }
 
   .scrap-lightbox__action {
     display: inline-flex;
     align-items: center;
     padding: 7px 14px;
-    border: 1px solid #4a9a8a;
+    border: 1px solid var(--wwo-accent-teal, #4a9a8a);
     border-radius: 3px;
-    background: #4a9a8a;
-    color: #faf7f2;
+    background: var(--wwo-accent-teal, #4a9a8a);
+    color: var(--wwo-on-fill, #faf7f2);
     font-family: "Martian Mono", monospace;
     font-size: 10px;
     text-decoration: none;
@@ -414,8 +414,8 @@ const LIGHTBOX_STYLES = `
 
   .scrap-lightbox__action:hover,
   .scrap-lightbox__action:focus-visible {
-    background: #3d8375;
-    box-shadow: 0 5px 12px rgba(61, 56, 51, 0.18);
+    background: var(--wwo-teal-text, #3d8375);
+    box-shadow: 0 5px 12px var(--wwo-shadow, rgba(61, 56, 51, 0.18));
   }
 
   .scrap-lightbox__delete {
@@ -423,7 +423,7 @@ const LIGHTBOX_STYLES = `
     padding: 0;
     border: 0;
     background: none;
-    color: #a39b92;
+    color: var(--wwo-text-muted, #a39b92);
     font-family: "Martian Mono", monospace;
     font-size: 10px;
     cursor: pointer;
@@ -431,18 +431,18 @@ const LIGHTBOX_STYLES = `
 
   .scrap-lightbox__delete:hover,
   .scrap-lightbox__delete:focus-visible {
-    color: #3d3833;
+    color: var(--wwo-text, #3d3833);
     text-decoration: underline;
     outline: none;
   }
 
   .scrap-lightbox__delete--confirm {
-    color: #a8553f;
+    color: var(--wwo-danger-text, #a8553f);
   }
 
   .scrap-lightbox__delete--confirm:hover,
   .scrap-lightbox__delete--confirm:focus-visible {
-    color: #91462f;
+    color: var(--wwo-danger-strong, #91462f);
   }
 
   .scrap-lightbox__delete:disabled {
@@ -456,7 +456,7 @@ const LIGHTBOX_STYLES = `
     flex-wrap: wrap;
     align-items: baseline;
     gap: 8px;
-    color: #827a72;
+    color: var(--wwo-text-muted, #827a72);
     font-family: "Martian Mono", monospace;
     font-size: 10px;
   }
@@ -468,12 +468,12 @@ const LIGHTBOX_STYLES = `
     width: 34px;
     height: 34px;
     padding: 0;
-    border: 1px solid rgba(61, 56, 51, 0.2);
+    border: 1px solid var(--wwo-border-strong, rgba(61, 56, 51, 0.2));
     border-radius: 50%;
     z-index: 3;
-    background: #faf7f2;
-    box-shadow: 0 3px 10px rgba(61, 56, 51, 0.12);
-    color: #3d3833;
+    background: var(--wwo-raised, #faf7f2);
+    box-shadow: 0 3px 10px var(--wwo-shadow, rgba(61, 56, 51, 0.12));
+    color: var(--wwo-text, #3d3833);
     cursor: pointer;
     font-family: "Atkinson Hyperlegible", system-ui, sans-serif;
     font-size: 17px;
@@ -482,8 +482,8 @@ const LIGHTBOX_STYLES = `
 
   .scrap-lightbox__close:hover,
   .scrap-lightbox__close:focus-visible {
-    border-color: #c4724e;
-    color: #c4724e;
+    border-color: var(--wwo-accent-rust, #c4724e);
+    color: var(--wwo-accent-rust, #c4724e);
   }
 
   .scrap-lightbox__step {
@@ -493,10 +493,10 @@ const LIGHTBOX_STYLES = `
     width: 34px;
     height: 34px;
     padding: 0;
-    border: 1px solid rgba(61, 56, 51, 0.16);
+    border: 1px solid var(--wwo-border-strong, rgba(61, 56, 51, 0.16));
     border-radius: 50%;
-    background: rgba(245, 240, 232, 0.9);
-    color: #3d3833;
+    background: var(--wwo-raised, rgba(245, 240, 232, 0.9));
+    color: var(--wwo-text, #3d3833);
     cursor: pointer;
     font-family: "Atkinson Hyperlegible", system-ui, sans-serif;
     font-size: 15px;
@@ -514,8 +514,8 @@ const LIGHTBOX_STYLES = `
 
   .scrap-lightbox__step:hover,
   .scrap-lightbox__step:focus-visible {
-    border-color: #4a9a8a;
-    color: #4a9a8a;
+    border-color: var(--wwo-accent-teal, #4a9a8a);
+    color: var(--wwo-accent-teal, #4a9a8a);
   }
 
   @media (max-width: 720px) {

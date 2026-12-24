@@ -20,16 +20,16 @@ import { DAY_GRID_WIDTH, DayGrid } from "./DayGrid";
 import { TimeOfDayInputs } from "./TimeOfDayInputs";
 
 const ACCENT_TEAL = "var(--wwo-accent-teal, #4a9a8a)";
-const ACCENT_TEAL_TEXT = "#2f6f62";
+const ACCENT_TEAL_TEXT = "var(--wwo-teal-text, #2f6f62)";
 const TEXT = "var(--wwo-text, #3d3833)";
 const TEXT_MUTED = "color-mix(in srgb, var(--wwo-ink, #3d3833) 68%, transparent)";
 const MONO = "'Martian Mono', monospace";
 
-/** Each quarter of the day's color in the strip, night through evening. */
+/** Each quarter of the day's color in the strip, the same in light and dark. */
 const QUARTER_COLORS: Record<string, { rgb: string; ink: string }> = {
   night: { rgb: "64,82,140", ink: "#faf7f2" },
-  morning: { rgb: "212,184,92", ink: TEXT },
-  afternoon: { rgb: "226,150,78", ink: TEXT },
+  morning: { rgb: "212,184,92", ink: "#3d3833" },
+  afternoon: { rgb: "226,150,78", ink: "#3d3833" },
   evening: { rgb: "170,86,70", ink: "#faf7f2" },
 };
 
@@ -278,7 +278,7 @@ export const WhenPanel: React.FC<WhenPanelProps> = ({
                   borderRight: "1px solid color-mix(in srgb, var(--wwo-bg, #faf9f6) 70%, transparent)",
                   background: `rgba(${color.rgb},${on ? 0.95 : dim ? 0.22 : 0.5})`,
                   boxShadow: on
-                    ? `inset 0 0 0 2px ${ACCENT_TEAL_TEXT}`
+                    ? "inset 0 0 0 2px #2f6f62"
                     : "none",
                   cursor: "pointer",
                   display: "flex",
