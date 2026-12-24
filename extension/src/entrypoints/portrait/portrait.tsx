@@ -201,7 +201,9 @@ const PortraitPage = () => {
 
     // Day-filtered: use GET_SCREEN_TIME result for accurate per-day stats
     if (selectedDays && dayScreenTime) {
-      const uniqueUrls = new Set<string>();
+      // Events hold only the types the canvas draws, so a page read without
+      // moving the cursor is known from its visit alone.
+      const uniqueUrls = new Set(dayScreenTime.sessions.map(({ url }) => url));
       for (const evt of events) {
         if (evt.meta?.url) uniqueUrls.add(evt.meta.url);
       }
