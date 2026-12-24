@@ -122,7 +122,9 @@ export default defineContentScript({
             });
           }
 
-          // Initialize extension features
+          // Initialize extension features. From here on a bfcache restore can
+          // redo this setup.
+          this.isInitialized = true;
           void this.startCollaboration();
 
           if (await isFeatureEnabled("PAGE_COLLECTION")) {
@@ -132,8 +134,6 @@ export default defineContentScript({
             // Set up collection detection for can-collect elements
             this.setupCollectionDetection();
           }
-
-          this.isInitialized = true;
         } catch (error) {
           console.error("Failed to initialize PlayHTML Extension:", error);
         }

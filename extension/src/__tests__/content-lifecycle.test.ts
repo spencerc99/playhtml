@@ -181,6 +181,91 @@ describe("content page-lifecycle wiring", () => {
     }
   });
 
+  describe("page-wide social features", () => {
+    let live = 0;
+    let connecting = 0;
+    let connect: () => void;
+    let listeners: AbortController;
+
+    beforeEach(() => {
+      // Take this page's window listeners off again afterwards, so an earlier
+      // page does not come back to life on the next test's pageshow.
+      listeners = new AbortController();
+      const addListener = window.addEventListener.bind(window);
+      vi.spyOn(window, "addEventListener").mockImplementation(
+        (type: string, listener: any, options?: any) =>
+          addListener(type, listener, {
+            ...(typeof options === "object" ? options : { capture: options }),
+            signal: listeners.signal,
+          }),
+      );
+      live = 0;
+      connecting = 0;
+      const connected = new Promise<void>((resolve) => {
+        connect = resolve;
+      });
+      delete document.documentElement.dataset.playhtml;
+      vi.useFakeTimers();
+      vi.doMock("playhtml", () => ({
+        playhtml: {
+          init: () => {
+            connecting += 1;
+            return connected;
+          },
+        },
+      }));
+      vi.doMock("../features/global", () => ({
+        anyGlobalFeatureActive: async () => true,
+        initGlobalFeatures: async () => {
+          live += 1;
+          return () => {
+            live -= 1;
+          };
+        },
+      }));
+    });
+
+    afterEach(() => {
+      listeners.abort();
+      vi.doUnmock("playhtml");
+      vi.doUnmock("../features/global");
+      vi.useRealTimers();
+    });
+
+    async function openPage() {
+      const contentScript = (await import("../entrypoints/content"))
+        .default as { main: () => void };
+      contentScript.main();
+    }
+
+    it("stay when the page is not left after beforeunload", async () => {
+      connect();
+      await openPage();
+      await vi.waitFor(() => expect(live).toBe(1), { timeout: 5000 });
+
+      window.dispatchEvent(new Event("beforeunload"));
+
+      expect(live).toBe(1);
+    });
+
+    it("exist once when the page is left and restored during setup", async () => {
+      await openPage();
+      await vi.waitFor(() => expect(connecting).toBe(1), { timeout: 5000 });
+
+      window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+      // Give a second setup running alongside the first the chance to start.
+      await vi
+        .waitFor(() => expect(connecting).toBe(2), { timeout: 1000 })
+        .catch(() => {});
+      connect();
+      await vi.waitFor(() => expect(live).toBeGreaterThan(0));
+      await vi.advanceTimersByTimeAsync(100);
+
+      expect(live).toBe(1);
+    });
+  });
+
   it("answers the background's same-document navigation message", async () => {
     const contentScript = (await import("../entrypoints/content"))
       .default as { main: () => void };
