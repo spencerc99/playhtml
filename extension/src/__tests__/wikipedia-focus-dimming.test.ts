@@ -47,6 +47,7 @@ async function setup() {
   const cleanup = await initWikipedia({
     createPageData: () => channel,
     createPresenceRoom: undefined,
+    savedData: Promise.resolve(),
     presence,
     playerColor: "#4a9a8a",
     cursorClient: {

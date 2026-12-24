@@ -15,6 +15,23 @@ function socketForRoomIncludingClosed(room: string) {
 }
 
 describe("createPresenceRoom over the transport", () => {
+  it("works before the page's saved data has loaded", async () => {
+    await resetPlayHTML();
+    expect(() => playhtml.createPresenceRoom("lobby")).toThrow(/before init/);
+    (globalThis as any).PLAYHTML_TEST_DISABLE_AUTO_SYNC = true;
+    try {
+      void playhtml.init({ cursors: { enabled: false } });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(playhtml.isLoading).toBe(true);
+      const room = playhtml.createPresenceRoom("lobby");
+      room.people.setMyPresence("page", { url: "/a" });
+      expect(room.people.me.presence.page).toEqual({ url: "/a" });
+      room.destroy();
+    } finally {
+      (globalThis as any).PLAYHTML_TEST_DISABLE_AUTO_SYNC = false;
+    }
+  });
+
   beforeEach(async () => {
     document.body.innerHTML = "";
     (globalThis as any).PLAYHTML_TEST_PROVIDERS = [];

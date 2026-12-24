@@ -28,3 +28,5 @@ extension/website/public/changelog/media/ and reference them here:
 - A new cursor color now shows right away on Wikipedia articles you already have open.
 - Wikipedia chat no longer loses messages when you send two quickly or your connection drops for a moment.
 - Wikipedia chat keeps what you were typing when you minimize it, and works with Japanese, Chinese, and Korean keyboards.
+- Wikipedia chat messages now pop up even when the person who sent them has been still for a while or just arrived. If their cursor isn't showing, the message appears above the people count with their name.
+- The people count, chat, and following on Wikipedia keep working when the rest of a page's shared data can't load, and no longer take a while to show up on your first visit.

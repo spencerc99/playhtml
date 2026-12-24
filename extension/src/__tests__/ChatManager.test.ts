@@ -152,6 +152,32 @@ describe("ChatManager", () => {
     mgr.destroy();
   });
 
+  it("receives and sends messages while my chat name is still on its way", () => {
+    vi.mocked(browser.runtime.sendMessage).mockImplementation(
+      () => new Promise(() => {}),
+    );
+    const fake = makeFakePresence();
+    const mgr = new ChatManager(fake.api, "Octopus");
+    void mgr.init();
+    mgr.send("hello");
+    expect((fake.getLastSent() as any).text).toBe("hello");
+    fake.emit(
+      new Map([
+        [
+          "peer-1",
+          peerView("peer-1", "#1144ff", {
+            id: "m1",
+            text: "hi",
+            ts: Date.now(),
+            name: "Ada",
+          }),
+        ],
+      ]),
+    );
+    expect(mgr.getState().messages.map((m) => m.text)).toEqual(["hello", "hi"]);
+    mgr.destroy();
+  });
+
   it("send broadcasts via setMyPresence and appends locally", async () => {
     const fake = makeFakePresence();
     const mgr = new ChatManager(fake.api, "Octopus");

@@ -278,6 +278,13 @@ export function isPlainPrimaryClick(
   );
 }
 
+interface ChatEcho {
+  pid: string;
+  text: string;
+  name: string;
+  view: unknown;
+}
+
 /**
  * Returns a filter over chat presence batches that yields each message id
  * once, like ChatManager: the first (subscribe-time replay) batch only records
@@ -286,14 +293,14 @@ export function isPlainPrimaryClick(
  */
 export function createChatEchoTracker(): (
   presences: Map<string, unknown>,
-) => Array<{ pid: string; text: string; view: unknown }> {
+) => ChatEcho[] {
   const echoedIds = new Set<string>();
   const isFromBeforeArrival = createArrivalCheck();
   let seeded = false;
   return (presences) => {
     const seeding = !seeded;
     seeded = true;
-    const echoes: Array<{ pid: string; text: string; view: unknown }> = [];
+    const echoes: ChatEcho[] = [];
     presences.forEach((view, pid) => {
       const raw = (view as Record<string, unknown> | null)?.chat;
       if (!raw || typeof raw !== "object") return;
@@ -308,7 +315,9 @@ export function createChatEchoTracker(): (
       if (echoedIds.has(message.id)) return;
       echoedIds.add(message.id);
       if (seeding || isFromBeforeArrival(message.ts)) return;
-      echoes.push({ pid, text: message.text, view });
+      const name =
+        typeof message.name === "string" ? message.name : "Anonymous";
+      echoes.push({ pid, text: message.text, name, view });
     });
     return echoes;
   };
@@ -322,11 +331,21 @@ export async function initWikipedia(deps: CustomSiteDeps): Promise<() => void> {
     deps.presence.getMyIdentity().playerStyle.colorPalette[0] ??
     deps.playerColor;
 
-  // Link glow
+  // Link glow shows clicks from the page's saved data, so it waits for that.
+  // Everything after it works without, even when the data never loads.
   const { LinkGlowManager } = await import("../features/LinkGlowManager");
   const glowManager = new LinkGlowManager(playerColor, deps.createPageData);
-  glowManager.init();
-  cleanups.push(() => glowManager.destroy());
+  let left = false;
+  deps.savedData.then(
+    () => {
+      if (!left) glowManager.init();
+    },
+    () => {},
+  );
+  cleanups.push(() => {
+    left = true;
+    glowManager.destroy();
+  });
 
   // Domain-wide lobby for cross-page awareness
   let lobbyPresence = deps.presence; // fallback to page presence if lobby unavailable
@@ -458,7 +477,7 @@ export async function initWikipedia(deps: CustomSiteDeps): Promise<() => void> {
     articleTitle,
     currentWikipediaArticleName(),
   );
-  await chatManager.init();
+  void chatManager.init();
 
   // Ambient presence count + jump-to-someone + chat toggle
   const { PresenceCountPill } = await import("../features/PresenceCountPill");
@@ -550,13 +569,20 @@ export async function initWikipedia(deps: CustomSiteDeps): Promise<() => void> {
 
   // Cursor-anchored echo bubble for each message
   if (deps.cursorClient) {
-    const echoRenderer = new ChatEchoRenderer(deps.cursorClient);
+    // The corner is where the open chat panel sits, which already has the message.
+    const echoRenderer = new ChatEchoRenderer(
+      deps.cursorClient,
+      (pid) =>
+        !chatManager.getState().isOpen &&
+        pid !== deps.presence.getMyIdentity().publicKey,
+    );
     const takeNewEchoes = createChatEchoTracker();
     const unsubEcho = deps.presence.onPresenceChange("chat", (presences) => {
-      for (const { pid, text, view } of takeNewEchoes(presences)) {
+      for (const { pid, text, name, view } of takeNewEchoes(presences)) {
         const color =
-          (view as any).playerIdentity?.playerStyle?.colorPalette?.[0] ?? "#c4724e";
-        echoRenderer.setEcho(pid, text, color);
+          (view as any).playerIdentity?.playerStyle?.colorPalette?.[0] ??
+          "#c4724e";
+        echoRenderer.setEcho(pid, text, color, name);
       }
     });
     cleanups.push(unsubEcho);

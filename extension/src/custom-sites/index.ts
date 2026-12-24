@@ -8,6 +8,8 @@ import { canonicalWikipediaPath } from "./wikipedia-path";
 export interface CustomSiteDeps {
   createPageData: <T>(name: string, defaultValue: T) => PageDataChannel<T>;
   createPresenceRoom: (name: string) => PresenceRoom;
+  /** Resolves once the page's saved data is here, which createPageData needs. */
+  savedData: Promise<unknown>;
   presence: PresenceAPI;
   cursorClient: any;
   playerColor: string;

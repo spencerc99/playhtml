@@ -118,17 +118,28 @@ export class ChatManager {
     };
   }
 
+  /**
+   * Chat works as soon as this is called. The promise settles once my chat name
+   * is known, which on a first visit takes a request to Wikipedia.
+   */
   async init(): Promise<void> {
     let handleChanged = false;
     this.unsubHandle = onHandleChange((nextHandle) => {
       handleChanged = true;
       if (nextHandle !== this.state.handle) this.setState({ handle: nextHandle });
     });
-    const handle = await getOrCreateHandle();
-    if (!handleChanged) this.setState({ handle });
-    this.unsubPresence = this.presence.onPresenceChange(CHAT_CHANNEL, (presences) => {
-      this.onPresences(presences);
-    });
+    this.unsubPresence = this.presence.onPresenceChange(
+      CHAT_CHANNEL,
+      (presences) => {
+        this.onPresences(presences);
+      },
+    );
+    try {
+      const handle = await getOrCreateHandle();
+      if (!handleChanged) this.setState({ handle });
+    } catch (error) {
+      console.warn("[ChatManager] Could not get a chat name:", error);
+    }
   }
 
   destroy(): void {

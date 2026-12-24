@@ -51,6 +51,7 @@ describe("Wikipedia chat shortcut", () => {
         destroy: () => {},
       })) as any,
       createPresenceRoom: undefined as any,
+      savedData: Promise.resolve(),
       cursorClient: null,
       playerColor: "#4a9a8a",
     });
