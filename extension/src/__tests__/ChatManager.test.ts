@@ -190,14 +190,64 @@ describe("ChatManager", () => {
     mgr.destroy();
   });
 
-  it("send throttles to 1 per 500ms", async () => {
+  it("sends messages typed faster than the throttle together", async () => {
     const fake = makeFakePresence();
     const mgr = new ChatManager(fake.api, "Octopus");
     await mgr.init();
-    expect(mgr.send("one")).toBe(true);
-    expect(mgr.send("two")).toBe(false);
+    expect(mgr.send("yes")).toBe(true);
+    expect(mgr.send("ok")).toBe(true);
+    expect((fake.getLastSent() as any).text).toBe("yes");
     vi.advanceTimersByTime(500);
-    expect(mgr.send("three")).toBe(true);
+    const sent = fake.getLastSent() as any;
+    expect(sent.text).toBe("ok");
+    expect(sent.earlier.map((m: any) => m.text)).toEqual(["yes"]);
+    expect(mgr.getState().messages.map((m) => m.text)).toEqual(["yes", "ok"]);
+    mgr.destroy();
+  });
+
+  it("shows messages missed while disconnected, in order and once", async () => {
+    const fake = makeFakePresence();
+    const mgr = new ChatManager(fake.api, "Octopus");
+    await mgr.init();
+    const msg = (n: number) => ({ id: `m${n}`, text: `line ${n}`, ts: n, name: "Peer" });
+    const holds = (chat: unknown) =>
+      fake.emit(new Map([["peer-pk", peerView("peer-pk", "#4a9a8a", chat)]]));
+
+    holds(msg(1));
+    holds({ ...msg(4), earlier: [msg(1), msg(2), msg(3)] });
+    expect(mgr.getState().messages.map((m) => m.text)).toEqual([
+      "line 1",
+      "line 2",
+      "line 3",
+      "line 4",
+    ]);
+    expect(mgr.getState().messages[3]).not.toHaveProperty("earlier");
+    mgr.destroy();
+  });
+
+  it("does not show a late joiner the earlier messages either", async () => {
+    const old = { id: "m2", text: "two", ts: 2, name: "P", earlier: [{ id: "m1", text: "one", ts: 1, name: "P" }] };
+    const fake = makeFakePresence(new Map([["p", peerView("p", "#aaa", old)]]));
+    const mgr = new ChatManager(fake.api, "Octopus");
+    await mgr.init();
+    fake.emit(new Map([["p", peerView("p", "#aaa", { id: "m3", text: "three", ts: 3, name: "P", earlier: [old.earlier[0], { ...old, earlier: undefined }] })]]));
+    expect(mgr.getState().messages.map((m) => m.text)).toEqual(["three"]);
+    mgr.destroy();
+  });
+
+  it("keeps the broadcast under the presence size limit", async () => {
+    const fake = makeFakePresence();
+    const mgr = new ChatManager(fake.api, "Octopus");
+    await mgr.init();
+    for (let i = 0; i < 8; i++) {
+      mgr.send("日".repeat(400));
+      vi.advanceTimersByTime(500);
+    }
+    const bytes = new TextEncoder().encode(
+      JSON.stringify({ at: Date.now(), value: fake.getLastSent() }),
+    ).byteLength;
+    expect(bytes).toBeLessThanOrEqual(4096);
+    expect((fake.getLastSent() as any).earlier.length).toBeGreaterThan(0);
     mgr.destroy();
   });
 

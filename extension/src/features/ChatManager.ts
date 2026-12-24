@@ -9,6 +9,8 @@ const CHAT_CHANNEL = "chat";
 const MAX_MESSAGE_LENGTH = 400;
 const SEND_THROTTLE_MS = 500;
 const RING_BUFFER_SIZE = 50;
+// Room for the earlier messages inside the 4096-byte cap on a presence value.
+const MAX_BROADCAST_BYTES = 3_800;
 
 export type ChatMessageBroadcast = {
   id: string;
@@ -16,6 +18,13 @@ export type ChatMessageBroadcast = {
   ts: number;
   name: string;
 };
+
+/**
+ * What the chat channel holds: the sender's latest message, plus the ones just
+ * before it, oldest first. Presence keeps only the last value, so someone who
+ * was disconnected for a moment gets the messages they missed from `earlier`.
+ */
+type ChatBroadcast = ChatMessageBroadcast & { earlier?: ChatMessageBroadcast[] };
 
 export type ChatMessageView = ChatMessageBroadcast & {
   pid: string;
@@ -53,12 +62,26 @@ function isChatMessage(v: unknown): v is ChatMessageBroadcast {
   );
 }
 
+/** Every message a presence value carries, oldest first. */
+function messagesIn(v: unknown): ChatMessageBroadcast[] {
+  if (!isChatMessage(v)) return [];
+  const { earlier, ...latest } = v as ChatBroadcast;
+  return [...(Array.isArray(earlier) ? earlier.filter(isChatMessage) : []), latest];
+}
+
+function byteLength(v: unknown): number {
+  return new TextEncoder().encode(JSON.stringify(v)).byteLength;
+}
+
 export class ChatManager {
   private state: ChatManagerState;
   private listeners = new Set<Listener>();
   private unsubPresence: (() => void) | null = null;
   private unsubHandle: (() => void) | null = null;
-  private lastSendAt = 0;
+  private lastPublishAt = 0;
+  private publishTimer: ReturnType<typeof setTimeout> | null = null;
+  // My messages carried by the next broadcast, oldest first.
+  private sent: ChatMessageBroadcast[] = [];
   private seenIds = new Set<string>();
   // onPresenceChange replays the current snapshot on subscribe. We intentionally
   // do NOT seed the panel from it: presence holds only each peer's latest
@@ -101,6 +124,7 @@ export class ChatManager {
   }
 
   destroy(): void {
+    if (this.publishTimer !== null) this.publish();
     this.unsubPresence?.();
     this.unsubPresence = null;
     this.unsubHandle?.();
@@ -128,8 +152,6 @@ export class ChatManager {
       return false;
     }
     const now = Date.now();
-    if (now - this.lastSendAt < SEND_THROTTLE_MS) return false;
-    this.lastSendAt = now;
     const id =
       typeof crypto !== "undefined" && "randomUUID" in crypto
         ? crypto.randomUUID()
@@ -150,9 +172,27 @@ export class ChatManager {
       color: this.state.myColor,
       isMe: true,
     });
-    this.presence.setMyPresence(CHAT_CHANNEL, msg);
+    this.sent.push(msg);
+    // Messages typed faster than the throttle go out together.
+    if (this.publishTimer === null) {
+      const wait = this.lastPublishAt + SEND_THROTTLE_MS - now;
+      if (wait <= 0) this.publish();
+      else this.publishTimer = setTimeout(() => this.publish(), wait);
+    }
     if (this.state.sendError !== null) this.setState({ sendError: null });
     return true;
+  }
+
+  private publish(): void {
+    if (this.publishTimer !== null) clearTimeout(this.publishTimer);
+    this.publishTimer = null;
+    this.lastPublishAt = Date.now();
+    while (this.sent.length > 1 && byteLength(this.sent) > MAX_BROADCAST_BYTES) {
+      this.sent.shift();
+    }
+    const latest = this.sent[this.sent.length - 1];
+    const broadcast: ChatBroadcast = { ...latest, earlier: this.sent.slice(0, -1) };
+    this.presence.setMyPresence(CHAT_CHANNEL, broadcast);
   }
 
   clearError(): void {
@@ -202,8 +242,9 @@ export class ChatManager {
     if (!this.seededInitialSnapshot) {
       this.seededInitialSnapshot = true;
       presences.forEach((view) => {
-        const raw = (view as Record<string, unknown>)[CHAT_CHANNEL];
-        if (isChatMessage(raw)) this.seenIds.add(raw.id);
+        for (const message of messagesIn((view as Record<string, unknown>)[CHAT_CHANNEL])) {
+          this.seenIds.add(message.id);
+        }
       });
       return;
     }
@@ -211,17 +252,13 @@ export class ChatManager {
     const myPid = this.presence.getMyIdentity().publicKey;
     let unreadFromBatch = false;
     presences.forEach((view, pid) => {
-      const raw = (view as Record<string, unknown>)[CHAT_CHANNEL];
-      if (!isChatMessage(raw)) return;
-      if (this.seenIds.has(raw.id)) return;
-      const isMe = pid === myPid;
-      if (isMe) {
-        this.seenIds.add(raw.id);
-        return;
-      }
+      if (pid === myPid) return;
       const color = view.playerIdentity?.playerStyle?.colorPalette?.[0] ?? "#8a8279";
-      this.appendMessage({ ...raw, pid, color, isMe: false });
-      if (!this.state.isOpen) unreadFromBatch = true;
+      for (const message of messagesIn((view as Record<string, unknown>)[CHAT_CHANNEL])) {
+        if (this.seenIds.has(message.id)) continue;
+        this.appendMessage({ ...message, pid, color, isMe: false });
+        if (!this.state.isOpen) unreadFromBatch = true;
+      }
     });
     if (unreadFromBatch && !this.state.unread) {
       this.setState({ unread: true });
