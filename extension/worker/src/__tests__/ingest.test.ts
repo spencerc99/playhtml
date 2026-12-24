@@ -444,6 +444,25 @@ describe('handleIngest', () => {
     });
   });
 
+  it('stores typing from a password field with its text hidden', async () => {
+    const typed = (id: string, t: string) => ({
+      ...makeNavigationEvent(id),
+      type: 'keyboard',
+      data: { t, event: 'type', sequence: [{ action: 'type', text: 'abc123', timestamp: 0 }] },
+    });
+
+    const res = await handleIngest(
+      makeRequest([typed('keyboard-1', '#password'), typed('keyboard-2', '#notes')]),
+      ENV,
+      CTX,
+    );
+
+    expect(res.status).toBe(200);
+    const [rows] = collectionEvents.upsert.mock.calls[0];
+    expect(rows.map((row: { data: { sequence: { text: string }[] } }) => row.data.sequence[0].text))
+      .toEqual(['\u2588'.repeat(6), 'abc123']);
+  });
+
   it('answers 400, not 500, for an event nested too deeply to clean safely', async () => {
     // Built as text: JSON.stringify itself would overflow on this nesting.
     const levels = 100_000;

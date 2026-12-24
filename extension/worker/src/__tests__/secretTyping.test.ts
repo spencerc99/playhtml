@@ -1,0 +1,117 @@
+// ABOUTME: Tests which typing events have their text hidden by the Worker.
+// ABOUTME: Covers field names, sign-in pages, and what is kept of a hidden event.
+
+import { describe, expect, it } from "vitest";
+import { hideSecretTyping } from "../lib/secretTyping";
+
+const PAGE = "https://example.com/notes";
+
+function typing(t: string | undefined, text = "hello you") {
+  return {
+    x: 0.5,
+    y: 0.5,
+    ...(t === undefined ? {} : { t }),
+    event: "type",
+    sequence: [
+      { action: "type", text, timestamp: 0 },
+      { action: "backspace", deletedCount: 2, timestamp: 300 },
+    ],
+  };
+}
+
+function shownText(t: string | undefined, url: unknown = PAGE): string {
+  const data = hideSecretTyping("keyboard", typing(t), url) as ReturnType<
+    typeof typing
+  >;
+  return data.sequence[0].text!;
+}
+
+describe("hideSecretTyping", () => {
+  it.each([
+    "#password",
+    "#user_pass",
+    "#userPass",
+    ".PasswordInput",
+    "#Passwd",
+    "#new-pwd",
+    "#cvv",
+    "#cardNumber",
+    "#card-number",
+    "#security_code",
+    "#otp",
+    "#mfa-code",
+    ".totp-input",
+    "#one-time-code",
+    "#verificationCode",
+    "#pin",
+  ])("hides everything typed in %s", (selector) => {
+    expect(shownText(selector)).toBe("█".repeat(9));
+  });
+
+  it.each([
+    "#search",
+    ".comment-box",
+    "textarea",
+    "#passenger-name",
+    "#spinner",
+    "#pinned-note",
+    undefined,
+  ])("leaves typing in %s alone", (selector) => {
+    expect(shownText(selector)).toBe("hello you");
+  });
+
+  it.each([
+    "https://example.com/login",
+    "https://example.com/users/sign_in",
+    "https://example.com/sign-up?next=1",
+    "https://login.example.com/",
+    "https://example.com/account/register",
+    "https://example.com/auth/start",
+    "https://example.com/reset-password",
+  ])("hides typing in an unnamed field on %s", (url) => {
+    expect(shownText(".form-control", url)).toBe("█".repeat(9));
+  });
+
+  it.each([
+    "https://www.theregister.com/",
+    "https://example.com/authors/one",
+    "https://example.com/designing",
+    "https://example.com/blog-in-brief",
+    undefined,
+  ])("leaves an ordinary field on %s alone", (url) => {
+    expect(shownText(".form-control", url)).toBe("hello you");
+  });
+
+  it("keeps timing, deletions, and position, and does not change its input", () => {
+    const data = typing("#password");
+    expect(hideSecretTyping("keyboard", data, PAGE)).toEqual({
+      ...data,
+      sequence: [
+        { ...data.sequence[0], text: "█".repeat(9) },
+        data.sequence[1],
+      ],
+    });
+    expect(data.sequence[0].text).toBe("hello you");
+  });
+
+  it("stays fast on a very long field name", () => {
+    const started = performance.now();
+    expect(shownText("verif".repeat(200_000))).toBe("hello you");
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
+  it("returns other events and malformed typing as they are", () => {
+    const click = { event: "click", t: "#password" };
+    expect(hideSecretTyping("cursor", click, PAGE)).toBe(click);
+    for (const data of [null, "text", { t: "#password", sequence: null }]) {
+      expect(hideSecretTyping("keyboard", data, PAGE)).toBe(data);
+    }
+    expect(
+      hideSecretTyping(
+        "keyboard",
+        { t: "#password", sequence: [null, 3, { text: 5 }] },
+        PAGE,
+      ),
+    ).toEqual({ t: "#password", sequence: [null, 3, { text: 5 }] });
+  });
+});
