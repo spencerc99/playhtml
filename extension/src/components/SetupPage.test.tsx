@@ -530,6 +530,40 @@ describe("SetupPage", () => {
     }
   });
 
+  it("completes setup when the subscription request gets no answer", async () => {
+    vi.mocked(fetch).mockImplementationOnce(
+      (_url, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () =>
+            reject(init.signal?.reason),
+          );
+        }),
+    );
+    const abort = new AbortController();
+    const timeout = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockReturnValue(abort.signal);
+    const { container, root } = await renderSetup();
+
+    try {
+      await fillEmail(container, "person@example.com");
+      await click(container, "Get started");
+      await click(container, "Continue");
+      await click(container, "Finish setup");
+      await act(async () => abort.abort());
+
+      await vi.waitFor(() =>
+        expect(browser.storage.local.set).toHaveBeenCalledWith({
+          onboarding_complete: "true",
+          newtab_takeover_enabled: true,
+        }),
+      );
+    } finally {
+      timeout.mockRestore();
+      cleanup(root, container);
+    }
+  });
+
   it("shows direct step navigation only with the dev query parameter", async () => {
     const regular = await renderSetup();
     expect(

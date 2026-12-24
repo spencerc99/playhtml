@@ -80,9 +80,9 @@ export async function savePlayerColor(color: string): Promise<PlayerIdentity | n
 
   await saveStoredPlayerIdentity(updatedStored);
 
-  if (updated.publicKey) {
-    await syncPlayerColor(updatedStored, color);
-  }
+  // Not waited for: a dead connection must not keep the person waiting for a
+  // color that is already saved.
+  if (updated.publicKey) void syncPlayerColor(updatedStored, color);
 
   return updated;
 }
