@@ -109,6 +109,18 @@ const MAX_BACKDROP_DEPTH = 12;
 const MAX_VISIBILITY_DEPTH = 12;
 /** A clip rectangle collapsed to nothing, the old way of hiding a label. */
 const COLLAPSED_CLIP_PATTERN = /^rect\(\s*0(?:px)?[\s,]+0(?:px)?[\s,]+0(?:px)?[\s,]+0(?:px)?\s*\)$/i;
+/** The `clip-path` insets that leave nothing showing, as screen-reader text uses. */
+const COLLAPSED_INSET_PATTERN = /^inset\((?:50|100)%\)$/i;
+/** Markup inside a heading whose text is never part of its words. */
+const HEADING_UNREAD_TAGS = new Set([
+  "style",
+  "script",
+  "noscript",
+  "template",
+  "svg",
+]);
+/** Past this many children a heading's parts are taken as shown, bounding style reads. */
+const MAX_HEADING_STYLE_READS = 150;
 /** What a page paints over when nothing in the tree supplies a color. */
 const CANVAS_BACKDROP_COLOR = "rgb(255, 255, 255)";
 const GRADIENT_PATTERN =
@@ -1100,7 +1112,7 @@ export class ScrapCollector extends BaseCollector<ScrapEventData> {
     if (level === undefined) return;
     if (level === 3 && this.h3CaptureCount >= MAX_H3_HEADINGS_PER_PAGE) return;
 
-    const text = normalizeHeadingText(heading);
+    const text = headingText(heading);
     if (
       text.length < MIN_HEADING_TEXT_LENGTH ||
       text.length > MAX_HEADING_TEXT_LENGTH
@@ -1333,12 +1345,54 @@ function headingLevel(heading: Element): 1 | 2 | 3 | undefined {
 }
 
 /**
- * The heading's own words, from `textContent` rather than `innerText`, because
- * `innerText` returns text with `text-transform` already applied and the
- * captured `textTransform` applies it again at render.
+ * The heading's own words as a reader sees them, from its text nodes rather
+ * than `innerText`, because `innerText` returns text with `text-transform`
+ * already applied and the captured `textTransform` applies it again at render.
+ *
+ * Markup that is never shown is left out: styles and scripts written inside
+ * the heading, an icon's title, and parts hidden or kept for screen readers.
+ * A line break or a block of its own separates words, as it does on screen.
  */
-function normalizeHeadingText(heading: Element): string {
-  return (heading.textContent ?? "").replace(/\s+/g, " ").trim();
+function headingText(heading: Element): string {
+  let text = "";
+  let styleReads = 0;
+  const read = (parent: Element, shown: boolean): void => {
+    for (const node of parent.childNodes) {
+      if (node.nodeType === Node.TEXT_NODE) {
+        if (shown) text += node.nodeValue ?? "";
+        continue;
+      }
+      if (!(node instanceof Element)) continue;
+      const tag = node.localName;
+      if (HEADING_UNREAD_TAGS.has(tag)) continue;
+      if (tag === "br") {
+        text += " ";
+        continue;
+      }
+      if (++styleReads > MAX_HEADING_STYLE_READS) {
+        read(node, shown);
+        continue;
+      }
+      const style = getComputedStyle(node);
+      if (
+        style.display === "none" ||
+        COLLAPSED_CLIP_PATTERN.test(style.clip.trim()) ||
+        COLLAPSED_INSET_PATTERN.test(style.clipPath.trim())
+      ) {
+        continue;
+      }
+      // A heading set letter by letter makes each letter a block of a flex row.
+      const ownBlock =
+        style.display === "block" &&
+        (node.textContent ?? "").trim().length > 1;
+      if (ownBlock) text += " ";
+      // Visibility inherits, and a child may set itself visible again.
+      read(node, style.visibility !== "hidden");
+      if (ownBlock) text += " ";
+    }
+  };
+  read(heading, true);
+  return text.replace(/\s+/g, " ").trim();
 }
 
 /** Whether a computed style hides the element it belongs to and its subtree. */
