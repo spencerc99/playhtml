@@ -128,11 +128,12 @@ export function ScrapsPage() {
       const response = (await browser.runtime.sendMessage({
         type: "DELETE_SCRAPS",
         ids,
-      })) as { deleted?: number; error?: string } | undefined;
+      })) as { deleted?: number; ids?: string[]; error?: string } | undefined;
       if (!response || response.error || typeof response.deleted !== "number") {
         throw new Error(response?.error ?? "DELETE_SCRAPS returned no response");
       }
-      const removed = new Set(ids);
+      // Encounters kept since this page last listed the scraps went too.
+      const removed = new Set([...ids, ...(response.ids ?? [])]);
       setRecords((current) =>
         current.filter((record) => !removed.has(record.id)),
       );

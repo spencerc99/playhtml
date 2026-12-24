@@ -309,6 +309,14 @@ const imageFingerprints = new ImageFingerprints(store, (src, image) =>
   imageCopier.handDownload(src, image),
 )
 
+/** Tells every open scraps page to list the scraps again. */
+function notifyScrapsChanged(): void {
+  browser.runtime
+    .sendMessage({ type: 'SCRAP_PHOTOS_UPDATED' })
+    // Nobody is listening when no scraps page is open.
+    .catch(() => {})
+}
+
 /** Drops the local pictures of deleted scraps; a failure never fails the delete. */
 async function forgetScrapPictures(imageSrcs: string[]): Promise<void> {
   await imageCopier
@@ -777,9 +785,7 @@ export default defineBackground(() => {
       if (result.importedScraps.length > 0) {
         imageCopier.noteCollected(result.importedScraps)
         await imageFingerprints.process(result.importedScraps).catch(() => {})
-        await browser.runtime
-          .sendMessage({ type: 'SCRAP_PHOTOS_UPDATED' })
-          .catch(() => {})
+        notifyScrapsChanged()
       }
       return result
     } catch (e) {
@@ -972,11 +978,9 @@ export default defineBackground(() => {
           // downloads, whether or not it succeeded.
           void imageFingerprints
             .process(inserted)
-            .then(({ checked }) => {
-              if (checked > 0)
-                return browser.runtime
-                  .sendMessage({ type: 'SCRAP_PHOTOS_UPDATED' })
-                  .catch(() => {})
+            .then(() => {
+              if (inserted.some((event) => event.type === 'element'))
+                notifyScrapsChanged()
             })
             .catch((error) =>
               console.warn(
@@ -1120,13 +1124,15 @@ export default defineBackground(() => {
         return true
       }
       store
-        .deleteScrapEvents(ids)
+        .deleteScrapEvents(ids, { everyEncounter: true })
         .then(async (removed) => {
-          await recordScrapDeletions(ids).catch((e) =>
-            console.warn('[Background] could not record scrap deletions:', e),
+          await recordScrapDeletions([...new Set([...ids, ...removed.ids])]).catch(
+            (e) =>
+              console.warn('[Background] could not record scrap deletions:', e),
           )
           await forgetScrapPictures(removed.imageSrcs)
-          reply({ deleted: removed.ids.length })
+          reply({ deleted: removed.ids.length, ids: removed.ids })
+          notifyScrapsChanged()
           // Tells the other copy of the extension on this iPhone right away.
           runDeviceSyncPass().catch(() => {})
         })
@@ -1317,6 +1323,7 @@ export default defineBackground(() => {
               ),
           ])
           reply({ success: true })
+          notifyScrapsChanged()
         })
         .catch((e) => {
           console.error('[Background] CLEAR_ALL_EVENTS error:', e)
@@ -1520,9 +1527,7 @@ export default defineBackground(() => {
             }),
           )
           if (message.scrapsAdded) {
-            await browser.runtime
-              .sendMessage({ type: 'SCRAP_PHOTOS_UPDATED' })
-              .catch(() => {})
+            notifyScrapsChanged()
           }
           // The imported person's color and beta features apply right away
           // instead of on the next hourly refresh.
@@ -1578,6 +1583,7 @@ export default defineBackground(() => {
           await forgetDiscoveredSites((domain) => siteCovers(host, domain))
           await forgetScrapPictures(imageSrcs)
           if (scrapIds.length > 0) {
+            notifyScrapsChanged()
             await recordScrapDeletions(scrapIds).catch((e) =>
               console.warn('[Background] could not record scrap deletions:', e),
             )

@@ -1873,11 +1873,8 @@ describe("LocalEventStore pending uploads", () => {
     );
   });
 
-  it("still finds pictures stored under the identity older versions gave them", async () => {
-    const store = createStore();
-    const src = "https://assets.example/photo?id=42";
-    await store.addEvents([scrapEvent("old", src)]);
-    // Before October 2026 an image's identity left out its whole query.
+  /** Indexes a stored image as versions before October 2026 did, without its query. */
+  async function storeUnderOldIdentity(id: string, identity: string) {
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
       const request = indexedDB.open("collection_events_db");
       request.onsuccess = () => resolve(request.result);
@@ -1886,26 +1883,91 @@ describe("LocalEventStore pending uploads", () => {
     await new Promise<void>((resolve, reject) => {
       const transaction = db.transaction("events", "readwrite");
       const events = transaction.objectStore("events");
-      const request = events.get("old");
+      const request = events.get(id);
       request.onsuccess = () => {
         const [, page, day] = JSON.parse(request.result.canonicalScrapKey);
         events.put({
           ...request.result,
-          canonicalScrapKey: JSON.stringify([
-            "https://assets.example/photo",
-            page,
-            day,
-          ]),
+          canonicalScrapKey: JSON.stringify([identity, page, day]),
         });
       };
       transaction.oncomplete = () => resolve();
       transaction.onerror = () => reject(transaction.error);
     });
     db.close();
+  }
+
+  it("still finds pictures stored under the identity older versions gave them", async () => {
+    const store = createStore();
+    const src = "https://assets.example/photo?id=42";
+    await store.addEvents([scrapEvent("old", src)]);
+    await storeUnderOldIdentity("old", "https://assets.example/photo");
 
     expect(
       await store.imageSrcsInUse([src, "https://assets.example/photo?id=43"]),
     ).toEqual(new Set([src]));
+  });
+
+  it("deletes every encounter of a scrap, even ones the caller did not name", async () => {
+    const store = createStore();
+    const photo = "https://assets.example/photo.png";
+    const day = (n: number) => Date.UTC(2026, 0, n, 12);
+    const seen = (scrap: CollectionEvent, n: number, hash?: string) => ({
+      ...scrap,
+      ts: day(n),
+      data: {
+        ...(scrap.data as object),
+        ...(hash ? { contentHash: hash.repeat(64) } : {}),
+      },
+    });
+    await store.addEvents([
+      seen(buttonScrapEvent("button-named"), 1),
+      seen(buttonScrapEvent("button-later"), 2),
+      seen(scrapEvent("photo-named", photo), 1, "a"),
+      seen(scrapEvent("photo-later", photo), 2, "a"),
+      seen(scrapEvent("photo-unread", photo), 3),
+      seen(scrapEvent("photo-replaced", photo), 4, "b"),
+      seen(scrapEvent("other", "https://assets.example/photo.png/2"), 1),
+    ]);
+
+    const removed = await store.deleteScrapEvents(
+      ["button-named", "photo-named"],
+      { everyEncounter: true },
+    );
+
+    expect(removed.ids.sort()).toEqual([
+      "button-later",
+      "button-named",
+      "photo-later",
+      "photo-named",
+      "photo-unread",
+    ]);
+    const left = await store.queryEventPage("element", 10);
+    expect(left.events.map(({ id }) => id).sort()).toEqual([
+      "other",
+      "photo-replaced",
+    ]);
+  });
+
+  it("leaves other pictures alone that an older version stored under the same identity", async () => {
+    const store = createStore();
+    const photo = (id: string, src: string, day: number) => ({
+      ...scrapEvent(id, src),
+      ts: Date.UTC(2026, 0, day, 12),
+    });
+    await store.addEvents([
+      photo("old-42", "https://assets.example/photo?id=42", 1),
+      photo("old-43", "https://assets.example/photo?id=43", 2),
+      photo("new-42", "https://assets.example/photo?id=42", 3),
+    ]);
+    await storeUnderOldIdentity("old-42", "https://assets.example/photo");
+    await storeUnderOldIdentity("old-43", "https://assets.example/photo");
+
+    const removed = await store.deleteScrapEvents(["old-42"], {
+      everyEncounter: true,
+    });
+
+    expect(removed.ids.sort()).toEqual(["new-42", "old-42"]);
   });
 
   it("counts one event type without reading the others", async () => {

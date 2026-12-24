@@ -14,6 +14,7 @@ import {
   extractDomain as extractDomainUtil,
 } from "../utils/urlNormalization";
 import {
+  getCanonicalScrapKey,
   getScrapEncounterKey,
   scrapIdentityOfEncounterKey,
 } from "../collectors/scrapUtils";
@@ -294,6 +295,12 @@ function scrapImageSrc(event: CollectionEvent): string | undefined {
   return data?.kind === "image" && typeof data.src === "string"
     ? data.src
     : undefined;
+}
+
+/** The content hash of a stored photo scrap, once its image has been read. */
+function scrapFingerprint(event: CollectionEvent): string | undefined {
+  const hash = (event.data as Partial<ImageScrapData> | null)?.contentHash;
+  return isImageContentHash(hash) ? hash : undefined;
 }
 
 /** Every encounter key of one scrap: a JSON array that leads with its identity. */
@@ -3563,8 +3570,15 @@ export class LocalEventStore {
    * Permanently deletes the scrap events with these ids. Ids that name a
    * missing event or one that is not a scrap are left alone, so a stale or
    * mistaken id can never remove other browsing history.
+   *
+   * With `everyEncounter`, every other stored encounter of the same scraps goes
+   * too, including ones kept since the caller last looked. Encounters of a
+   * photo whose fingerprint shows a different picture at the same address stay.
    */
-  async deleteScrapEvents(ids: string[]): Promise<DeletedScraps> {
+  async deleteScrapEvents(
+    ids: string[],
+    options: { everyEncounter?: boolean } = {},
+  ): Promise<DeletedScraps> {
     await this.ensureInitialized();
     if (ids.length === 0) return { ids: [], imageSrcs: [] };
 
@@ -3574,28 +3588,69 @@ export class LocalEventStore {
         return;
       }
 
-      const deleted: string[] = [];
+      const deleted = new Set<string>();
       const imageSrcs = new Set<string>();
+      const searched = new Set<string>();
       const transaction = this.db.transaction(
         [STORE_NAME, EVENT_KEYS_STORE_NAME],
         "readwrite",
       );
       const store = transaction.objectStore(STORE_NAME);
       const keysStore = transaction.objectStore(EVENT_KEYS_STORE_NAME);
+      const remove = (evt: StoredCollectionEvent) => {
+        keysStore.delete(evt.id);
+        store.delete(evt.id);
+        deleted.add(evt.id);
+        const src = scrapImageSrc(evt);
+        if (src !== undefined) imageSrcs.add(src);
+      };
+      const identityOf = (evt: StoredCollectionEvent) =>
+        getCanonicalScrapKey(evt.domain ?? "", evt.data);
+      const removeOtherEncounters = (evt: StoredCollectionEvent) => {
+        const identity = identityOf(evt);
+        if (evt.canonicalScrapKey === undefined || identity === undefined)
+          return;
+        const fingerprint = scrapFingerprint(evt);
+        // Older versions stored some pictures under a looser identity, which
+        // different pictures can share, so both are searched and each match is
+        // compared by what it is today.
+        for (const stored of new Set([
+          identity,
+          scrapIdentityOfEncounterKey(evt.canonicalScrapKey),
+        ])) {
+          const search = JSON.stringify([stored, identity, fingerprint]);
+          if (searched.has(search)) continue;
+          searched.add(search);
+          const request = store
+            .index("canonicalScrapKey")
+            .openCursor(encounterKeyRange(stored));
+          request.onsuccess = () => {
+            const cursor = request.result;
+            if (!cursor) return;
+            const other = cursor.value as StoredCollectionEvent;
+            const otherFingerprint = scrapFingerprint(other);
+            if (
+              identityOf(other) === identity &&
+              (otherFingerprint === undefined ||
+                otherFingerprint === fingerprint)
+            ) {
+              remove(other);
+            }
+            cursor.continue();
+          };
+        }
+      };
       for (const id of new Set(ids)) {
         const getRequest = store.get(id);
         getRequest.onsuccess = () => {
           const evt = getRequest.result as StoredCollectionEvent | undefined;
           if (evt?.type !== "element") return;
-          keysStore.delete(id);
-          store.delete(id);
-          deleted.push(id);
-          const src = scrapImageSrc(evt);
-          if (src !== undefined) imageSrcs.add(src);
+          remove(evt);
+          if (options.everyEncounter) removeOtherEncounters(evt);
         };
       }
       transaction.oncomplete = () =>
-        resolve({ ids: deleted, imageSrcs: [...imageSrcs] });
+        resolve({ ids: [...deleted], imageSrcs: [...imageSrcs] });
       transaction.onerror = () => reject(transaction.error);
       transaction.onabort = () => reject(transaction.error);
     });
