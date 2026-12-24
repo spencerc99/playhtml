@@ -82,6 +82,27 @@ describe("EventBuffer", () => {
     });
   });
 
+  it("sends events in the same turn when the page is left before the first store", async () => {
+    const buffer = new EventBuffer();
+    await buffer.addEvent(await buffer.createEvent("cursor", { event: "move" }));
+    await vi.advanceTimersByTimeAsync(300);
+    vi.mocked(browser.runtime.sendMessage).mockClear();
+
+    // An unloading page gets no more answers from the background.
+    vi.mocked(browser.runtime.sendMessage).mockReturnValue(new Promise(() => {}));
+    void buffer.flushBatch();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(browser.runtime.sendMessage).toHaveBeenCalledWith({
+      type: "STORE_EVENTS",
+      events: [
+        expect.objectContaining({
+          meta: expect.objectContaining({ pid: "test-participant-id" }),
+        }),
+      ],
+    });
+  });
+
   it("flushes queued events before asking the background to upload", async () => {
     const buffer = new EventBuffer();
 

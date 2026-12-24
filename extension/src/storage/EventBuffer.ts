@@ -98,6 +98,10 @@ export class EventBuffer {
 
     this.pendingEvents.push(eventWithFlag);
     this.dropOverflow();
+    // Asked ahead of the first store: a page left within a second stores its
+    // events while it unloads, too late to wait for an answer.
+    if (!event.meta.pid && !this.awaitingIdentity)
+      void this.resolveParticipantId();
     // While identity is missing, the retry timer paces attempts; storing
     // early would only ask the background again for every event.
     if (
