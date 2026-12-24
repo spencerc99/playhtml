@@ -2,7 +2,10 @@
 // ABOUTME: The main page and namespace pages must return null so "be this page" doesn't appear there.
 
 import { describe, it, expect, afterEach } from "vitest";
-import { currentWikipediaArticleName } from "../custom-sites/wikipedia";
+import {
+  currentWikipediaArticleName,
+  isWikiArticleUrl,
+} from "../custom-sites/wikipedia";
 
 function setLocation(href: string) {
   const url = new URL(href);
@@ -49,5 +52,14 @@ describe("currentWikipediaArticleName", () => {
     expect(currentWikipediaArticleName()).toBeNull();
     setLocation("https://en.wikipedia.org/wiki/Talk:Octopus");
     expect(currentWikipediaArticleName()).toBeNull();
+  });
+});
+
+describe("isWikiArticleUrl", () => {
+  it("tells a title with a colon from a namespace page", () => {
+    const wiki = "https://en.wikipedia.org/wiki/";
+    expect(isWikiArticleUrl(`${wiki}Alien:_Covenant`)).toBe(true);
+    expect(isWikiArticleUrl(`${wiki}Talk:Octopus`)).toBe(false);
+    expect(isWikiArticleUrl(`${wiki}Special:RecentChanges`)).toBe(false);
   });
 });

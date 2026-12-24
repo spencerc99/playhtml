@@ -2,6 +2,7 @@
 // ABOUTME: Tracks click counts and recent player colors per destination link.
 
 import { computeGlowStyle, applyInlineGlow, applySingleLineGlow, buildPseudoElementCSS } from "./link-glow-renderer";
+import { isWikiArticleUrl } from "../custom-sites/wikipedia";
 import type { PageDataChannel } from "@playhtml/common";
 
 export interface LinkClickEntry {
@@ -25,7 +26,7 @@ function getArticleLinkPath(link: HTMLAnchorElement): string | null {
     const url = new URL(link.href, location.href);
     if (url.origin !== location.origin) return null;
     if (!url.pathname.startsWith("/wiki/")) return null;
-    if (/\/wiki\/[A-Za-z_]+:/.test(url.pathname)) return null;
+    if (!isWikiArticleUrl(url.href)) return null;
     return url.pathname;
   } catch {
     return null;

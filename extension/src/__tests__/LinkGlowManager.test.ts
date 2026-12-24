@@ -97,6 +97,7 @@ describe("LinkGlowManager", () => {
           </h1>
           <a id="offsite-link" href="//example.com/wiki/Wikipedia">Other</a>
           <a id="namespace-link" href="//en.wikipedia.org/wiki/Help:Contents">Help</a>
+          <a id="colon-link" href="//en.wikipedia.org/wiki/Alien:_Covenant">Film</a>
         </div>
       </div>
     `;
@@ -113,6 +114,7 @@ describe("LinkGlowManager", () => {
             count: 107,
             recentColors: ["#0000ff"],
           },
+          "/wiki/Alien:_Covenant": { count: 3, recentColors: ["#ff0000"] },
         },
         totalClicks: 0,
       }),
@@ -126,6 +128,9 @@ describe("LinkGlowManager", () => {
         ?.classList.value.split(/\s+/)
         .some((className) => className.startsWith("plh-glow-")),
     ).toBe(true);
+    expect(document.querySelector("#colon-link")?.className).toMatch(
+      /plh-glow-/,
+    );
     expect(
       document
         .querySelector("#namespace-link")

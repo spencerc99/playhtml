@@ -248,13 +248,14 @@ function isEditableTarget(el: HTMLElement | null): boolean {
   return false;
 }
 
-// Matches /wiki/ArticleName but not /wiki/Special: /wiki/Talk: etc.
+// Matches /wiki/ArticleName but not /wiki/Special: /wiki/Talk: etc. Wikipedia
+// never puts a space after a namespace, so "Alien:_Covenant" is an article.
 // Only this Wikipedia: these links come from other people and get opened.
 export function isWikiArticleUrl(url: string): boolean {
   try {
     const parsed = new URL(url, location.origin);
     if (parsed.origin !== location.origin) return false;
-    return /\/wiki\//.test(parsed.pathname) && !/\/wiki\/[A-Za-z_]+:/.test(parsed.pathname);
+    return /\/wiki\//.test(parsed.pathname) && !/\/wiki\/[A-Za-z_]+:(?!_)/.test(parsed.pathname);
   } catch {
     return false;
   }
