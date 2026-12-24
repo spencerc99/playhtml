@@ -1,6 +1,8 @@
 // ABOUTME: End-to-end tests for playhtml.handleNavigation — room switch
 // ABOUTME: detection, playhtml:navigated dispatch, and fire-when-cursors-disabled.
 import { describe, it, expect, beforeEach, vi } from "vitest";
+import { getYjsDoc, syncedStore } from "@syncedstore/core";
+import * as Y from "yjs";
 import { elementHandlers, playhtml, resetPlayHTML } from "../index";
 
 describe("playhtml.handleNavigation", () => {
@@ -968,6 +970,132 @@ describe("playhtml.handleNavigation", () => {
 
       // Exactly one notification for the one write — no duplicates.
       expect(updates.filter((u) => u.n === 5)).toHaveLength(1);
+    } finally {
+      history.replaceState(null, "", origPath);
+    }
+  });
+
+  it("switches rooms when the page navigates before the first sync", async () => {
+    const origPath = window.location.pathname + window.location.search;
+    (globalThis as any).PLAYHTML_TEST_DISABLE_AUTO_SYNC = true;
+    try {
+      history.replaceState(null, "", "/early-a");
+      const init = playhtml.init({ host: "http://localhost:1999" } as any);
+      await new Promise((r) => setTimeout(r, 0));
+
+      history.replaceState(null, "", "/early-b");
+      const navigated = playhtml.handleNavigation();
+      const providers = (globalThis as any).PLAYHTML_TEST_PROVIDERS;
+      expect(providers).toHaveLength(2);
+      providers[1].emit("sync", true);
+      await Promise.all([init, navigated]);
+
+      expect(playhtml.roomId).toContain("early-b");
+      expect(playhtml.isLoading).toBe(false);
+    } finally {
+      history.replaceState(null, "", origPath);
+    }
+  });
+
+  it("keeps elements loading when the page navigates within a room before its first sync", async () => {
+    (globalThis as any).PLAYHTML_TEST_DISABLE_AUTO_SYNC = true;
+    document.body.innerHTML = `<div id="el" can-move></div>`;
+    const init = playhtml.init({ host: "http://localhost:1999", room: "/fixed" } as any);
+    await new Promise((r) => setTimeout(r, 0));
+
+    const navigated = playhtml.handleNavigation();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(document.getElementById("el")!.getAttribute("aria-busy")).toBe("true");
+
+    (globalThis as any).PLAYHTML_TEST_PROVIDERS[0].emit("sync", true);
+    await Promise.all([init, navigated]);
+    expect(document.getElementById("el")!.hasAttribute("aria-busy")).toBe(false);
+  });
+
+  it("holds a page-data write made while the next room loads until that room syncs", async () => {
+    const origPath = window.location.pathname + window.location.search;
+    try {
+      history.replaceState(null, "", "/hold-a");
+      await playhtml.init({ host: "http://localhost:1999" } as any);
+      const hits = playhtml.createPageData("hits", { n: 0 });
+
+      (globalThis as any).PLAYHTML_TEST_DISABLE_AUTO_SYNC = true;
+      history.replaceState(null, "", "/hold-b");
+      const navigated = playhtml.handleNavigation();
+      hits.setData((draft) => {
+        draft.n += 1;
+      });
+      // Nothing may be written before the room's own data arrives.
+      expect(playhtml.syncedStore["__page__"]).toBeUndefined();
+
+      const provider = (globalThis as any).PLAYHTML_TEST_PROVIDERS.at(-1);
+      const saved = syncedStore<{ play: Record<string, Record<string, unknown>> }>({ play: {} });
+      saved.play["__page__"] = { hits: { n: 7 }, guestbook: { names: ["ann"] } };
+      Y.applyUpdate(provider.doc, Y.encodeStateAsUpdate(getYjsDoc(saved)), provider);
+      provider.emit("sync", true);
+      await navigated;
+
+      expect(hits.getData()).toEqual({ n: 8 });
+      expect(playhtml.syncedStore["__page__"]).toEqual({
+        hits: { n: 8 },
+        guestbook: { names: ["ann"] },
+      });
+    } finally {
+      history.replaceState(null, "", origPath);
+    }
+  });
+
+  it("tells a surviving page-data handle its default when the next room has no value", async () => {
+    const origPath = window.location.pathname + window.location.search;
+    try {
+      history.replaceState(null, "", "/default-a");
+      await playhtml.init({ host: "http://localhost:1999" } as any);
+      const hits = playhtml.createPageData("shown-hits", { n: 0 });
+      let shown = -1;
+      hits.onUpdate((data) => {
+        shown = data.n;
+      });
+      hits.setData({ n: 5 });
+      await new Promise((r) => queueMicrotask(r));
+      expect(shown).toBe(5);
+
+      history.replaceState(null, "", "/default-b");
+      await playhtml.handleNavigation();
+      expect(shown).toBe(0);
+
+      // Another visitor saves the channel for the first time in this room.
+      const provider = (globalThis as any).PLAYHTML_TEST_PROVIDERS.at(-1);
+      const peer = syncedStore<{ play: Record<string, Record<string, unknown>> }>({ play: {} });
+      peer.play["__page__"] = { "shown-hits": { n: 9 } };
+      Y.applyUpdate(provider.doc, Y.encodeStateAsUpdate(getYjsDoc(peer)), provider);
+      await new Promise((r) => queueMicrotask(r));
+      expect(shown).toBe(9);
+    } finally {
+      history.replaceState(null, "", origPath);
+    }
+  });
+
+  it("does not seed an element whose id was hashed for a room the page has left", async () => {
+    const origPath = window.location.pathname + window.location.search;
+    try {
+      history.replaceState(null, "", "/hash-a");
+      await playhtml.init({ host: "http://localhost:1999" } as any);
+      const element = document.createElement("div");
+      element.setAttribute("can-move", "");
+      document.body.appendChild(element);
+      const setup = playhtml.setupPlayElementForTag(element, "can-move");
+
+      (globalThis as any).PLAYHTML_TEST_DISABLE_AUTO_SYNC = true;
+      history.replaceState(null, "", "/hash-b");
+      const navigated = playhtml.handleNavigation();
+      await setup;
+      expect(playhtml.syncedStore["can-move"]).toBeUndefined();
+
+      (globalThis as any).PLAYHTML_TEST_PROVIDERS.at(-1).emit("sync", true);
+      await navigated;
+      await vi.waitFor(() =>
+        expect(elementHandlers.get("can-move")?.has(element.id)).toBe(true),
+      );
     } finally {
       history.replaceState(null, "", origPath);
     }

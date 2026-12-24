@@ -129,6 +129,7 @@ Same primitive, different shape: each click below sends a short-lived emoji burs
 ## Gotchas
 
 - **Not for state.** If you find yourself dispatching the same event every time a reader connects so they "catch up," that's shared data, not an event. Move it to element or page data.
+- **Dropped while offline.** An event dispatched while the reader has no connection is not sent later, and their own listener doesn't fire either.
 - **No ordering guarantees.** If two readers dispatch at the same moment, clients can observe them in either order. Design the listener so order doesn't matter.
 - **Keep listeners idempotent where possible.** In dev mode, React 18's strict-mode double-invoke can register + remove listeners twice. Idempotent handlers (they can run twice without harm) are easier to reason about.
 - **Side effects only.** The `onEvent` callback should do something visible: animate, play a sound, nudge the DOM. If you want to update shared state in response, use element/page data and let its observer fire a side effect on change.

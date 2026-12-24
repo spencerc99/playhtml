@@ -1860,6 +1860,15 @@ export class PartyServer extends YServer {
         // Handle dynamic registration of shared source element
         // TODO: this still has some data inconsistencies when a consumer renders a dynamic element and changes it and then when we register the shared element, it doesn't get the updated data
         await this.handleRegisterSharedElement(parsed.element);
+      } else if (
+        messageType === "room-reset" ||
+        messageType === "reset-epoch"
+      ) {
+        // Only the server may announce resets. Relaying one from a client
+        // would let any visitor reload or disconnect everyone else's page.
+        console.warn(
+          `[PartyServer] Ignoring ${messageType} sent by a client in room ${this.name}.`
+        );
       } else {
         // Broadcast other messages normally
         this.broadcastCustomMessage(message);
