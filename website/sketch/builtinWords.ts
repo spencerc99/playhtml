@@ -1,4 +1,4 @@
-// ABOUTME: The words the clay table knows without asking a model, each one a small function kept as source text.
+// ABOUTME: The words the sketch table knows without asking a model, each one a small function kept as source text.
 // ABOUTME: Source text is what the back of a thing shows and what the sandbox runs, so editing it is always real.
 
 export interface WordSpec {

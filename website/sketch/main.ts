@@ -1,7 +1,7 @@
-// ABOUTME: The full clay table page: scraps and clay along the bottom, the model and the way out along the top.
+// ABOUTME: The full sketch table page: scraps and colors along the bottom, the model and the way out along the top.
 // ABOUTME: Keeps the table in this browser, copies it out as a playhtml page, and opens the studies at #studies.
 
-import "./clay.css";
+import "./table.css";
 import "./page.css";
 import { exportPlayhtml } from "./exportPlayhtml";
 import { listLocalModels, localModel } from "./model";
@@ -9,13 +9,13 @@ import { ASSETS, REVIEW, currentModel, sandbox, setModel } from "./session";
 import { standInModel } from "./standIn";
 import { firstTable } from "./starters";
 import { Table, type ModelStatus, type SavedTable } from "./table";
-import { CLAY, SCRAPS, makeThing } from "./things";
+import { INKS, INK_NAMES, SCRAPS, makeThing } from "./things";
 
 const PICTURES = REVIEW
-  ? "https://playhtml.fun/clay/scraps/"
+  ? "https://playhtml.fun/sketch/scraps/"
   : new URL(ASSETS, location.href).href;
-const SAVE = "clay-table-v1";
-const MODEL = "clay-model-v1";
+const SAVE = "sketch-table-v1";
+const MODEL = "sketch-model-v1";
 
 const el = <K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -45,6 +45,7 @@ const write = (key: string, value: unknown) => {
 const app = document.getElementById("app")!;
 const top = el("header", "top");
 const board = el("main", "board");
+const back = el("div", "back-slider");
 const tray = el("footer", "tray");
 const shelf = el("div", "shelf");
 app.append(top, board, tray);
@@ -58,6 +59,8 @@ const table = new Table(board, {
   assets: ASSETS,
   features: {
     words: true,
+    talk: true,
+    past: true,
     squeeze: true,
     ghosts: true,
     act: true,
@@ -72,6 +75,7 @@ const table = new Table(board, {
   things: opening.things,
   words: opening.words,
   model: currentModel,
+  sliderHost: back,
   onChange: (now) => write(SAVE, now),
   onModel: showStatus,
   onWords: (made) => {
@@ -95,8 +99,8 @@ const table = new Table(board, {
 
 // ---- top -----------------------------------------------------------------------------
 
-top.append(el("h1", "", "clay"));
-const studies = el("a", "studies-link", "six ways in");
+top.append(el("h1", "", "sketch"));
+const studies = el("a", "studies-link", "seven ways in");
 studies.href = "#studies";
 top.append(studies);
 const button = (
@@ -127,7 +131,7 @@ const toggle = (
 const status = el("button", "status");
 status.type = "button";
 status.addEventListener("click", () => (settings.hidden = !settings.hidden));
-top.append(status);
+top.append(status, back);
 const acts = el("nav", "acts");
 top.append(acts);
 toggle(acts, "captions", true, (on) => table.showCaptions(on));
@@ -257,7 +261,7 @@ drawSettings();
 const tools = el("div", "tools");
 tray.append(tools);
 const toolButtons: HTMLButtonElement[] = [];
-function pickTool(tool: "hand" | "pencil" | "thumb"): void {
+function pickTool(tool: "hand" | "pencil"): void {
   table.setTool(tool);
   toolButtons.forEach((b) =>
     b.setAttribute("aria-pressed", String(b.dataset.tool === tool)),
@@ -266,7 +270,6 @@ function pickTool(tool: "hand" | "pencil" | "thumb"): void {
 for (const [tool, label] of [
   ["hand", "hand"],
   ["pencil", "draw"],
-  ["thumb", "push"],
 ] as const) {
   const b = button(tools, label, () => pickTool(tool));
   b.dataset.tool = tool;
@@ -274,7 +277,7 @@ for (const [tool, label] of [
   toolButtons.push(b);
 }
 const colors = el("div", "colors");
-for (const c of CLAY) {
+INKS.forEach((c, i) => {
   const b = button(colors, "", () => {
     colors
       .querySelectorAll("button")
@@ -286,9 +289,9 @@ for (const c of CLAY) {
     }
   });
   b.style.background = c;
-  b.setAttribute("aria-label", `clay ${c}`);
-  b.setAttribute("aria-pressed", String(c === CLAY[0]));
-}
+  b.setAttribute("aria-label", INK_NAMES[i]);
+  b.setAttribute("aria-pressed", String(i === 0));
+});
 tools.append(colors);
 
 const scraps = el("div", "scraps");

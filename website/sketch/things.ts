@@ -1,5 +1,5 @@
-// ABOUTME: What can sit on the clay table: found scraps, words, and shapes drawn or pushed by hand.
-// ABOUTME: Holds the saved record for each thing, how it draws, and the geometry for pushing clay.
+// ABOUTME: What can sit on the sketch table: found scraps, words, and shapes drawn by hand.
+// ABOUTME: Holds the saved record for each thing, how it draws, and the geometry for hand-drawn lines.
 
 export type Point = [number, number];
 
@@ -24,7 +24,7 @@ export interface Thing {
   points?: Point[];
 }
 
-export const CLAY = [
+export const INKS = [
   "#c0373c",
   "#e8a63a",
   "#274b9e",
@@ -32,6 +32,7 @@ export const CLAY = [
   "#d98a9c",
   "#efe3cd",
 ];
+export const INK_NAMES = ["red", "mustard", "blue", "green", "pink", "cream"];
 
 export const SCRAPS: { name: string; src: string; w: number; h: number }[] = [
   { name: "lamp", src: "lamp.webp", w: 140, h: 203 },
@@ -65,7 +66,7 @@ export function outline(points: Point[], closed: boolean): string {
   return `${d}L${f(points[n - 1])}`;
 }
 
-/** Points spread evenly along a path, so a push moves clay instead of leaving spikes. */
+/** Points spread evenly along a path, so a hand-drawn line comes out smooth however fast it was drawn. */
 export function spread(points: Point[], gap: number, closed: boolean): Point[] {
   const path = closed ? [...points, points[0]] : points;
   const out: Point[] = [path[0]];
@@ -87,27 +88,6 @@ export function spread(points: Point[], gap: number, closed: boolean): Point[] {
     if (Math.hypot(fx - lx, fy - ly) < gap / 2) out.pop();
   }
   return out;
-}
-
-/** A thumb of the given radius pressing at (x, y): clay under it moves out of the way. */
-export function push(
-  points: Point[],
-  x: number,
-  y: number,
-  radius: number,
-): boolean {
-  let moved = false;
-  for (const p of points) {
-    const dx = p[0] - x;
-    const dy = p[1] - y;
-    const d = Math.hypot(dx, dy) || 0.001;
-    if (d >= radius) continue;
-    const by = (radius - d) * 0.6;
-    p[0] += (dx / d) * by;
-    p[1] += (dy / d) * by;
-    moved = true;
-  }
-  return moved;
 }
 
 /** Moves a shape's points so its middle is at 0,0 again and says how far the middle went. */
@@ -139,7 +119,7 @@ const SVG = "http://www.w3.org/2000/svg";
 /** Draws a thing. `assets` is where scrap pictures live. */
 export function drawThing(thing: Thing, assets: string): HTMLElement {
   const el = document.createElement("div");
-  el.className = `clay-face clay-face--${thing.kind}`;
+  el.className = `sk-face sk-face--${thing.kind}`;
   el.style.width = `${thing.w}px`;
   el.style.height = `${thing.h}px`;
   if (thing.kind === "image") {
@@ -151,7 +131,7 @@ export function drawThing(thing: Thing, assets: string): HTMLElement {
     img.alt = thing.name;
     img.draggable = false;
     const tint = document.createElement("i");
-    tint.className = "clay-tint";
+    tint.className = "sk-tint";
     tint.style.maskImage = `url("${src}")`;
     tint.style.webkitMaskImage = `url("${src}")`;
     el.append(img, tint);
@@ -171,7 +151,7 @@ export function drawThing(thing: Thing, assets: string): HTMLElement {
     svg.setAttribute("preserveAspectRatio", "none");
     const path = document.createElementNS(SVG, "path");
     path.setAttribute("d", outline(thing.points ?? [], thing.kind === "shape"));
-    const color = `var(--tint, ${thing.color ?? CLAY[0]})`;
+    const color = `var(--tint, ${thing.color ?? INKS[0]})`;
     if (thing.kind === "shape") {
       path.style.fill = color;
     } else {

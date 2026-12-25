@@ -117,6 +117,64 @@ export function takesMessages(
   return messages;
 }
 
+const CHANGE =
+  'Start with one extra line, "line:", the new words for what it does, two to eight words. Then the same format.';
+
+const reply = (w: Pick<WordSpec, "stays" | "lasts" | "source">, says: string) =>
+  `stays: ${w.stays ? "yes" : "no"}\nlasts: ${w.lasts}\nsays: ${says}\n${w.source}`;
+
+/** Asks for the same word again with one thing different about it. */
+export function changeMessages(
+  thing: string,
+  phrase: string,
+  word: WordSpec | null,
+  want: string,
+  retry?: { reply: string; why: string },
+): ChatMessage[] {
+  const messages = wordMessages(thing, phrase, retry);
+  const tail = messages.splice(1 + WORD_EXAMPLES.length * 2);
+  messages.push(
+    { role: "user", content: `Change it: sleepier. ${CHANGE}` },
+    {
+      role: "assistant",
+      content: `line: shuffles sleepily toward the lamp
+stays: no
+lasts: 3
+says: shuffles over
+({ t, amount, target }) => {
+  const p = Math.min(1, t / 3);
+  const drag = p + Math.sin(p * Math.PI * 6) * 0.03;
+  return { x: target.x * drag * Math.min(1, amount * 1.6), y: target.y * drag, turn: Math.sin(t * 3) * 6 * (1 - p) };
+}`,
+    },
+    tail[0],
+  );
+  if (word)
+    messages.push({
+      role: "assistant",
+      content: reply(word, phrase.toLowerCase().slice(0, 40)),
+    });
+  const ask = `Change it: ${want}. ${CHANGE}`;
+  if (word) messages.push({ role: "user", content: ask });
+  else tail[0].content += `\n${ask}`;
+  messages.push(...tail.slice(1));
+  return messages;
+}
+
+/** The new words for a phrase. One phrase only, or the sentence would read as two things. */
+export function readLine(reply: string, otherwise: string): string {
+  const line = /^\W*line:\s*(.+)$/im
+    .exec(reply)?.[1]
+    .toLowerCase()
+    .replace(/["“”`*]/g, "")
+    .replace(/[\s.,;!]+$/, "")
+    .trim();
+  const several = /[,.;]|\b(?:and|then|when|whenever|if|while|every)\b/;
+  return line && line.length > 2 && line.length < 70 && !several.test(line)
+    ? line
+    : otherwise.toLowerCase();
+}
+
 /** Reads a reply into a word. Tolerates fences and a missing header, which small models slip into. */
 export function readWord(
   reply: string,

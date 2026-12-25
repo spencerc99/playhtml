@@ -27,11 +27,11 @@ function face(t: Thing, pictures: string): string {
     return `<img src="${esc(src)}" alt="${esc(t.name)}" draggable="false">`;
   }
   if (t.kind === "button")
-    return `<span class="clay-button" style="--color:${esc(t.color ?? "#2563eb")}">${esc(t.label ?? "")}</span>`;
+    return `<span class="sk-button" style="--color:${esc(t.color ?? "#2563eb")}">${esc(t.label ?? "")}</span>`;
   if (t.kind === "heading")
-    return `<span class="clay-heading" style="--color:${esc(t.color ?? "#1c1c1c")}">${esc(t.label ?? "")}</span>`;
+    return `<span class="sk-heading" style="--color:${esc(t.color ?? "#1c1c1c")}">${esc(t.label ?? "")}</span>`;
   const closed = t.kind === "shape";
-  return `<svg viewBox="${-t.w / 2} ${-t.h / 2} ${t.w} ${t.h}" style="--color:${esc(t.color ?? "#c0373c")}"><path class="${closed ? "clay-lump" : "clay-squiggle"}" d="${outline(t.points ?? [], closed)}"/></svg>`;
+  return `<svg viewBox="${-t.w / 2} ${-t.h / 2} ${t.w} ${t.h}" style="--color:${esc(t.color ?? "#c0373c")}"><path class="${closed ? "sk-shape" : "sk-squiggle"}" d="${outline(t.points ?? [], closed)}"/></svg>`;
 }
 
 export function exportPlayhtml(
@@ -94,28 +94,28 @@ export function exportPlayhtml(
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width">
-<title>made of clay</title>
+<title>a sketch</title>
 <style>
   body { margin: 0; background: #f6f5f1; }
-  #clay { position: relative; min-height: ${Math.round(height)}px; }
-  .clay-thing { position: absolute; cursor: grab; touch-action: none; user-select: none; }
-  .clay-thing > div { width: 100%; height: 100%; }
-  .clay-thing img, .clay-thing svg { width: 100%; height: 100%; display: block; overflow: visible; }
-  .clay-lump { fill: var(--tint, var(--color)); }
-  .clay-squiggle { fill: none; stroke: var(--tint, var(--color)); stroke-width: 7; stroke-linecap: round; }
-  .clay-button { display: inline-block; white-space: nowrap; padding: 11px 24px; border-radius: 999px; color: #fff; font: 700 17px/1.2 system-ui; background: var(--tint, var(--color)); }
-  .clay-heading { white-space: nowrap; font: 700 34px/1.1 "Times New Roman", serif; color: var(--tint, var(--color)); }
-  .clay-says { position: absolute; bottom: calc(100% + 12px); left: 50%; transform: translateX(-50%); padding: 6px 12px; background: #fff; border: 1.5px solid; border-radius: 14px; font: 17px/1.25 Georgia, serif; width: max-content; max-width: 220px; }
-  .clay-says:empty { display: none; }
+  #table { position: relative; min-height: ${Math.round(height)}px; }
+  .sk-thing { position: absolute; cursor: grab; touch-action: none; user-select: none; }
+  .sk-thing > div { width: 100%; height: 100%; }
+  .sk-thing img, .sk-thing svg { width: 100%; height: 100%; display: block; overflow: visible; }
+  .sk-shape { fill: var(--tint, var(--color)); }
+  .sk-squiggle { fill: none; stroke: var(--tint, var(--color)); stroke-width: 7; stroke-linecap: round; }
+  .sk-button { display: inline-block; white-space: nowrap; padding: 11px 24px; border-radius: 999px; color: #fff; font: 700 17px/1.2 system-ui; background: var(--tint, var(--color)); }
+  .sk-heading { white-space: nowrap; font: 700 34px/1.1 "Times New Roman", serif; color: var(--tint, var(--color)); }
+  .sk-says { position: absolute; bottom: calc(100% + 12px); left: 50%; transform: translateX(-50%); padding: 6px 12px; background: #fff; border: 1.5px solid; border-radius: 14px; font: 17px/1.25 Georgia, serif; width: max-content; max-width: 220px; }
+  .sk-says:empty { display: none; }
 </style>
 </head>
 <body>
-<div id="clay">
+<div id="table">
 ${things
   .map(
     ({ t, id }) =>
       `  <!-- the ${esc(t.name).replace(/--/g, "")}: ${esc(t.text).replace(/--/g, "")} -->\n` +
-      `  <div id="${id}" class="clay-thing" style="left:${Math.round(t.x - left - t.w / 2 + 20)}px;top:${Math.round(t.y - top - t.h / 2 + 20)}px;width:${Math.round(t.w)}px;height:${Math.round(t.h)}px"><div>${face(t, opts.pictures)}</div><p class="clay-says" style="margin:0"></p></div>`,
+      `  <div id="${id}" class="sk-thing" style="left:${Math.round(t.x - left - t.w / 2 + 20)}px;top:${Math.round(t.y - top - t.h / 2 + 20)}px;width:${Math.round(t.w)}px;height:${Math.round(t.h)}px"><div>${face(t, opts.pictures)}</div><p class="sk-says" style="margin:0"></p></div>`,
   )
   .join("\n")}
 </div>

@@ -1,8 +1,18 @@
-// ABOUTME: The clay table: things you can drop, draw, push, describe, pull, act out, tie together and flip over.
+// ABOUTME: The sketch table: things you can drop, draw, describe, keep changing, pull, act out, tie together and flip over.
 // ABOUTME: Everything on it stays live while it is being changed; there is no run button and no waiting state.
 
 import { BUILTIN_WORDS, type WordSpec } from "./builtinWords";
-import { readWord, takesMessages, wordMessages, type Model } from "./model";
+import { wordKey } from "./followUp";
+import {
+  changeMessages,
+  readLine,
+  readWord,
+  takesMessages,
+  wordMessages,
+  type ChatMessage,
+  type Model,
+} from "./model";
+import { Past } from "./past";
 import {
   REST,
   Sandbox,
@@ -20,12 +30,12 @@ import {
   type Sentence,
 } from "./sentence";
 import { SqueezeText, type Mark } from "./squeezeText";
+import { Talk, type TalkHost } from "./talk";
 import {
-  CLAY,
+  INKS,
   drawThing,
   makeThing,
   outline,
-  push,
   recenter,
   spread,
   type Point,
@@ -35,6 +45,10 @@ import {
 export interface TableFeatures {
   /** Write a sentence under a thing. */
   words?: boolean;
+  /** Say what to change about it, over and over. */
+  talk?: boolean;
+  /** A slider back through everything tried. */
+  past?: boolean;
   /** Grab words to make them stronger or slower. */
   squeeze?: boolean;
   /** Pull the ghost of a movement. */
@@ -59,6 +73,8 @@ export interface TableOptions {
   onChange?: (saved: SavedTable) => void;
   onModel?: (status: ModelStatus) => void;
   onWords?: (made: WordSpec[]) => void;
+  /** Where the slider goes. Without one it sits on the table's bottom edge. */
+  sliderHost?: HTMLElement;
 }
 
 export interface SavedTable {
@@ -111,12 +127,12 @@ interface Live {
   asks: Map<string, "asking" | "failed">;
   why: Map<string, string>;
   pose: Pose;
+  talk: Talk;
 }
 
-type Tool = "hand" | "pencil" | "thumb";
+type Tool = "hand" | "pencil";
 
 const NEAR = 230;
-const THUMB = 44;
 const SETTLE_MS = 650;
 const SVG = "http://www.w3.org/2000/svg";
 
@@ -131,13 +147,11 @@ const el = <K extends keyof HTMLElementTagNameMap>(
   return node;
 };
 
-const wordKey = (key: string) => key.replace(/#\d+$/, "");
-
 export class Table {
   readonly root: HTMLElement;
-  private stage = el("div", "clay-stage");
+  private stage = el("div", "sk-stage");
   private strings = document.createElementNS(SVG, "svg");
-  private ghosts = el("div", "clay-ghosts");
+  private ghosts = el("div", "sk-ghosts");
   private lives = new Map<string, Live>();
   private made = new Map<string, WordSpec>();
   private selected: Live | null = null;
@@ -158,9 +172,11 @@ export class Table {
   private visible = true;
   private frameBusy = false;
   private tool: Tool = "hand";
-  private clay = CLAY[0];
+  private ink = INKS[0];
   private acting: Live | null = null;
-  private history: string[] = [];
+  private past = new Past();
+  private slider: Slider | null = null;
+  private travel = 0;
   private settle = new Map<string, number>();
   private abort = new Map<string, AbortController>();
   private queue: Promise<void> = Promise.resolve();
@@ -177,11 +193,15 @@ export class Table {
     private opts: TableOptions,
   ) {
     this.root = host;
-    host.classList.add("clay-table");
-    this.strings.classList.add("clay-strings");
+    host.classList.add("sk-table");
+    this.strings.classList.add("sk-strings");
     this.stage.tabIndex = -1;
     this.stage.append(this.strings, this.ghosts);
     host.append(this.stage);
+    if (opts.features.past) {
+      this.slider = new Slider((at) => void this.goTo(at));
+      (opts.sliderHost ?? host).append(this.slider.el);
+    }
     for (const w of opts.words ?? []) this.made.set(w.id, w);
     this.ready = this.start();
     this.listen();
@@ -224,15 +244,16 @@ export class Table {
   }
 
   place(thing: Thing): Live {
-    const node = el("div", "clay-thing");
+    const node = el("div", "sk-thing");
     node.dataset.id = thing.id;
-    const mover = el("div", "clay-mover");
-    const bubble = el("div", "clay-bubble");
+    const mover = el("div", "sk-mover");
+    const bubble = el("div", "sk-bubble");
     bubble.hidden = true;
-    const caption = el("div", "clay-caption");
+    const caption = el("div", "sk-caption");
     node.append(mover, bubble, caption);
     const live: Live = {
       thing,
+      talk: new Talk(this.talkHost(() => live)),
       el: node,
       mover,
       bubble,
@@ -265,11 +286,11 @@ export class Table {
     this.changed();
   }
 
-  setTool(tool: Tool, clay?: string): void {
+  setTool(tool: Tool, ink?: string): void {
     this.tool = tool;
-    // An open sentence would sit in the way of drawing and pushing.
+    // An open sentence would sit in the way of drawing.
     if (tool !== "hand") this.select(null);
-    if (clay) this.clay = clay;
+    if (ink) this.ink = ink;
     this.root.dataset.tool = tool;
   }
 
@@ -303,19 +324,63 @@ export class Table {
   }
 
   undo(): void {
-    if (this.history.length < 2) return;
-    this.history.pop();
-    const saved = JSON.parse(
-      this.history[this.history.length - 1],
-    ) as SavedTable;
+    void this.goTo(this.past.at - 1);
+  }
+
+  redo(): void {
+    void this.goTo(this.past.at + 1);
+  }
+
+  /** Puts the whole table back to one moment. What is unchanged keeps moving without a hitch. */
+  async goTo(at: number): Promise<void> {
+    for (const live of this.lives.values()) live.talk.stop();
+    const moment = this.past.go(at);
+    if (!moment) return;
+    this.slider?.show(this.past);
+    const saved = JSON.parse(moment.saved) as SavedTable;
+    const trip = ++this.travel;
+    for (const ctl of this.abort.values()) ctl.abort();
+    this.stopTakes();
+    this.closeBack();
+    this.stopActing();
+    // A word replaced since then has to be loaded again before anything plays it.
+    await Promise.all(
+      saved.words
+        .filter((w) => !this.made.has(w.id))
+        .map((w) =>
+          this.opts.sandbox.load(w.id, [w]).then(
+            () => void this.made.set(w.id, w),
+            () => undefined,
+          ),
+        ),
+    );
+    if (trip !== this.travel) return;
     this.restoring = true;
-    const wasSelected = this.selected?.thing.id;
-    this.select(null);
-    for (const live of this.lives.values()) live.el.remove();
-    this.lives.clear();
-    for (const thing of saved.things) this.place(thing);
-    if (wasSelected) this.selectById(wasSelected);
+    const ids = new Set(saved.things.map((t) => t.id));
+    for (const live of [...this.lives.values()])
+      if (!ids.has(live.thing.id)) this.remove(live);
+    const differs: Live[] = [];
+    for (const thing of saved.things) {
+      const live = this.lives.get(thing.id);
+      if (!live) {
+        this.place(thing);
+        continue;
+      }
+      const was = live.thing;
+      const does = (t: Thing) => JSON.stringify([t.text, t.amounts, t.made]);
+      const looks = (t: Thing) =>
+        JSON.stringify([t.w, t.h, t.turn, t.color, t.points]);
+      if (does(was) !== does(thing)) differs.push(live);
+      const redraw = looks(was) !== looks(thing);
+      Object.assign(was, thing);
+      if (redraw) this.redraw(live);
+      else this.lay(live);
+    }
+    for (const live of this.lives.values()) this.reread(live);
+    this.panel?.refresh();
+    for (const live of differs) this.showOff(live);
     this.restoring = false;
+    this.opts.onWords?.([...this.made.values()]);
     this.opts.onChange?.(this.save());
   }
 
@@ -336,7 +401,7 @@ export class Table {
       return;
     }
     if (this.guest) return;
-    const node = el("div", "clay-guest");
+    const node = el("div", "sk-guest");
     node.innerHTML =
       '<svg viewBox="0 0 24 24" width="24" height="24"><path d="M4 2l15 9-7 1.6L8.4 19z" fill="#7a9574" stroke="#fff" stroke-width="1.6"/></svg><span>pretend visitor</span>';
     this.stage.append(node);
@@ -410,7 +475,8 @@ export class Table {
       const play = live.plays.get(p.key);
       if (play && (!word || play.wordId !== word.id)) live.plays.delete(p.key);
       if (p.moment.kind === "every") this.every(live, p);
-      if (p.unknown && !thing.made[wordKey(p.key)]) this.knead(live, p, typing);
+      if (p.unknown && !thing.made[wordKey(p.key)])
+        this.workOut(live, p, typing);
     }
     this.drawCaption(live);
     this.drawStrings();
@@ -471,8 +537,6 @@ export class Table {
     this.stage.addEventListener("pointermove", (e) => {
       const [x, y] = this.at(e);
       this.mouse = { x, y, inside: true };
-      this.root.style.setProperty("--mx", `${x}px`);
-      this.root.style.setProperty("--my", `${y}px`);
     });
     this.stage.addEventListener(
       "pointerleave",
@@ -481,7 +545,6 @@ export class Table {
     this.stage.addEventListener("pointerdown", (e) => {
       if (this.tool === "pencil" && this.opts.features.draw)
         return this.drawLine(e);
-      if (this.tool === "thumb") return this.pressThumb(e);
       if (e.target === this.stage || e.target === this.strings)
         this.select(null);
     });
@@ -496,9 +559,10 @@ export class Table {
     }
     if (!this.root.contains(document.activeElement) && !this.mouse.inside)
       return;
-    if ((e.metaKey || e.ctrlKey) && e.key === "z") {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
       e.preventDefault();
-      this.undo();
+      if (e.shiftKey) this.redo();
+      else this.undo();
       return;
     }
     if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -594,9 +658,9 @@ export class Table {
     this.select(null);
     const points: Point[] = [this.at(down)];
     const svg = document.createElementNS(SVG, "svg");
-    svg.classList.add("clay-drawing");
+    svg.classList.add("sk-drawing");
     const path = document.createElementNS(SVG, "path");
-    path.style.stroke = this.clay;
+    path.style.stroke = this.ink;
     svg.append(path);
     this.stage.append(svg);
     this.stage.setPointerCapture(down.pointerId);
@@ -617,7 +681,7 @@ export class Table {
       points.push(this.at(e));
       const closed = closes();
       path.setAttribute("d", outline(points, closed));
-      path.style.fill = closed ? this.clay : "none";
+      path.style.fill = closed ? this.ink : "none";
     };
     const up = () => {
       this.stage.removeEventListener("pointermove", move);
@@ -632,8 +696,8 @@ export class Table {
       this.add(
         makeThing({
           kind,
-          name: this.freshName(closed ? "lump" : "squiggle"),
-          color: this.clay,
+          name: this.freshName(closed ? "shape" : "squiggle"),
+          color: this.ink,
           points: even,
           w: w + (closed ? 0 : 8),
           h: h + (closed ? 0 : 8),
@@ -673,36 +737,6 @@ export class Table {
     let n = 2;
     while (taken.has(`${base} ${n}`)) n++;
     return `${base} ${n}`;
-  }
-
-  private pressThumb(down: PointerEvent): void {
-    down.preventDefault();
-    this.stage.setPointerCapture(down.pointerId);
-    const touched = new Set<Live>();
-    const press = (e: PointerEvent) => {
-      const [x, y] = this.at(e);
-      for (const live of this.lives.values()) {
-        const { thing } = live;
-        if (!thing.points) continue;
-        if (!push(thing.points, x - thing.x, y - thing.y, THUMB)) continue;
-        touched.add(live);
-        // Pulling clay apart stretches the outline, so it is evened out as it goes.
-        thing.points = spread(thing.points, 9, thing.kind === "shape");
-        const { w, h, dx, dy } = recenter(thing.points);
-        Object.assign(thing, { w, h, x: thing.x + dx, y: thing.y + dy });
-        this.redraw(live);
-      }
-    };
-    const up = () => {
-      this.stage.removeEventListener("pointermove", press);
-      this.stage.removeEventListener("pointerup", up);
-      this.stage.removeEventListener("pointercancel", up);
-      if (touched.size) this.changed();
-    };
-    press(down);
-    this.stage.addEventListener("pointermove", press);
-    this.stage.addEventListener("pointerup", up);
-    this.stage.addEventListener("pointercancel", up);
   }
 
   select(live: Live | null): void {
@@ -1027,7 +1061,7 @@ export class Table {
   private letFall(live: Live, drop: { x: number; color: string }): void {
     if (this.drops > 160) return;
     this.drops++;
-    const dot = el("i", "clay-drop");
+    const dot = el("i", "sk-drop");
     const x = live.thing.x + live.pose.x + drop.x;
     const y = live.thing.y + live.pose.y + live.thing.h * 0.2;
     Object.assign(dot.style, {
@@ -1116,7 +1150,7 @@ export class Table {
   // ---- the model -----------------------------------------------------------------
 
   /** Asks for a phrase the table doesn't know, once the person has paused on it. */
-  private knead(live: Live, p: Phrase, typing: boolean): void {
+  private workOut(live: Live, p: Phrase, typing: boolean): void {
     const id = `${live.thing.id}:${p.key}`;
     if (live.asks.has(p.key) || !this.opts.model?.()) return;
     for (const [other, timer] of this.settle) {
@@ -1161,7 +1195,13 @@ export class Table {
     live.asks.set(p.key, "asking");
     this.panel?.refresh();
     try {
-      const word = await this.learn(model, live, p, ctl.signal);
+      const word = await this.learn(model, {
+        label: p.text,
+        key: p.key,
+        signal: ctl.signal,
+        messages: (retry) => wordMessages(live.thing.name, p.text, retry),
+        read: (reply) => readWord(reply, p.text),
+      });
       live.asks.delete(p.key);
       this.adopt(word);
       live.thing.made[wordKey(p.key)] = word.id;
@@ -1193,32 +1233,33 @@ export class Table {
     }
   }
 
+  /** Waits its turn, asks, and checks the answer. One bad answer gets a second try. */
   private learn(
     model: Model,
-    live: Live,
-    p: Phrase,
-    signal: AbortSignal,
-    unlike?: string[],
+    how: {
+      label: string;
+      key: string;
+      signal: AbortSignal;
+      messages: (retry?: { reply: string; why: string }) => ChatMessage[];
+      read: (reply: string) => WordSpec | { error: string };
+    },
   ): Promise<WordSpec> {
+    const { signal } = how;
     const job = this.queue.then(async () => {
       if (signal.aborted) throw new Error("no longer needed");
       this.busy++;
-      this.opts.onModel?.({ busy: this.busy, lastPhrase: p.text });
+      this.opts.onModel?.({ busy: this.busy, lastPhrase: how.label });
       let ms = 0;
       let error: string | undefined;
       try {
-        const name = live.thing.name;
         let retry: { reply: string; why: string } | undefined;
         for (let turn = 0; turn < 2; turn++) {
-          const messages = unlike
-            ? takesMessages(name, p.text, unlike)
-            : wordMessages(name, p.text, retry);
-          const reply = await model.ask(messages, {
+          const reply = await model.ask(how.messages(retry), {
             signal,
-            onText: (t) => this.back?.watch(p.key, t),
+            onText: (t) => this.back?.watch(how.key, t),
           });
           ms += reply.ms;
-          const word = readWord(reply.text, p.text);
+          const word = how.read(reply.text);
           const why = "error" in word ? word.error : await this.check(word);
           if (!why) return word as WordSpec;
           retry = { reply: reply.text.slice(0, 1200), why };
@@ -1232,7 +1273,7 @@ export class Table {
         this.opts.onModel?.({
           busy: this.busy,
           lastMs: ms,
-          lastPhrase: p.text,
+          lastPhrase: how.label,
           error,
         });
       }
@@ -1265,6 +1306,70 @@ export class Table {
   private adopt(word: WordSpec): void {
     this.made.set(word.id, word);
     this.opts.onWords?.([...this.made.values()]);
+  }
+
+  // ---- saying what to change --------------------------------------------------------
+
+  private talkHost(live: () => Live): TalkHost {
+    return {
+      get: () => {
+        const { text, amounts, made } = live().thing;
+        return structuredClone({ text, amounts, made });
+      },
+      put: (next, said, tag) => {
+        const { thing } = live();
+        const before = JSON.stringify([thing.text, thing.amounts, thing.made]);
+        Object.assign(thing, structuredClone(next));
+        if (
+          JSON.stringify([thing.text, thing.amounts, thing.made]) === before
+        ) {
+          if (said) this.past.call(`the ${thing.name}: ${said}`, tag);
+          this.slider?.show(this.past);
+          return;
+        }
+        this.reread(live(), true);
+        this.panel?.refresh();
+        this.showOff(live());
+        this.changed(said && `the ${thing.name}: ${said}`, tag);
+      },
+      around: () => ({
+        words: this.words,
+        things: this.named().filter((n) => n.id !== live().thing.id),
+      }),
+      hasModel: () => this.hasModel(),
+      told: () => {
+        if (this.selected === live()) this.panel?.refresh();
+      },
+      ask: async (p, doing, want, signal) => {
+        const from =
+          this.made.get(doing.made[wordKey(p.key)] ?? p.wordId ?? "") ??
+          BUILTIN_WORDS.find((w) => w.id === p.wordId) ??
+          null;
+        const { name } = live().thing;
+        let line = p.text;
+        const word = await this.learn(this.opts.model!()!, {
+          label: want,
+          key: p.key,
+          signal,
+          messages: (retry) => changeMessages(name, p.text, from, want, retry),
+          read: (reply) => {
+            line = readLine(reply, `${p.text} but ${want}`);
+            return readWord(reply, line);
+          },
+        });
+        this.adopt(word);
+        return { line, word };
+      },
+    };
+  }
+
+  /** Plays what just changed once, so nobody has to go and set it off to see it. */
+  private showOff(live: Live, only?: Set<string>): void {
+    for (const p of live.sentence.phrases) {
+      if (p.moment.kind === "always" || (only && !only.has(p.key))) continue;
+      const word = this.wordFor(live, p);
+      if (word && word.id !== "count") this.preview(live, p, word);
+    }
   }
 
   // ---- acting it out ---------------------------------------------------------------
@@ -1318,7 +1423,7 @@ export class Table {
     this.root.classList.add("is-choosing");
     const word = this.wordFor(live, p);
     const dials = this.dials(live, p);
-    const tray = el("div", "clay-takes");
+    const tray = el("div", "sk-takes");
     const ctl = new AbortController();
     const starts: [number, number][] = [
       [0.45, 1.5],
@@ -1373,7 +1478,13 @@ export class Table {
       for (const cell of cells) {
         cell.waiting(true);
         try {
-          const made = await this.learn(model, live, p, ctl.signal, seen);
+          const made = await this.learn(model, {
+            label: p.text,
+            key: p.key,
+            signal: ctl.signal,
+            messages: () => takesMessages(live.thing.name, p.text, seen),
+            read: (reply) => readWord(reply, p.text),
+          });
           if (ctl.signal.aborted) return;
           seen.push(made.says[made.says.length - 1]);
           cell.swap({
@@ -1459,12 +1570,12 @@ export class Table {
           }),
         );
     if (token !== this.planToken || this.selected !== live) return;
-    const node = el("div", "clay-ghost");
+    const node = el("div", "sk-ghost");
     if (!dial) {
       const face = drawThing(live.thing, this.opts.assets);
       node.append(face);
     }
-    const handle = el("button", "clay-grip");
+    const handle = el("button", "sk-grip");
     handle.type = "button";
     handle.title = "pull";
     handle.setAttribute("aria-label", `how much it ${p.text}`);
@@ -1591,7 +1702,7 @@ export class Table {
     const target = down.currentTarget as HTMLElement;
     target.setPointerCapture(down.pointerId);
     const line = document.createElementNS(SVG, "path");
-    line.classList.add("clay-string", "is-loose");
+    line.classList.add("sk-string", "is-loose");
     this.strings.append(line);
     let over: Live | null = null;
     const move = (e: PointerEvent) => {
@@ -1654,7 +1765,7 @@ export class Table {
         const from = this.lives.get(m.thingId);
         if (!from) continue;
         const path = document.createElementNS(SVG, "path");
-        path.classList.add("clay-string");
+        path.classList.add("sk-string");
         path.dataset.tie = `${from.thing.id}>${live.thing.id}`;
         this.strings.append(path);
       }
@@ -1751,17 +1862,26 @@ export class Table {
     return this.opts.features;
   }
 
+  /** The room there is, less whatever the slider covers. */
   size(): [number, number] {
-    return [this.stage.clientWidth, this.stage.clientHeight];
+    const covered = this.opts.sliderHost
+      ? 0
+      : (this.slider?.el.offsetHeight ?? 0);
+    return [this.stage.clientWidth, this.stage.clientHeight - covered];
   }
 
   typed(live: Live, text: string): void {
+    const before = new Set(live.sentence.phrases.map((p) => p.key));
     live.thing.text = text;
     this.closeBack();
     this.stopTakes();
     this.reread(live, true);
     this.panel?.refresh();
-    this.changed();
+    const fresh = live.sentence.phrases.filter(
+      (p) => !p.unknown && !before.has(p.key),
+    );
+    if (fresh.length) this.showOff(live, new Set(fresh.map((p) => p.key)));
+    this.changed("", `typing${live.thing.id}`);
   }
 
   rename(live: Live, name: string): void {
@@ -1831,9 +1951,7 @@ export class Table {
     target.addEventListener("pointercancel", up);
   }
 
-  look(
-    live: Live,
-  ): {
+  look(live: Live): {
     phrase: Phrase;
     word: WordSpec | null;
     amount: number;
@@ -1856,16 +1974,16 @@ export class Table {
     return !!this.opts.model?.();
   }
 
-  changed(): void {
+  changed(label = "", tag?: string): void {
     if (this.restoring) return;
-    this.remember();
+    for (const live of this.lives.values()) live.talk.settle();
+    this.remember(label, tag);
     this.opts.onChange?.(this.save());
   }
 
-  private remember(): void {
-    const now = JSON.stringify(this.save());
-    if (this.history[this.history.length - 1] !== now) this.history.push(now);
-    if (this.history.length > 80) this.history.shift();
+  private remember(label = "", tag?: string): void {
+    if (this.past.add(JSON.stringify(this.save()), label, tag))
+      this.slider?.show(this.past);
   }
 
   /** Lets everything unknown be asked for again, after a model turns up. */
@@ -1881,13 +1999,14 @@ export class Table {
 // ---- the sentence under a thing ------------------------------------------------------------
 
 class Panel {
-  readonly el = el("div", "clay-panel");
+  readonly el = el("div", "sk-panel");
   private line: SqueezeText;
-  private name = el("input", "clay-name");
-  private tools = el("div", "clay-tools");
-  private hint = el("div", "clay-hint");
-  private knot = el("button", "clay-knot");
-  private corner = el("button", "clay-corner");
+  private name = el("input", "sk-name");
+  private change = el("input", "sk-change");
+  private tools = el("div", "sk-tools");
+  private hint = el("div", "sk-hint");
+  private knot = el("button", "sk-knot");
+  private corner = el("button", "sk-corner");
   private start = { amount: 0.5, pace: 1 };
 
   constructor(
@@ -1897,7 +2016,7 @@ class Panel {
     const f = table.features;
     this.el.addEventListener("pointerdown", (e) => e.stopPropagation());
     this.line = new SqueezeText(
-      "clay-line",
+      "sk-line",
       `what the ${live.thing.name} does`,
       (text) => table.typed(live, text),
     );
@@ -1912,12 +2031,42 @@ class Panel {
     this.name.addEventListener("input", sizeName);
     sizeName();
     if (f.words) {
-      const row = el("div", "clay-row");
-      const the = el("label", "clay-the", "the ");
+      const row = el("div", "sk-row");
+      const the = el("label", "sk-the", "the ");
       the.append(this.name);
       row.append(the, this.line.el);
+      if (f.talk) row.append(this.change);
       this.el.append(row);
     }
+    if (f.talk) {
+      // Done with the sentence, on to reacting to it.
+      this.line.input.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter" || e.shiftKey || this.change.hidden) return;
+        e.preventDefault();
+        this.change.focus();
+      });
+    }
+    this.change.setAttribute("aria-label", "say what to change");
+    this.change.enterKeyHint = "done";
+    this.change.autocomplete = "off";
+    this.change.autocapitalize = "off";
+    this.change.addEventListener("input", () =>
+      live.talk.type(this.change.value),
+    );
+    this.change.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" && e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      const leave = e.key === "Escape" && !this.change.value;
+      this.change.value = "";
+      if (e.key === "Enter") live.talk.keep();
+      else live.talk.drop();
+      if (leave) this.change.blur();
+    });
+    this.change.addEventListener("blur", () => {
+      if (this.change.value.trim()) live.talk.keep();
+      this.change.value = "";
+    });
     this.el.append(this.hint, this.tools);
     const button = (label: string, act: (e: Event) => void) => {
       const b = el("button", "", label);
@@ -1949,7 +2098,14 @@ class Panel {
     if (f.resize) live.el.append(this.corner);
   }
 
+  /** The first words say what it does. After that, typing says what to change. */
   type(char: string): void {
+    if (this.table.features.talk && this.live.sentence.phrases.length) {
+      this.change.focus();
+      this.change.value += char;
+      this.change.dispatchEvent(new Event("input"));
+      return;
+    }
     const { input } = this.line;
     input.focus();
     const joint = input.value && !/\s$/.test(input.value) ? " " : "";
@@ -2004,7 +2160,7 @@ class Panel {
         end: whole || madeWhole ? p.end : p.wordEnd,
         className: [
           made ? "is-made" : "is-word",
-          waiting ? "is-kneading" : "",
+          waiting ? "is-waiting" : "",
           failed ? "is-failed" : "",
           stuck ? "is-stuck" : "",
         ].join(" "),
@@ -2038,6 +2194,15 @@ class Panel {
       notes.push(`can't start from "${m.text}" yet`);
     }
     this.line.set(live.thing.text, marks);
+    const { waiting, problem, last } = live.talk;
+    this.change.hidden = !live.sentence.phrases.length;
+    this.change.classList.toggle("is-waiting", waiting.length > 0);
+    this.change.placeholder = last
+      ? `Enter for "${last}" again`
+      : "slower, more nervous, then spins";
+    if (waiting.length)
+      notes.unshift(`making it "${waiting[0]}", this one keeps going`);
+    if (problem) notes.unshift(problem);
     this.note(notes[0] ?? "");
   }
 
@@ -2072,10 +2237,39 @@ class Panel {
   }
 }
 
+// ---- the slider back through everything tried ---------------------------------------------
+
+class Slider {
+  readonly el = el("label", "sk-past");
+  private range = el("input");
+  private says = el("output");
+
+  constructor(go: (at: number) => void) {
+    this.range.type = "range";
+    this.range.min = "0";
+    this.range.step = "1";
+    this.range.setAttribute("aria-label", "go back through what you tried");
+    this.el.hidden = true;
+    this.el.append(this.range, this.says);
+    this.el.addEventListener("pointerdown", (e) => e.stopPropagation());
+    this.range.addEventListener("input", () => go(Number(this.range.value)));
+  }
+
+  show(past: Past): void {
+    const last = past.moments.length - 1;
+    this.el.hidden = last < 1;
+    this.range.max = String(last);
+    this.range.value = String(past.at);
+    const back = last - past.at;
+    this.says.textContent = `${back ? `${back} back` : "now"}, ${past.now?.label ?? ""}`;
+    this.range.setAttribute("aria-valuetext", this.says.textContent);
+  }
+}
+
 // ---- the code on the back --------------------------------------------------------------------
 
 class Back {
-  readonly el = el("div", "clay-back");
+  readonly el = el("div", "sk-back");
   private live: Live;
   private boxes = new Map<string, HTMLElement>();
 
@@ -2083,7 +2277,7 @@ class Back {
     this.live = live;
     this.el.addEventListener("pointerdown", (e) => e.stopPropagation());
     live.el.classList.add("is-flipped");
-    const head = el("div", "clay-back-head");
+    const head = el("div", "sk-back-head");
     head.append(el("span", "", `back of the ${live.thing.name}`));
     const shut = el("button", "", "flip back");
     shut.type = "button";
@@ -2092,7 +2286,7 @@ class Back {
     this.el.append(head);
     const all = table.look(live);
     if (!all.length)
-      this.el.append(el("p", "clay-back-empty", "Nothing written yet."));
+      this.el.append(el("p", "sk-back-empty", "Nothing written yet."));
     for (const { phrase, word } of all) {
       const box = el("section");
       const title = el("h4");
@@ -2107,7 +2301,7 @@ class Back {
         );
       }
       title.append(el("b", "is-word", phrase.text));
-      const why = el("p", "clay-back-why");
+      const why = el("p", "sk-back-why");
       let timer = 0;
       const save = (source: string) => {
         window.clearTimeout(timer);
@@ -2119,7 +2313,7 @@ class Back {
         }, 260);
       };
       const code = new SqueezeText(
-        "clay-code",
+        "sk-code",
         `code for ${phrase.text}`,
         (text) => {
           code.setMarks(numberMarks(text, code, save));
@@ -2214,9 +2408,9 @@ interface Choice {
 }
 
 class Take {
-  readonly el = el("button", "clay-take");
-  private mover = el("div", "clay-mover");
-  private bubble = el("div", "clay-bubble");
+  readonly el = el("button", "sk-take");
+  private mover = el("div", "sk-mover");
+  private bubble = el("div", "sk-bubble");
   private began = performance.now();
   private frame = 0;
 
@@ -2237,7 +2431,7 @@ class Take {
   ) {
     this.el.type = "button";
     this.el.setAttribute("aria-label", `use this ${phrase.text}`);
-    const holder = el("div", "clay-take-holder");
+    const holder = el("div", "sk-take-holder");
     const k = Math.min(1, 70 / Math.max(thing.w, thing.h));
     holder.style.transform = `scale(${k})`;
     this.mover.append(drawThing(thing, assets));

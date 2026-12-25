@@ -114,6 +114,8 @@ const MOMENTS: { kind: MomentKind; re: RegExp; hours?: [number, number] }[] = [
 
 const MORE: [RegExp, number, number][] = [
   // pattern, amount change, pace multiplier
+  [/\b(?:very slowly|sleepily|lazily)\b/g, 0, 0.35],
+  [/\b(?:very|really) (?:quickly|fast)\b/g, 0, 2.6],
   [/\b(?:a tiny bit|barely|the tiniest bit)\b/g, -0.35, 1],
   [
     /\b(?:a little bit|a little|a bit|slightly|gently|softly|softer|gentler|less|smaller|lightly)\b/g,
@@ -126,7 +128,6 @@ const MORE: [RegExp, number, number][] = [
     1,
   ],
   [/\b(?:very|really|more|bigger|harder|higher|strongly|big|much)\b/g, 0.25, 1],
-  [/\b(?:very slowly|sleepily|lazily)\b/g, 0, 0.35],
   [/\b(?:slowly|slower|slow)\b/g, 0, 0.55],
   [/\b(?:quickly|fast|faster|quick)\b/g, 0, 1.7],
 ];
@@ -333,7 +334,7 @@ function splice(s: string, at: number, len: number): string {
   return s.slice(0, at) + " ".repeat(len) + s.slice(at + len);
 }
 
-function findMoment(
+export function findMoment(
   clause: string,
   offset: number,
   things: NamedThing[],

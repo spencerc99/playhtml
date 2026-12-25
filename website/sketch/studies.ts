@@ -1,10 +1,10 @@
-// ABOUTME: Six small tables, each with one way of making switched on, so each idea can be judged alone.
+// ABOUTME: Seven small tables, each with one way of making switched on, so each idea can be judged alone.
 // ABOUTME: They run the same code as the full table; only the features differ.
 
 import { ASSETS, currentModel, sandbox } from "./session";
-import { lump, scrapThing } from "./starters";
+import { scrapThing } from "./starters";
 import { Table, type TableFeatures } from "./table";
-import { makeThing, type Thing } from "./things";
+import type { Thing } from "./things";
 
 interface Study {
   title: string;
@@ -19,6 +19,23 @@ interface Study {
 }
 
 const STUDIES: Study[] = [
+  {
+    title: "Keep changing it",
+    tries: [
+      'Type "slower" under the sentence. It changes while you type.',
+      'Press Enter and say the next thing: "higher", "then spins", "on hover instead".',
+      '"More nervous" needs a model. The old one keeps going until the new one is ready.',
+      "Drag the slider back to an earlier version and carry on from there.",
+    ],
+    good: "You react to what you see instead of describing it again. The sentence always says what it does now.",
+    bad: "A reaction that needs a model still takes a second or two. Two in a row wait their turn.",
+    features: { words: true, squeeze: true, talk: true, past: true },
+    pick: 0,
+    things: (w, h) => [
+      scrapThing("bench", w * 0.36, h * 0.3, "when touched, jumps"),
+      scrapThing("lantern", w * 0.82, h * 0.36, "sways"),
+    ],
+  },
   {
     title: "Write on it",
     tries: [
@@ -41,24 +58,14 @@ const STUDIES: Study[] = [
       "Drag the yellow dot. The ghost shows the furthest it will go.",
       "Then touch the thing.",
     ],
-    good: "Closest to clay. The amount is set by your hand, and it works on words a model wrote too.",
+    good: "The amount is set by your hand, and it works on words a model wrote too.",
     bad: "Only shapes something that already moves. Light and color have no edge to pull, so they get a plain slider.",
     features: { ghosts: true },
     pick: 0,
     things: (w, h) => [
       scrapThing("cortado", w * 0.3, h * 0.68, "when touched, jumps"),
       scrapThing("lantern", w * 0.62, h * 0.45, "sways"),
-      makeThing({
-        kind: "shape",
-        name: "lump",
-        color: "#e8a63a",
-        points: lump(38, 2),
-        w: 94,
-        h: 84,
-        x: w * 0.85,
-        y: h * 0.62,
-        text: "when touched, grows",
-      }),
+      scrapThing("candle", w * 0.85, h * 0.6, "when touched, grows"),
     ],
   },
   {
@@ -125,16 +132,9 @@ const STUDIES: Study[] = [
     features: { back: true, words: true },
     pick: 0,
     things: (w, h) => [
-      makeThing({
-        kind: "shape",
-        name: "lump",
-        color: "#274b9e",
-        points: lump(52, 4),
-        w: 128,
-        h: 114,
-        x: w * 0.2,
-        y: h * 0.36,
-        text: "floats, sways",
+      scrapThing("cloud", w * 0.24, h * 0.3, "floats, sways", {
+        w: 170,
+        h: 81,
       }),
     ],
   },
@@ -156,11 +156,11 @@ export function mountStudies(host: HTMLElement): void {
   const back = el("a", "studies-link", "open the full table");
   back.href = "#table";
   head.append(
-    el("h1", "", "Six ways in"),
+    el("h1", "", "Seven ways in"),
     el(
       "p",
       "",
-      "Each of these is one way to make something without sending it off and waiting. All six are in the full table.",
+      "Each of these is one way to make something without sending it off and waiting. All of them are in the full table.",
     ),
     back,
   );

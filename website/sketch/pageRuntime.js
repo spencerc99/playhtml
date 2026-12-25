@@ -1,4 +1,4 @@
-// ABOUTME: The small player that goes inside a page copied from the clay table. Written out as is, so keep it readable.
+// ABOUTME: The small player that goes inside a page copied from the sketch table. Written out as is, so keep it readable.
 // ABOUTME: Expects `playhtml`, `words` and `things` to be in scope.
 const mouse = { x: -9999, y: -9999 };
 addEventListener("pointermove", (e) => {

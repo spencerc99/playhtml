@@ -1,4 +1,4 @@
-// ABOUTME: Checks what the clay table understands on its own, without a model.
+// ABOUTME: Checks what the sketch table understands on its own, without a model.
 // ABOUTME: Covers moments, amounts, sequences, other things, and which phrases need a model.
 import { describe, expect, it } from "vitest";
 import { BUILTIN_WORDS } from "../builtinWords";

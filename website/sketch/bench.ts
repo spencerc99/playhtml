@@ -1,11 +1,11 @@
-// ABOUTME: Times a local model on the same prompts the clay table sends, one word at a time.
-// ABOUTME: Usage: bun website/clay/bench.ts <server url> <model name> <out.json>. Saves raw replies and never runs them.
+// ABOUTME: Times a local model on the same prompts the sketch table sends, one word at a time.
+// ABOUTME: Usage: bun website/sketch/bench.ts <server url> <model name> <out.json>. Saves raw replies and never runs them.
 
 import { writeFileSync } from "node:fs";
 import { localModel, wordMessages } from "./model";
 import phrases from "./phrases.json";
 
-const [url = "http://localhost:8080", name = "", out = "clay-bench.json"] =
+const [url = "http://localhost:8080", name = "", out = "sketch-bench.json"] =
   process.argv.slice(2);
 const model = localModel(url, name);
 const rows = [];

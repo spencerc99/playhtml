@@ -4,8 +4,9 @@
 import type { Model } from "./model";
 import { Sandbox } from "./sandbox";
 
-declare const __CLAY_REVIEW__: boolean | undefined;
-export const REVIEW = typeof __CLAY_REVIEW__ !== "undefined" && __CLAY_REVIEW__;
+declare const __SKETCH_REVIEW__: boolean | undefined;
+export const REVIEW =
+  typeof __SKETCH_REVIEW__ !== "undefined" && __SKETCH_REVIEW__;
 export const ASSETS = "./scraps/";
 export const sandbox = new Sandbox({ bareWorkers: REVIEW });
 

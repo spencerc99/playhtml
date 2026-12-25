@@ -2,7 +2,7 @@
 // ABOUTME: Positions are worked out from the room there is.
 
 import type { SavedTable } from "./table";
-import { SCRAPS, makeThing, type Point, type Thing } from "./things";
+import { SCRAPS, makeThing, type Thing } from "./things";
 
 export const scrapThing = (
   name: string,
@@ -14,18 +14,6 @@ export const scrapThing = (
   const s = SCRAPS.find((q) => q.name === name)!;
   return makeThing({ ...s, kind: "image", x, y, text, ...more });
 };
-
-/** A soft lump of clay, slightly uneven, for places that need one before anybody has drawn. */
-export function lump(radius: number, seed = 1): Point[] {
-  const n = 40;
-  return Array.from({ length: n }, (_, i) => {
-    const a = (i / n) * Math.PI * 2;
-    const r =
-      radius *
-      (1 + 0.1 * Math.sin(a * 3 + seed) + 0.06 * Math.sin(a * 5 + seed * 2));
-    return [Math.cos(a) * r * 1.15, Math.sin(a) * r] as Point;
-  });
-}
 
 export function firstTable(w: number, h: number): SavedTable {
   const at = (x: number, y: number): [number, number] => [w * x, h * y];
@@ -45,7 +33,7 @@ export function firstTable(w: number, h: number): SavedTable {
         ),
         scrapThing(
           "bench",
-          ...at(0.5, 0.62),
+          ...at(0.5, 0.5),
           "when touched, hops then wobbles",
           { w: 170, h: 101 },
         ),
@@ -71,17 +59,7 @@ export function firstTable(w: number, h: number): SavedTable {
         ...at(0.4, 0.62),
         "when touched, jumps, then spins",
       ),
-      makeThing({
-        kind: "shape",
-        name: "lump",
-        color: "#c0373c",
-        points: lump(48),
-        w: 120,
-        h: 106,
-        x: w * 0.66,
-        y: h * 0.74,
-        text: "breathes slowly",
-      }),
+      scrapThing("lantern", ...at(0.62, 0.6), "sways slowly"),
     ],
   };
 }

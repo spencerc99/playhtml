@@ -143,12 +143,12 @@ addEventListener("message", (e) => {
     const url = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
     const w = new Worker(url);
     workers.set(open, w);
-    w.onerror = (err) => { err.preventDefault(); parent.postMessage({ clay: true, broke: open, why: err.message || "didn't make sense as code" }, "*"); };
+    w.onerror = (err) => { err.preventDefault(); parent.postMessage({ sketch: true, broke: open, why: err.message || "didn't make sense as code" }, "*"); };
     w.postMessage(0, [e.ports[0]]);
   }
   if (close) { workers.get(close)?.terminate(); workers.delete(close); }
 });
-parent.postMessage({ clay: true, up: true }, "*");
+parent.postMessage({ sketch: true, up: true }, "*");
 </script>`;
 
 export interface Job {
@@ -204,7 +204,7 @@ export class Sandbox {
       frame.title = "word sandbox";
       const give = window.setTimeout(() => resolve(false), 2500);
       window.addEventListener("message", (e) => {
-        if (e.source !== frame.contentWindow || !e.data?.clay) return;
+        if (e.source !== frame.contentWindow || !e.data?.sketch) return;
         if (e.data.up) {
           window.clearTimeout(give);
           resolve(true);

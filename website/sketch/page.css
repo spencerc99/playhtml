@@ -1,5 +1,5 @@
-/* ABOUTME: Page layout around the clay table: the top bar, the scraps tray, and model settings. */
-/* ABOUTME: Everything on the table itself is styled in clay.css. */
+/* ABOUTME: Page layout around the sketch table: the top bar, the scraps tray, and model settings. */
+/* ABOUTME: Everything on the table itself is styled in table.css. */
 :root {
   color-scheme: light;
 }
@@ -47,11 +47,25 @@ input {
     Georgia,
     serif;
 }
+.back-slider {
+  flex: 0 1 300px;
+  margin-left: auto;
+}
+.back-slider .sk-past {
+  position: static;
+  translate: none;
+  width: auto;
+  padding: 0;
+  box-shadow: none;
+  gap: 0;
+}
+.back-slider .sk-past[hidden] {
+  display: none;
+}
 .acts {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  margin-left: auto;
 }
 .top button,
 .tools > button,
@@ -113,6 +127,7 @@ button[aria-pressed="true"] {
   }
 }
 .tray {
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -286,18 +301,29 @@ button[aria-pressed="true"] {
   transform: translate(-50%, 0);
 }
 @media (max-width: 640px) {
-  .tools {
-    flex-wrap: wrap;
-  }
   .settings {
     left: 16px;
     top: 96px;
   }
   .top {
-    padding: 6px 12px;
+    padding: 4px 12px 6px;
+    gap: 4px 14px;
+  }
+  .top h1 {
+    font-size: 27px;
+  }
+  .top .status {
+    flex: 1 1 0;
+    min-width: 0;
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .status::before {
+    display: inline-block;
   }
   .acts {
-    margin-left: 0;
     flex-wrap: nowrap;
     overflow-x: auto;
     width: 100%;
@@ -305,8 +331,23 @@ button[aria-pressed="true"] {
   .acts button {
     flex: none;
   }
+  /* Its room is kept from the start, so the table doesn't shift when it appears. */
+  .back-slider {
+    flex: 1 0 100%;
+    order: 3;
+    height: 46px;
+  }
+  /* One row to swipe through, so most of the screen is table. */
   .tray {
-    padding: 6px 12px 8px;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding: 4px 12px;
+  }
+  .tray > * {
+    flex: none;
+  }
+  .scraps {
+    overflow: visible;
   }
 }
 [hidden] {
@@ -382,7 +423,7 @@ button[aria-pressed="true"] {
   margin: 0 0 10px;
 }
 .study-stage {
-  height: 440px;
+  min-height: 440px;
 }
 .studies-foot {
   padding: 30px max(5vw, 16px) 60px;
@@ -401,6 +442,6 @@ button[aria-pressed="true"] {
     padding: 22px 16px 16px;
   }
   .study-stage {
-    height: 420px;
+    min-height: 440px;
   }
 }
