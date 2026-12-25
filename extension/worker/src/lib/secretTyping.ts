@@ -20,10 +20,40 @@ const SECRET_FIELD = new RegExp(
  * keep out "blog-in", "designing", and theregister.com.
  */
 const SIGN_IN_PAGE =
-  /(?<!b)log[-_]?in|(?<!de)sign[-_]?in|sign[-_]?up|(?<!the)register|passw|[^a-z](auth|oauth2?|sso|2fa|mfa)(?![a-z])/i;
+  /(?<!b)log[-_]?in|(?<!de)sign[-_]?in|sign[-_]?up|(?<!the)register|passw|(?<![a-z])(auth|oauth2?|sso|2fa|mfa)(?![a-z])/i;
+
+/** Query parameters some sites use to pick the page, as in `?action=login`. */
+const PAGE_PARAMS = ["action", "do", "mode", "page", "route", "view"];
+
+/** Whether the address is a sign-in page. Other query parameters can hold search words, so they don't count. */
+function isSignInPage(pageUrl: string): boolean {
+  let address = pageUrl;
+  try {
+    const url = new URL(pageUrl);
+    const pages = PAGE_PARAMS.map((name) => url.searchParams.get(name) ?? "");
+    address = [url.host + url.pathname, url.hash, ...pages].join(" ");
+  } catch {
+    // Not a URL: judge the text as it is.
+  }
+  return SIGN_IN_PAGE.test(address);
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Whether the readable part of what was typed is only digits, as in a card
+ * number or a one-time code in a field whose name says nothing about it.
+ */
+function isLongNumber(steps: readonly unknown[]): boolean {
+  const typed = steps
+    .map((step) =>
+      isRecord(step) && typeof step.text === "string" ? step.text : "",
+    )
+    .join("")
+    .replace(/[\s-]/g, "");
+  return typed.length >= 4 && /^[\d\u2588]+$/.test(typed);
 }
 
 /**
@@ -41,7 +71,8 @@ export function hideSecretTyping(
   }
   const isSecret =
     (typeof data.t === "string" && SECRET_FIELD.test(data.t)) ||
-    (typeof pageUrl === "string" && SIGN_IN_PAGE.test(pageUrl));
+    (typeof pageUrl === "string" && isSignInPage(pageUrl)) ||
+    isLongNumber(data.sequence);
   if (!isSecret) return data;
 
   return {

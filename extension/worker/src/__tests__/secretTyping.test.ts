@@ -67,7 +67,10 @@ describe("hideSecretTyping", () => {
     "https://login.example.com/",
     "https://example.com/account/register",
     "https://example.com/auth/start",
+    "https://auth.example.com/",
     "https://example.com/reset-password",
+    "https://example.com/index.php?action=login",
+    "https://example.com/app#/login",
   ])("hides typing in an unnamed field on %s", (url) => {
     expect(shownText(".form-control", url)).toBe("█".repeat(9));
   });
@@ -77,10 +80,30 @@ describe("hideSecretTyping", () => {
     "https://example.com/authors/one",
     "https://example.com/designing",
     "https://example.com/blog-in-brief",
+    "https://example.com/search?q=register",
+    "https://example.com/results?query=how+to+login",
     undefined,
   ])("leaves an ordinary field on %s alone", (url) => {
     expect(shownText(".form-control", url)).toBe("hello you");
   });
+
+  it.each(["123456", "4242 4242 4242 4242", "42-42-42", "1\u25883\u2588"])(
+    "hides the number %s in a field with an ordinary name",
+    (text) => {
+      const data = hideSecretTyping("keyboard", typing(".input", text), PAGE);
+      expect((data as ReturnType<typeof typing>).sequence[0].text).toBe(
+        "\u2588".repeat(text.length),
+      );
+    },
+  );
+
+  it.each(["42", "room 1234", "2 eggs, 100 g flour"])(
+    "leaves %s in a field with an ordinary name",
+    (text) => {
+      const data = typing(".input", text);
+      expect(hideSecretTyping("keyboard", data, PAGE)).toBe(data);
+    },
+  );
 
   it("keeps timing, deletions, and position, and does not change its input", () => {
     const data = typing("#password");
