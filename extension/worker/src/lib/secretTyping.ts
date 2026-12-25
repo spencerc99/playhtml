@@ -3,16 +3,28 @@
 
 const HIDDEN_CHAR = "\u2588";
 
-/** Ids, class names, and tag names (`data.t`) of fields that hold a secret. */
-const SECRET_FIELD = new RegExp(
+/**
+ * What a field's name contains when it holds a secret, read in lower case with
+ * its separators removed: `card-number`, `cardNumber`, and `CARD_NUMBER` are
+ * all `cardnumber`.
+ */
+const SECRET_NAME = new RegExp(
   [
-    "passw|passcode|passphrase|pwd|pass(?![a-z])",
-    "cvv|cvc|card[-_ ]?num|ccnum|security[-_ ]?code",
-    "(^|[^a-z])(otp|otc|mfa|2fa|totp|pin)(?![a-z])",
-    "one[-_ ]?time|verif.{0,20}code|sms[-_ ]?code|twofactor|two[-_]factor|authcode",
+    "passw|passcode|passphrase|passkey|pwd|pswd",
+    "contrase[n\u00f1]a|motdepasse|kennwort|wachtwoord",
+    "cvv|cvc|cardnum|cardexp|ccnum|ccexp|creditcard|debitcard",
+    "2fa|twofa|onetime|socialsecurity",
+    "(verif.{0,20}|confirm.{0,5}|auth.{0,10}|security|sms|email|phone|mobile|login|access|backup|recovery|reset)code",
+    "(api|private|recovery|secret)key|seedphrase|mnemonic",
   ].join("|"),
-  "i",
 );
+
+/** Whole words in a field's name that say it holds a secret, such as `otp` in `otpInput`. */
+const SECRET_WORD =
+  /^(pw|psw|senha|csc|cvn|[a-z]*otp|otc|mfa|tfa|pin|ssn|secret|token)(code|input|field)?\d*$/;
+
+/** A word ending in "pass", as in `userpass`, but not an ordinary one. */
+const PASS_WORD = /(?<!^(?:com|encom|by|over|under|tres))pass\d*$/;
 
 /**
  * Pages for signing in or up. A password field there often has a name that
@@ -20,7 +32,7 @@ const SECRET_FIELD = new RegExp(
  * keep out "blog-in", "designing", and theregister.com.
  */
 const SIGN_IN_PAGE =
-  /(?<!b)log[-_]?in|(?<!de)sign[-_]?in|sign[-_]?up|(?<!the)register|passw|(?<![a-z])(auth|oauth2?|sso|2fa|mfa)(?![a-z])/i;
+  /(?<!b)log[-_]?in|(?<!de)sign[-_]?in|sign[-_]?up|(?<!the)register|passw|(?<![a-z])(auth|oauth2?|sso|2fa|mfa|t?otp|two[-_]?factor)(?![a-z])/i;
 
 /** Query parameters some sites use to pick the page, as in `?action=login`. */
 const PAGE_PARAMS = ["action", "do", "mode", "page", "route", "view"];
@@ -42,12 +54,17 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Whether a field's selector names a secret. `#otpCode` and `#OTPCode` are also read as `otp-Code`. */
+/** Whether a field's selector (`#id`, `.class`, or tag name) names a secret. */
 function namesSecret(selector: string): boolean {
-  const separated = selector
-    .replace(/([A-Z])([A-Z][a-z])/g, "$1-$2")
-    .replace(/([a-z\d])([A-Z])/g, "$1-$2");
-  return SECRET_FIELD.test(selector) || SECRET_FIELD.test(separated);
+  const words = selector
+    .replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu, "$1 $2")
+    .replace(/([\p{Ll}\d])(\p{Lu})/gu, "$1 $2")
+    .toLowerCase()
+    .split(/[^\p{L}\d]+/u);
+  return (
+    SECRET_NAME.test(words.join("")) ||
+    words.some((word) => SECRET_WORD.test(word) || PASS_WORD.test(word))
+  );
 }
 
 /** Whether the readable part of `text` is only digits, four or more long counting hidden ones. */
