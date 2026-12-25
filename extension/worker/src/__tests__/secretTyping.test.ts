@@ -76,6 +76,11 @@ describe("hideSecretTyping", () => {
     "#ssn",
     "#apiKey",
     "#contrase\u00f1a",
+    "#otp1input",
+    "#step2pin",
+    "#smsotp",
+    "#confirmotp",
+    "#userpin",
   ])("hides everything typed in %s", (selector) => {
     expect(shownText(selector)).toBe("█".repeat(9));
   });
@@ -104,6 +109,85 @@ describe("hideSecretTyping", () => {
     undefined,
   ])("leaves typing in %s alone", (selector) => {
     expect(shownText(selector)).toBe("hello you");
+  });
+
+  // Every way of writing each secret word must be hidden, so that a change
+  // made for one spelling can't let another through.
+  it.each([
+    "password",
+    "pass",
+    "pwd",
+    "pw",
+    "passcode",
+    "passphrase",
+    "cvv",
+    "cvc",
+    "csc",
+    "pin",
+    "otp",
+    "totp",
+    "otc",
+    "mfa",
+    "tfa",
+    "2fa",
+    "ssn",
+    "secret",
+    "token",
+    "card number",
+    "cc number",
+    "credit card",
+    "two factor",
+    "two fa",
+    "one time code",
+    "verification code",
+    "confirmation code",
+    "authentication code",
+    "security code",
+    "sms code",
+    "login code",
+    "access code",
+    "backup code",
+    "recovery code",
+    "reset code",
+    "api key",
+  ])("hides %s in every spelling", (phrase) => {
+    const words = phrase.split(" ");
+    const title = (word: string) => word[0].toUpperCase() + word.slice(1);
+    const camel = words.map((word, i) => (i ? title(word) : word)).join("");
+    const pascal = words.map(title).join("");
+    const kebab = words.join("-");
+    const snake = words.join("_");
+    const upper = words.join("").toUpperCase();
+    const bases = [camel, pascal, kebab, snake, words.join(""), upper];
+    const names = [
+      ...bases,
+      snake.toUpperCase(),
+      ...bases.flatMap((base) => [
+        `${base}1`,
+        `${base}-1`,
+        `${base}_input`,
+        `${base}1input`,
+        `${base}2Field`,
+        `1${base}`,
+        `step2${base}`,
+        `step2-${base}-3`,
+        `user-${base}`,
+        `form_${base}_field`,
+      ]),
+      `user${pascal}`,
+      `user${upper}`,
+      `${camel}Input`,
+      `${pascal}Input`,
+      `${upper}Input`,
+      `user${upper}Input`,
+      `form2${pascal}3Input`,
+    ];
+    const shown = names.filter((name) =>
+      [`#${name}`, `.${name}`].some(
+        (selector) => shownText(selector) !== "\u2588".repeat(9),
+      ),
+    );
+    expect(shown).toEqual([]);
   });
 
   it.each([

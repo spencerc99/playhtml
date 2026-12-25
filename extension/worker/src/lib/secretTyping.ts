@@ -21,10 +21,10 @@ const SECRET_NAME = new RegExp(
 
 /** Whole words in a field's name that say it holds a secret, such as `otp` in `otpInput`. */
 const SECRET_WORD =
-  /^(pw|psw|senha|csc|cvn|[a-z]*otp|otc|mfa|tfa|pin|ssn|secret|token)(code|input|field)?\d*$/;
+  /^((user|sms|email|card|login|my|new|old|enter|input|txt)?(pw|psw|senha|csc|cvn|otc|mfa|tfa|pin|ssn|secret|token)|[a-z]*otp)(code|input|field)?$/;
 
 /** A word ending in "pass", as in `userpass`, but not an ordinary one. */
-const PASS_WORD = /(?<!^(?:com|encom|by|over|under|tres))pass\d*$/;
+const PASS_WORD = /(?<!^(?:com|encom|by|over|under|tres))pass$/;
 
 /**
  * Pages for signing in or up. A password field there often has a name that
@@ -54,11 +54,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Whether a field's selector (`#id`, `.class`, or tag name) names a secret. */
+/**
+ * Whether a field's selector (`#id`, `.class`, or tag name) names a secret.
+ * Capitals, digits, and separators all start a new word.
+ */
 function namesSecret(selector: string): boolean {
   const words = selector
     .replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu, "$1 $2")
-    .replace(/([\p{Ll}\d])(\p{Lu})/gu, "$1 $2")
+    .replace(/(\p{Ll})(\p{Lu})/gu, "$1 $2")
+    .replace(/(\p{L})(\d)/gu, "$1 $2")
+    .replace(/(\d)(\p{L})/gu, "$1 $2")
     .toLowerCase()
     .split(/[^\p{L}\d]+/u);
   return (
