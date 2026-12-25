@@ -50,6 +50,8 @@ describe("hideSecretTyping", () => {
     "#mfaCode",
     "#userPin",
     "#smsOtp",
+    "#OTPCode",
+    "#PINInput",
   ])("hides everything typed in %s", (selector) => {
     expect(shownText(selector)).toBe("█".repeat(9));
   });
@@ -106,6 +108,7 @@ describe("hideSecretTyping", () => {
   it.each([
     ["corrected", "4242424x", 1, "242424242"],
     ["cleared", "4242424242424242", 16, "hello"],
+    ["cleared after a typo", "4242424242424242x", 17, "hello"],
   ])(
     "hides a long number that was %s midway",
     (_, first, deletedCount, then) => {
@@ -129,6 +132,18 @@ describe("hideSecretTyping", () => {
       ]);
     },
   );
+
+  it("leaves an address that starts with a number alone when its end is corrected", () => {
+    const data = {
+      t: ".input",
+      sequence: [
+        { action: "type", text: "1234 Main Stx", timestamp: 0 },
+        { action: "backspace", deletedCount: 1, timestamp: 100 },
+        { action: "type", text: "reet", timestamp: 200 },
+      ],
+    };
+    expect(hideSecretTyping("keyboard", data, PAGE)).toBe(data);
+  });
 
   it.each(["42", "room 1234", "2 eggs, 100 g flour"])(
     "leaves %s in a field with an ordinary name",

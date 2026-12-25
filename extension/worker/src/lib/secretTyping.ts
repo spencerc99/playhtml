@@ -42,32 +42,40 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Whether a field's selector names a secret. `#otpCode` is also read as `#otp-Code`. */
+/** Whether a field's selector names a secret. `#otpCode` and `#OTPCode` are also read as `otp-Code`. */
 function namesSecret(selector: string): boolean {
-  return (
-    SECRET_FIELD.test(selector) ||
-    SECRET_FIELD.test(selector.replace(/([a-z\d])([A-Z])/g, "$1-$2"))
-  );
+  const separated = selector
+    .replace(/([A-Z])([A-Z][a-z])/g, "$1-$2")
+    .replace(/([a-z\d])([A-Z])/g, "$1-$2");
+  return SECRET_FIELD.test(selector) || SECRET_FIELD.test(separated);
 }
 
-/** Whether the readable part of `text` is only digits, four or more long. */
+/** Whether the readable part of `text` is only digits, four or more long counting hidden ones. */
 function isLongNumber(text: string): boolean {
   const typed = text.replace(/[\s-]/g, "");
-  return typed.length >= 4 && /^[\d\u2588]+$/.test(typed);
+  return typed.length >= 4 && /^[\d\u2588]+$/.test(typed) && /\d/.test(typed);
+}
+
+/** The part of `text` before its first readable character that isn't in a number. */
+function leadingNumber(text: string): string {
+  return /^[\d\u2588\s-]*/.exec(text)![0];
 }
 
 /**
- * Whether the field held only a long number at the end, or before something
- * was deleted. That covers a card number or one-time code in a field whose
- * name says nothing about it, including one corrected or cleared midway.
+ * Whether the field ended up holding only a long number, or started with one
+ * that was then deleted into. That covers a card number or one-time code in a
+ * field whose name says nothing about it, including one corrected or cleared
+ * midway. An address like "1234 Main St" with its end corrected stays.
  */
 function typesLongNumber(steps: readonly unknown[]): boolean {
   let shown = "";
   for (const step of steps) {
     if (!isRecord(step)) continue;
     if (typeof step.deletedCount === "number" && step.deletedCount > 0) {
-      if (isLongNumber(shown)) return true;
-      shown = shown.slice(0, Math.max(0, shown.length - step.deletedCount));
+      const kept = Math.max(0, shown.length - step.deletedCount);
+      const number = leadingNumber(shown);
+      if (kept < number.length && isLongNumber(number)) return true;
+      shown = shown.slice(0, kept);
     }
     if (typeof step.text === "string") shown += step.text;
   }
