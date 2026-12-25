@@ -44,6 +44,12 @@ describe("hideSecretTyping", () => {
     "#one-time-code",
     "#verificationCode",
     "#pin",
+    "#passField",
+    "#otpCode",
+    "#pinCode",
+    "#mfaCode",
+    "#userPin",
+    "#smsOtp",
   ])("hides everything typed in %s", (selector) => {
     expect(shownText(selector)).toBe("█".repeat(9));
   });
@@ -94,6 +100,33 @@ describe("hideSecretTyping", () => {
       expect((data as ReturnType<typeof typing>).sequence[0].text).toBe(
         "\u2588".repeat(text.length),
       );
+    },
+  );
+
+  it.each([
+    ["corrected", "4242424x", 1, "242424242"],
+    ["cleared", "4242424242424242", 16, "hello"],
+  ])(
+    "hides a long number that was %s midway",
+    (_, first, deletedCount, then) => {
+      const data = {
+        t: ".input",
+        sequence: [
+          { action: "type", text: first, timestamp: 0 },
+          { action: "backspace", deletedCount, timestamp: 100 },
+          { action: "type", text: then, timestamp: 200 },
+        ],
+      };
+      const { sequence } = hideSecretTyping(
+        "keyboard",
+        data,
+        PAGE,
+      ) as typeof data;
+      expect(sequence.map((step) => step.text)).toEqual([
+        "\u2588".repeat(first.length),
+        undefined,
+        "\u2588".repeat(then.length),
+      ]);
     },
   );
 

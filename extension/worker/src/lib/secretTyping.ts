@@ -42,18 +42,36 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/**
- * Whether the readable part of what was typed is only digits, as in a card
- * number or a one-time code in a field whose name says nothing about it.
- */
-function isLongNumber(steps: readonly unknown[]): boolean {
-  const typed = steps
-    .map((step) =>
-      isRecord(step) && typeof step.text === "string" ? step.text : "",
-    )
-    .join("")
-    .replace(/[\s-]/g, "");
+/** Whether a field's selector names a secret. `#otpCode` is also read as `#otp-Code`. */
+function namesSecret(selector: string): boolean {
+  return (
+    SECRET_FIELD.test(selector) ||
+    SECRET_FIELD.test(selector.replace(/([a-z\d])([A-Z])/g, "$1-$2"))
+  );
+}
+
+/** Whether the readable part of `text` is only digits, four or more long. */
+function isLongNumber(text: string): boolean {
+  const typed = text.replace(/[\s-]/g, "");
   return typed.length >= 4 && /^[\d\u2588]+$/.test(typed);
+}
+
+/**
+ * Whether the field held only a long number at the end, or before something
+ * was deleted. That covers a card number or one-time code in a field whose
+ * name says nothing about it, including one corrected or cleared midway.
+ */
+function typesLongNumber(steps: readonly unknown[]): boolean {
+  let shown = "";
+  for (const step of steps) {
+    if (!isRecord(step)) continue;
+    if (typeof step.deletedCount === "number" && step.deletedCount > 0) {
+      if (isLongNumber(shown)) return true;
+      shown = shown.slice(0, Math.max(0, shown.length - step.deletedCount));
+    }
+    if (typeof step.text === "string") shown += step.text;
+  }
+  return isLongNumber(shown);
 }
 
 /**
@@ -70,9 +88,9 @@ export function hideSecretTyping(
     return data;
   }
   const isSecret =
-    (typeof data.t === "string" && SECRET_FIELD.test(data.t)) ||
+    (typeof data.t === "string" && namesSecret(data.t)) ||
     (typeof pageUrl === "string" && isSignInPage(pageUrl)) ||
-    isLongNumber(data.sequence);
+    typesLongNumber(data.sequence);
   if (!isSecret) return data;
 
   return {
