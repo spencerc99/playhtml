@@ -1862,12 +1862,14 @@ export class Table {
     return this.opts.features;
   }
 
-  /** The room there is, less whatever the slider covers. */
+  /** How much of the bottom edge the slider takes. */
+  get covered(): number {
+    const el = this.opts.sliderHost ? null : this.slider?.el;
+    return el?.offsetHeight ? el.offsetHeight + 10 : 0;
+  }
+
   size(): [number, number] {
-    const covered = this.opts.sliderHost
-      ? 0
-      : (this.slider?.el.offsetHeight ?? 0);
-    return [this.stage.clientWidth, this.stage.clientHeight - covered];
+    return [this.stage.clientWidth, this.stage.clientHeight - this.covered];
   }
 
   typed(live: Live, text: string): void {
@@ -2211,6 +2213,15 @@ class Panel {
     const [sw, sh] = this.table.size();
     const pw = Math.min(380, sw - 16);
     this.el.style.width = `${pw}px`;
+    if (sw < 520) {
+      // On a phone it keeps to one edge, so it doesn't hop about as its lines come and go.
+      this.el.style.left = "8px";
+      const low = y > sh * 0.58;
+      this.el.style.top = low ? "8px" : "auto";
+      this.el.style.bottom = low ? "auto" : `${this.table.covered + 8}px`;
+      return;
+    }
+    this.el.style.bottom = "auto";
     this.el.style.left = `${Math.max(8, Math.min(sw - pw - 8, x - pw / 2))}px`;
     const tall = this.el.offsetHeight || 90;
     const gap = this.table.features.resize ? 24 : 14;

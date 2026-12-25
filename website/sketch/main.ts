@@ -136,10 +136,9 @@ const acts = el("nav", "acts");
 top.append(acts);
 toggle(acts, "captions", true, (on) => table.showCaptions(on));
 toggle(acts, "pretend visitor", false, (on) => table.setGuest(on));
-button(acts, "undo", () => table.undo());
 button(acts, "start over", () => {
   table.clear();
-  say("cleared. Undo brings it back.");
+  say("cleared. The slider brings it back.");
 });
 button(acts, "copy as playhtml", async () => {
   const html = exportPlayhtml(table.save(), { pictures: PICTURES });

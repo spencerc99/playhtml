@@ -364,6 +364,10 @@
   accent-color: #1c1c1c;
   cursor: ew-resize;
 }
+.sk-table .sk-past input:focus-visible,
+.sk-past input:focus-visible {
+  outline-offset: -2px;
+}
 .sk-past output {
   font: 400 14px/1.3 var(--sans);
   overflow: hidden;

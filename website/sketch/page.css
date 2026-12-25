@@ -48,7 +48,7 @@ input {
     serif;
 }
 .back-slider {
-  flex: 0 1 300px;
+  flex: 0 1 230px;
   margin-left: auto;
 }
 .back-slider .sk-past {
@@ -99,6 +99,8 @@ button[aria-pressed="true"] {
   outline-offset: 2px;
 }
 .top .status {
+  flex: 0 1 auto;
+  min-width: 0;
   border: 0;
   background: none;
   padding: 0 4px;
@@ -107,6 +109,7 @@ button[aria-pressed="true"] {
 }
 .status::before {
   content: "";
+  display: inline-block;
   width: 9px;
   height: 9px;
   border-radius: 50%;
@@ -124,6 +127,24 @@ button[aria-pressed="true"] {
 @keyframes beat {
   to {
     scale: 1.6;
+  }
+}
+@media (min-width: 1000px) {
+  .top {
+    flex-wrap: nowrap;
+  }
+  .top > * {
+    flex: none;
+  }
+  .top .status {
+    flex: 1 1 0;
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .top .back-slider {
+    flex: 0 1 230px;
   }
 }
 .tray {
@@ -319,9 +340,6 @@ button[aria-pressed="true"] {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-  .status::before {
-    display: inline-block;
   }
   .acts {
     flex-wrap: nowrap;
