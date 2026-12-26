@@ -90,6 +90,11 @@ PARTYKIT_HOST=localhost:1999 \
 PARTYKIT_HOST=localhost:1999 SMOKE_ENV_FILE=/path/to/.dev.vars \
   bun run --cwd smoke-tests test:partykit:stale-admission
 
+# Verifies a deployed server loads a room, relays a change to a second client,
+# and answers on presence. The Sync Server Deploy workflow runs it against
+# production, so it only uses one reserved room.
+PARTYKIT_HOST=api-staging.playhtml.fun bun smoke:partykit:deploy-check
+
 # Runs the standard PartyKit checks.
 SMOKE_ENV_FILE=/path/to/.dev.vars bun smoke:partykit
 ```
@@ -130,6 +135,7 @@ Config:
 - `PLAYHTML_PARTYKIT_SMOKE_PORT`: port for the local presence-only Worker started by `smoke:partykit:presence-local`. Defaults to `1998`.
 - `SMOKE_ENV_FILE`: optional `.dev.vars` or `.env` file to load before the script reads `ADMIN_TOKEN`.
 - `ADMIN_TOKEN`: required for the compaction, stale-compaction, emergency, soak, and stale-admission smokes.
+- `PARTYKIT_CHECK_TIMEOUT_MS`: how long the deploy check waits for each part. Defaults to `60000`.
 - `PARTYKIT_SOAK_UPSERT_INTERVAL_MS`: delay between one client's roster upserts in the soak. Defaults to `10`.
 - `PARTYKIT_SOAK_SYNC_TIMEOUT_MS`: per-client sync timeout in the soak. Defaults to `30000`.
 - `PARTYKIT_HIBERNATION_WAIT_MS`: idle wait for the hibernation smoke. Defaults to `90000`.
