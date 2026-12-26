@@ -162,6 +162,23 @@ export async function clearFeatureOverrides(): Promise<void> {
 }
 
 /**
+ * Takes on choices made in another browser. Where both browsers have a choice
+ * for the same feature, `prefer` says whose is used.
+ */
+export async function importFeatureOverrides(
+  value: unknown,
+  prefer: "file" | "here",
+): Promise<void> {
+  const file = parseFeatureOverrides(value);
+  if (Object.keys(file).length === 0) return;
+  const here = await getFeatureOverrides();
+  await browser.storage.local.set({
+    [FEATURE_OVERRIDES_STORAGE_KEY]:
+      prefer === "file" ? { ...here, ...file } : { ...file, ...here },
+  });
+}
+
+/**
  * Reads this participant's feature access from the Worker, signed with the
  * stored identity key so nobody else can look up the same id. Throws when no
  * stored identity holds the key for `publicId`.
