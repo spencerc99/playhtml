@@ -110,7 +110,7 @@ export interface ElementInitializer<T = any, U = any, V = any> {
   /**
    * Save a drag once, when the person lets go. While they drag, `setData`
    * still shows every step to everyone on the page; only the last one is kept.
-   * When several people drag it at once, their changes to numbers add up.
+   * When several people drag it at once, the newest step wins.
    */
   saveOnRelease?: boolean;
   // Used to set up any additional event handlers. May return a cleanup

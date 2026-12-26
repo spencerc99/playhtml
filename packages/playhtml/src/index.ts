@@ -1197,7 +1197,6 @@ function buildElementAwarenessClient(): void {
     liveGestureClient = new LiveGestureClient({
       transport,
       onChange: (key, fields) => getGestureHandler(key)?.showDrag(fields),
-      onLetGoTogether: (key) => getGestureHandler(key)?.saveShown(),
     });
   } catch (error) {
     elementAwarenessRoom = null;

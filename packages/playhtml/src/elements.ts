@@ -444,11 +444,6 @@ export class ElementHandler<T = any, U = any, V = any> {
   saveUnsaved(): void {
     if (!this.hasUnsavedDrag) return;
     this.hasUnsavedDrag = false;
-    this.saveShown();
-  }
-
-  /** Saves what everyone's drags add up to, on top of the latest saved data. */
-  saveShown(): void {
     const fields = this.liveGesture?.getFields();
     if (fields) this.onChange(this.withFields(fields));
   }
