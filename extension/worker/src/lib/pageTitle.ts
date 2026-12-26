@@ -11,7 +11,13 @@
 const EMAIL =
   /(?<![@\p{L}\p{N}._%+-])(?:"[^"@]{1,200}"|[\p{L}\p{N}._%+-][\p{L}\p{N}._%+'\u2019&!#$*^~-]{0,200})@(?:[\p{L}\p{N}-]+\.)+\p{L}[\p{L}\p{N}-]+/gu;
 
-/** `title` with "[email]" in place of each email address, and the rest as it is. */
+/**
+ * What an address becomes: the block that hidden typing uses. Always the same
+ * number of them, so a title doesn't tell how long the address was.
+ */
+const HIDDEN_EMAIL = "\u2588".repeat(8);
+
+/** `title` with blocks in place of each email address, and the rest as it is. */
 export function cleanPageTitle(title: string): string {
-  return title.includes("@") ? title.replace(EMAIL, "[email]") : title;
+  return title.includes("@") ? title.replace(EMAIL, HIDDEN_EMAIL) : title;
 }

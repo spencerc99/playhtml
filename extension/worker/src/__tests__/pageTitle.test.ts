@@ -6,15 +6,15 @@ import { cleanPageTitle } from '../lib/pageTitle';
 
 describe('cleanPageTitle', () => {
   it.each([
-    ['Inbox (3) - ada@example.com - Gmail', 'Inbox (3) - [email] - Gmail'],
-    ['Lunch on Friday? - ada@example.com - Gmail', 'Lunch on Friday? - [email] - Gmail'],
-    ['Inbox | ada@example.com | Proton Mail', 'Inbox | [email] | Proton Mail'],
-    ['ada.l+news@mail.example.co.uk | Account', '[email] | Account'],
-    ['Ada <ada@example.com>, bob@example.com', 'Ada <[email]>, [email]'],
-    ['jos\u00e9@ejemplo.es', '[email]'],
-    ["Inbox - jane.o'connor@example.com - Mail", 'Inbox - [email] - Mail'],
-    ['From "jane doe"@example.com', 'From [email]'],
-    ["Results for 'ada@example.com'", "Results for '[email]'"],
+    ['Inbox (3) - ada@example.com - Gmail', 'Inbox (3) - ████████ - Gmail'],
+    ['Lunch on Friday? - ada@example.com - Gmail', 'Lunch on Friday? - ████████ - Gmail'],
+    ['Inbox | ada@example.com | Proton Mail', 'Inbox | ████████ | Proton Mail'],
+    ['ada.l+news@mail.example.co.uk | Account', '████████ | Account'],
+    ['Ada <ada@example.com>, bob@example.com', 'Ada <████████>, ████████'],
+    ['jos\u00e9@ejemplo.es', '████████'],
+    ["Inbox - jane.o'connor@example.com - Mail", 'Inbox - ████████ - Mail'],
+    ['From "jane doe"@example.com', 'From ████████'],
+    ["Results for 'ada@example.com'", "Results for '████████'"],
   ])('replaces the addresses in %j', (title, cleaned) => {
     expect(cleanPageTitle(title)).toBe(cleaned);
   });

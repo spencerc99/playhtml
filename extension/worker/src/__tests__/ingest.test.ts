@@ -237,7 +237,7 @@ describe('handleIngest', () => {
 
     expect(res.status).toBe(200);
     await flushBackgroundWork();
-    const title = 'Inbox - [email] - Gmail';
+    const title = 'Inbox - ████████ - Gmail';
     expect(metadataHistoryRpc).toHaveBeenCalledWith(
       'record_page_metadata_snapshot',
       expect.objectContaining({

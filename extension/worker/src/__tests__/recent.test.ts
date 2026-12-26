@@ -260,7 +260,7 @@ describe('recent events with page metadata', () => {
     const result = await loadRecentEvents(env, ALL_NAVIGATION);
     if (result.error) throw new Error(result.error.message);
 
-    const titles = ['Settings - [email]', '[email]'];
+    const titles = ['Settings - ████████', '████████'];
     const titlesOf = (events: { data: unknown }[]) =>
       events.map((event) => (event.data as { title: string }).title);
     expect(titlesOf(result.events)).toEqual(titles);
