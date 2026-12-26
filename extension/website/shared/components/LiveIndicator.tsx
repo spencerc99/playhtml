@@ -15,7 +15,7 @@ interface LiveIndicatorProps {
   style?: React.CSSProperties;
 }
 
-const TEAL = "#4a9a8a";
+const TEAL = "var(--wwo-accent-teal, #4a9a8a)";
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 

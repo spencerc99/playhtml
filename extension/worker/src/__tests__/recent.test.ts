@@ -280,6 +280,36 @@ describe('recent events with page metadata', () => {
     });
   });
 
+  it('hides typing from password fields and sign-in pages', async () => {
+    const typed = (index: number, t: string, url: string) => ({
+      ...makeRow(index),
+      type: 'keyboard',
+      url,
+      data: { t, event: 'type', sequence: [{ action: 'type', text: 'abc123', timestamp: 0 }] },
+    });
+    fakeEventTables({
+      events: {
+        data: [
+          typed(0, '#password', 'https://example.com/'),
+          typed(1, '.field', 'https://example.com/login'),
+          typed(2, '.field', 'https://example.com/'),
+        ],
+        error: null,
+      },
+      pageMeta: () => ({ data: [], error: null }),
+      participants: { data: [], error: null },
+    });
+
+    const response = await handleRecent(
+      new Request('https://worker.example/events/recent?type=keyboard'),
+      env,
+    );
+    const events = (await response.json()) as { data: { sequence: { text: string }[] } }[];
+
+    expect(events.map((event) => event.data.sequence[0].text))
+      .toEqual(['\u2588'.repeat(6), '\u2588'.repeat(6), 'abc123']);
+  });
+
   it('sends the CORS header on both failure responses', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     fakeEventTables({

@@ -1,6 +1,6 @@
 // ABOUTME: Drives the real PartyServer load and alarm paths to verify breaker behavior.
 // ABOUTME: Asserts rooms stay available while failed work backs off or is disabled.
-import { beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import * as awarenessProtocol from "y-protocols/awareness";
@@ -67,7 +67,18 @@ mock.module("cloudflare:workers", () => ({
 // A single mutable row stands in for the room's `documents` record. Tests assert
 // against `persistedRow.document` to prove risky paths never overwrite real data.
 type PersistedRow = { document: string | null };
-const persistedRow: PersistedRow = { document: null };
+// Like Postgres, gives the row a new version whenever anything writes it.
+let rowVersion = 1;
+let persistedDocument: string | null = null;
+const persistedRow: PersistedRow = {
+  get document() {
+    return persistedDocument;
+  },
+  set document(document) {
+    rowVersion += 1;
+    persistedDocument = document;
+  },
+};
 let upsertCalls: Array<{ name: string; document: string }> = [];
 let upsertError: Error | null = null;
 let beforeUpsert: (() => Promise<void>) | null = null;
@@ -76,12 +87,15 @@ let afterUpsert: (() => Promise<void>) | null = null;
 // Counts reads of the documents row. The load-backoff contract requires that a
 // deferred room never touches Supabase at all, which this makes observable.
 let documentReadCount = 0;
+let versionReadCount = 0;
 let documentReadErrors: Error[] = [];
 let beforeDocumentRead: (() => Promise<void>) | null = null;
 
-function createDocumentRead() {
+function createDocumentRead(columns: string) {
+  const readsDocument = columns.split(",")[0] === "document";
   const maybeSingle = async () => {
-    documentReadCount += 1;
+    if (readsDocument) documentReadCount += 1;
+    else versionReadCount += 1;
     await beforeDocumentRead?.();
     const error = documentReadErrors.shift();
     if (error) {
@@ -91,7 +105,9 @@ function createDocumentRead() {
       data:
         persistedRow.document === null
           ? null
-          : { document: persistedRow.document },
+          : readsDocument
+            ? { document: persistedRow.document, version: String(rowVersion) }
+            : { version: String(rowVersion) },
       error: null,
     };
   };
@@ -107,22 +123,26 @@ function createDocumentRead() {
 const supabaseStub = {
   from() {
     return {
-      select() {
+      select(columns: string) {
         return {
           eq() {
-            return createDocumentRead();
+            return createDocumentRead(columns);
           },
         };
       },
-      async upsert(row: { name: string; document: string }) {
-        upsertCalls.push(row);
-        await beforeUpsert?.();
-        if (upsertError) {
-          return { error: { message: upsertError.message } };
-        }
-        persistedRow.document = row.document;
-        await afterUpsert?.();
-        return { error: null };
+      upsert(row: { name: string; document: string }) {
+        const single = async () => {
+          upsertCalls.push(row);
+          await beforeUpsert?.();
+          if (upsertError) {
+            return { data: null, error: { message: upsertError.message } };
+          }
+          persistedRow.document = row.document;
+          const version = String(rowVersion);
+          await afterUpsert?.();
+          return { data: { version }, error: null };
+        };
+        return { select: () => ({ single }) };
       },
     };
   },
@@ -189,6 +209,7 @@ function buildRoom(storage: FakeStorage, name: string, doc?: Y.Doc) {
     cachedResetEpoch: { value: undefined, writable: true },
     compactionAutosaveSnapshot: { value: null, writable: true },
     emptyRoomCompactionPromise: { value: null, writable: true },
+    sentDocumentOnConnect: { value: new Map(), writable: true },
     getConnections: { value: () => [], writable: true },
   }) as any;
 
@@ -323,6 +344,7 @@ beforeEach(() => {
   beforeUpsert = null;
   afterUpsert = null;
   documentReadCount = 0;
+  versionReadCount = 0;
   documentReadErrors = [];
   beforeDocumentRead = null;
   kvStore.clear();
@@ -2704,6 +2726,111 @@ describe("quarantine data safety", () => {
     );
   });
 
+  function documentUpdateMessage(key: string, value: string): Uint8Array {
+    const editor = new Y.Doc();
+    editor.getMap("play").set(key, value);
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, 0);
+    syncProtocol.writeUpdate(encoder, Y.encodeStateAsUpdate(editor));
+    editor.destroy();
+    return encoding.toUint8Array(encoder);
+  }
+
+  function plainConnection(id: string) {
+    const state: Record<string, unknown> = {};
+    return {
+      id,
+      readyState: 1,
+      send: () => {},
+      close: () => {},
+      get state() {
+        return state;
+      },
+      setState: (next: unknown) => {
+        Object.assign(
+          state,
+          typeof next === "function" ? next(state) : next
+        );
+      },
+    };
+  }
+
+  test("compaction keeps a socket edit that arrives while it reads the saved copy", async () => {
+    const { room } = createRoom();
+    room.documentLoadCompleted = true;
+    room.attachPersistenceObserver();
+    room.document.getMap("play").set("before", "present");
+    const candidate = room.buildCompactedDocument(room.document);
+    expect(candidate).not.toBeNull();
+    persistedRow.document = candidate.sourceBase64;
+
+    beforeDocumentRead = async () => {
+      beforeDocumentRead = null;
+      await room.onMessage(
+        plainConnection("editor"),
+        documentUpdateMessage("during-read", "kept")
+      );
+    };
+    const originalWarn = console.warn;
+    console.warn = () => {};
+    try {
+      expect(
+        await room.commitCompactedDocument({ compactedDocument: candidate })
+      ).toBe(false);
+    } finally {
+      console.warn = originalWarn;
+    }
+
+    expect(room.document.getMap("play").get("during-read")).toBe("kept");
+    const persistedDoc = new Y.Doc();
+    Y.applyUpdate(
+      persistedDoc,
+      new Uint8Array(Buffer.from(persistedRow.document!, "base64"))
+    );
+    expect(persistedDoc.getMap("play").get("during-read")).toBe("kept");
+  });
+
+  test("compaction logs socket edits dropped while it saves", async () => {
+    const { room } = createRoom();
+    room.documentLoadCompleted = true;
+    room.attachPersistenceObserver();
+    room.document.getMap("play").set("before", "present");
+    const candidate = room.buildCompactedDocument(room.document);
+    expect(candidate).not.toBeNull();
+
+    beforeUpsert = async () => {
+      beforeUpsert = null;
+      await room.onMessage(
+        plainConnection("editor"),
+        documentUpdateMessage("during-save", "dropped")
+      );
+    };
+    const warnings: string[] = [];
+    const originalWarn = console.warn;
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args.map(String).join(" "));
+    };
+    try {
+      expect(
+        await room.commitCompactedDocument({
+          compactedDocument: candidate,
+          validatePersistedSource: false,
+        })
+      ).toBe(true);
+    } finally {
+      console.warn = originalWarn;
+    }
+
+    expect(room.document.getMap("play").has("during-save")).toBe(false);
+    expect(
+      warnings.some((line) =>
+        line.includes(
+          "Dropped socket edits while compaction paused saves: room=example-room, messages=1"
+        )
+      )
+    ).toBe(true);
+  });
+
   test("a restart keeps the previous document when compaction did not commit", async () => {
     const { room, storage } = createRoom();
     room.documentLoadCompleted = true;
@@ -3258,48 +3385,48 @@ describe("quarantine data safety", () => {
   });
 });
 
+function createConnection(id: string) {
+  const state: Record<string, unknown> = {};
+  const sent: unknown[] = [];
+  const closes: Array<{ code: number; reason: string }> = [];
+  return {
+    sent,
+    closes,
+    connection: {
+      id,
+      readyState: 1,
+      send: (message: unknown) => sent.push(message),
+      close: (code: number, reason: string) => closes.push({ code, reason }),
+      get state() {
+        return state;
+      },
+      setState: (next: unknown) => {
+        const resolved = typeof next === "function" ? next(state) : next;
+        for (const key of Object.keys(state)) delete state[key];
+        Object.assign(state, resolved);
+      },
+    },
+  };
+}
+
+function syncStep1(doc: Y.Doc): Uint8Array {
+  const encoder = encoding.createEncoder();
+  encoding.writeVarUint(encoder, 0);
+  syncProtocol.writeSyncStep1(encoder, doc);
+  return encoding.toUint8Array(encoder);
+}
+
+function customMessages(sent: unknown[]): Array<Record<string, unknown>> {
+  return sent
+    .filter(
+      (message): message is string =>
+        typeof message === "string" && message.startsWith("__YPS:")
+    )
+    .map((message) => JSON.parse(message.slice(6)));
+}
+
 describe("stale reset-epoch connections", () => {
   const SERVER_EPOCH = 1_700_000_000_000;
-
-  function createConnection(id: string) {
-    const state: Record<string, unknown> = {};
-    const sent: unknown[] = [];
-    const closes: Array<{ code: number; reason: string }> = [];
-    return {
-      sent,
-      closes,
-      connection: {
-        id,
-        readyState: 1,
-        send: (message: unknown) => sent.push(message),
-        close: (code: number, reason: string) => closes.push({ code, reason }),
-        get state() {
-          return state;
-        },
-        setState: (next: unknown) => {
-          const resolved = typeof next === "function" ? next(state) : next;
-          for (const key of Object.keys(state)) delete state[key];
-          Object.assign(state, resolved);
-        },
-      },
-    };
-  }
-
-  function syncStep1(doc: Y.Doc): Uint8Array {
-    const encoder = encoding.createEncoder();
-    encoding.writeVarUint(encoder, 0);
-    syncProtocol.writeSyncStep1(encoder, doc);
-    return encoding.toUint8Array(encoder);
-  }
-
-  function customMessages(sent: unknown[]): Array<Record<string, unknown>> {
-    return sent
-      .filter(
-        (message): message is string =>
-          typeof message === "string" && message.startsWith("__YPS:")
-      )
-      .map((message) => JSON.parse(message.slice(6)));
-  }
 
   function createStaleRoom() {
     const doc = new Y.Doc();
@@ -3466,5 +3593,360 @@ describe("stale reset-epoch connections", () => {
 
     expect(storage.values.get("emptyRoomCompactAfter")).toBe(deadline);
     expect(storage.writeLog.length).toBe(writesBefore);
+  });
+});
+
+describe("waking from the stored document copy", () => {
+  const largeDoc = () => buildLargeDoc(3 * 1024 * 1024);
+
+  async function openedRoom(doc = largeDoc()) {
+    persistedRow.document = encodeDoc(doc);
+    const { room, storage } = createRoom();
+    await startRoom(room);
+    documentReadCount = 0;
+    versionReadCount = 0;
+    return { room, storage };
+  }
+
+  test("a large room wakes without downloading its document again", async () => {
+    const { room, storage } = await openedRoom();
+
+    const woken = restartRoom(storage);
+    await startRoom(woken);
+
+    expect(documentReadCount).toBe(0);
+    expect(versionReadCount).toBe(1);
+    expect(docToJson(woken.document)).toEqual(docToJson(room.document));
+  });
+
+  test("a wake after a save sees the saved edit", async () => {
+    const { room, storage } = await openedRoom();
+    room.document.getMap("play").set("edit", "saved");
+    expect(await room.saveLiveDocument()).toBe(true);
+    documentReadCount = 0;
+
+    const woken = restartRoom(storage);
+    await startRoom(woken);
+
+    expect(documentReadCount).toBe(0);
+    expect(woken.document.getMap("play").get("edit")).toBe("saved");
+  });
+
+  test("a row written by anything else is downloaded, and becomes the new copy", async () => {
+    const { storage } = await openedRoom();
+    const newer = largeDoc();
+    newer.getMap("play").set("edit", "from elsewhere");
+    persistedRow.document = encodeDoc(newer);
+
+    const woken = restartRoom(storage);
+    await startRoom(woken);
+    expect(documentReadCount).toBe(1);
+    expect(woken.document.getMap("play").get("edit")).toBe("from elsewhere");
+
+    const wokenAgain = restartRoom(storage);
+    await startRoom(wokenAgain);
+    expect(documentReadCount).toBe(1);
+    expect(wokenAgain.document.getMap("play").get("edit")).toBe(
+      "from elsewhere"
+    );
+  });
+
+  test("a row deleted from the database is not brought back by the copy", async () => {
+    const { storage } = await openedRoom();
+    persistedRow.document = null;
+
+    const woken = restartRoom(storage);
+    await startRoom(woken);
+
+    expect(docToJson(woken.document)).toBeNull();
+  });
+
+  test("a copy with a missing piece is ignored", async () => {
+    const { storage } = await openedRoom();
+    storage.values.delete("documentCopy:1");
+
+    const woken = restartRoom(storage);
+    await startRoom(woken);
+
+    expect(documentReadCount).toBe(1);
+    expect(woken.document.getMap("play").size).toBeGreaterThan(0);
+  });
+
+  test("a failed version check falls back to downloading the document", async () => {
+    const { storage } = await openedRoom();
+    documentReadErrors = [new Error("network")];
+
+    const woken = restartRoom(storage);
+    await startRoom(woken);
+
+    expect(versionReadCount).toBe(1);
+    expect(documentReadCount).toBe(1);
+    expect(woken.document.getMap("play").size).toBeGreaterThan(0);
+  });
+
+  describe("with a single load attempt", () => {
+    beforeEach(() => {
+      workerEnv.SUPABASE_LOAD_ATTEMPTS = "1";
+      workerEnv.DOCUMENT_COPY_LOOKUP_TIMEOUT_MS = "20";
+    });
+    afterEach(() => {
+      workerEnv.SUPABASE_LOAD_ATTEMPTS = "3";
+      delete workerEnv.DOCUMENT_COPY_LOOKUP_TIMEOUT_MS;
+      delete workerEnv.SUPABASE_LOAD_TIMEOUT_MS;
+      beforeDocumentRead = null;
+    });
+
+    test("an unreadable copy still leaves the download its attempt", async () => {
+      const { storage } = await openedRoom();
+      const get = storage.get.bind(storage);
+      storage.get = async (key) => {
+        if (key.startsWith("documentCopy:")) throw new Error("storage error");
+        return get(key);
+      };
+
+      const woken = restartRoom(storage);
+      await startRoom(woken);
+
+      expect(documentReadCount).toBe(1);
+      expect(woken.persistenceMode.kind).toBe("available");
+      expect(woken.document.getMap("play").size).toBeGreaterThan(0);
+    });
+
+    test("a version check that never answers leaves the download its full time", async () => {
+      const { storage } = await openedRoom();
+      // Shorter than the lookup and the download together.
+      workerEnv.DOCUMENT_COPY_LOOKUP_TIMEOUT_MS = "150";
+      workerEnv.SUPABASE_LOAD_TIMEOUT_MS = "200";
+      let reads = 0;
+      beforeDocumentRead = () => {
+        reads += 1;
+        return reads === 1
+          ? new Promise(() => {})
+          : new Promise((resolve) => setTimeout(resolve, 100));
+      };
+
+      const woken = restartRoom(storage);
+      await startRoom(woken);
+
+      expect(versionReadCount).toBe(1);
+      expect(documentReadCount).toBe(1);
+      expect(woken.persistenceMode.kind).toBe("available");
+      expect(woken.document.getMap("play").size).toBeGreaterThan(0);
+    });
+  });
+
+  test("a save still succeeds when the copy cannot be written", async () => {
+    const { room, storage } = await openedRoom();
+    const put = storage.put.bind(storage);
+    storage.put = async (key, value) => {
+      if (key.startsWith("documentCopy")) throw new Error("storage full");
+      return put(key, value);
+    };
+    room.document.getMap("play").set("edit", "saved");
+    expect(await room.saveLiveDocument()).toBe(true);
+
+    storage.put = put;
+    const woken = restartRoom(storage);
+    await startRoom(woken);
+    expect(woken.document.getMap("play").get("edit")).toBe("saved");
+  });
+
+  test("a small room keeps no copy", async () => {
+    const { storage } = await openedRoom(jsonToDoc({ "can-move": { a: { x: 1 } } }));
+
+    expect([...storage.values.keys()].join()).not.toContain("documentCopy");
+  });
+
+  test("a room that shrinks drops its old copy", async () => {
+    const { room, storage } = await openedRoom();
+    await room.restoreFromSnapshot(
+      encodeDoc(jsonToDoc({ "can-move": { a: { x: 1 } } })),
+      { bumpEpoch: true }
+    );
+
+    expect([...storage.values.keys()].join()).not.toContain("documentCopy");
+  });
+});
+
+describe("sending the document as a client connects", () => {
+  const SERVER_EPOCH = 1_800_000_000_000;
+
+  function createLoadedRoom(resetEpoch: number | null) {
+    const doc = new Y.Doc();
+    doc.getMap("play").set("shared", "server-value");
+    const { room, storage } = createRoom();
+    room.document = doc;
+    room.document.awareness = new awarenessProtocol.Awareness(doc);
+    room.documentLoadCompleted = true;
+    room.pendingConnectionUrls = new Map();
+    if (resetEpoch !== null) storage.values.set("resetEpoch", resetEpoch);
+    return room;
+  }
+
+  async function join(room: any, id: string, query: string) {
+    const client = createConnection(id);
+    await room.onConnect(client.connection, {
+      request: new Request(
+        `https://example.com/parties/main/example-room?_pk=${id}${query}`
+      ),
+    });
+    return client;
+  }
+
+  // Applies the sync messages in `sent` and says how many carried a document.
+  function receive(sent: unknown[], doc = new Y.Doc()) {
+    let documents = 0;
+    for (const message of sent) {
+      if (!(message instanceof Uint8Array)) continue;
+      const decoder = decoding.createDecoder(message);
+      if (decoding.readVarUint(decoder) !== 0) continue;
+      const kind = syncProtocol.readSyncMessage(
+        decoder,
+        encoding.createEncoder(),
+        doc,
+        null
+      );
+      if (kind === syncProtocol.messageYjsSyncStep2) documents += 1;
+    }
+    return { documents, shared: doc.getMap("play").get("shared") };
+  }
+
+  test("a client with nothing gets the document once, before asking", async () => {
+    const room = createLoadedRoom(null);
+    const client = await join(room, "new", "&needsDocument=1");
+    expect(receive(client.sent)).toEqual({
+      documents: 1,
+      shared: "server-value",
+    });
+
+    await room.onMessage(client.connection, syncStep1(new Y.Doc()));
+    expect(receive(client.sent).documents).toBe(1);
+
+    // Asking again later is answered as usual.
+    await room.onMessage(client.connection, syncStep1(new Y.Doc()));
+    expect(receive(client.sent).documents).toBe(2);
+  });
+
+  test("a client that wrote something while connecting still gets its answer", async () => {
+    const room = createLoadedRoom(null);
+    const client = await join(room, "wrote", "&needsDocument=1");
+    const doc = new Y.Doc();
+    doc.getMap("play").set("mine", 1);
+
+    await room.onMessage(client.connection, syncStep1(doc));
+
+    expect(receive(client.sent).documents).toBe(2);
+  });
+
+  test("a client that does not ask up front is sent the document on request", async () => {
+    const room = createLoadedRoom(null);
+    const client = await join(room, "older", "");
+    expect(receive(client.sent).documents).toBe(0);
+
+    await room.onMessage(client.connection, syncStep1(new Y.Doc()));
+    expect(receive(client.sent).shared).toBe("server-value");
+  });
+
+  test("a new client in a reset room gets the document, and edits made while it was pending", async () => {
+    const room = createLoadedRoom(SERVER_EPOCH);
+    const client = await join(room, "new", "&needsDocument=1");
+    expect(client.connection.state.__playhtmlAdmission).toBe("pending");
+    expect(receive(client.sent)).toEqual({
+      documents: 1,
+      shared: "server-value",
+    });
+
+    room.document.getMap("play").set("shared", "edited-while-pending");
+    await room.onMessage(client.connection, syncStep1(new Y.Doc()));
+
+    expect(client.connection.state.__playhtmlAdmission).toBeUndefined();
+    expect(customMessages(client.sent)).toContainEqual({
+      type: "reset-epoch",
+      resetEpoch: SERVER_EPOCH,
+    });
+    expect(receive(client.sent).shared).toBe("edited-while-pending");
+  });
+
+  // What a client that merged everything in `sent` answers the server with.
+  function replyWithDocumentFrom(sent: unknown[]): Uint8Array {
+    const doc = new Y.Doc();
+    receive(sent, doc);
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, 0);
+    syncProtocol.writeSyncStep2(encoder, doc);
+    return encoding.toUint8Array(encoder);
+  }
+
+  function restoredDocument(): string {
+    const doc = new Y.Doc();
+    doc.getMap("play").set("shared", "restored");
+    return encodeDoc(doc);
+  }
+
+  test("a client sent the document before a reset cannot bring it back", async () => {
+    const room = createLoadedRoom(SERVER_EPOCH);
+    room.document.getMap("play").set("deleted-by-reset", true);
+    const client = await join(room, "new", "&needsDocument=1");
+    expect(receive(client.sent).documents).toBe(1);
+
+    await room.restoreFromSnapshot(restoredDocument(), { bumpEpoch: true });
+    // Encoded while the client was still empty.
+    await room.onMessage(client.connection, syncStep1(new Y.Doc()));
+    await room.onMessage(
+      client.connection,
+      replyWithDocumentFrom(client.sent)
+    );
+
+    expect(client.connection.state.__playhtmlAdmission).toBe("held");
+    expect(customMessages(client.sent)).toContainEqual(
+      expect.objectContaining({ type: "room-reset" })
+    );
+    expect(room.document.getMap("play").toJSON()).toEqual({
+      shared: "restored",
+    });
+  });
+
+  test("a client connecting in the middle of a reset is not sent the old document", async () => {
+    const room = createLoadedRoom(SERVER_EPOCH);
+    // The new epoch is visible before the live document is replaced.
+    const epochSet = createDeferred();
+    const finishReset = createDeferred();
+    const setResetEpoch = room.setResetEpoch.bind(room);
+    room.setResetEpoch = async (epoch: number) => {
+      await setResetEpoch(epoch);
+      epochSet.resolve();
+      await finishReset.promise;
+    };
+    const reset = room.restoreFromSnapshot(restoredDocument(), {
+      bumpEpoch: true,
+    });
+    await epochSet.promise;
+
+    const client = await join(room, "mid-reset", "&needsDocument=1");
+    expect(receive(client.sent).documents).toBe(0);
+
+    finishReset.resolve();
+    await reset;
+    await room.onMessage(client.connection, syncStep1(new Y.Doc()));
+    expect(receive(client.sent).shared).toBe("restored");
+  });
+
+  test("a client that picks up old history from another tab is still held", async () => {
+    const room = createLoadedRoom(SERVER_EPOCH);
+    const client = await join(room, "second-tab", "&needsDocument=1");
+    const oldHistory = new Y.Doc();
+    oldHistory.getMap("play").set("deleted-by-reset", true);
+
+    await room.onMessage(client.connection, syncStep1(oldHistory));
+
+    expect(client.connection.state.__playhtmlAdmission).toBe("held");
+    expect(customMessages(client.sent)).toContainEqual(
+      expect.objectContaining({ type: "room-reset" })
+    );
+    const update = encoding.createEncoder();
+    encoding.writeVarUint(update, 0);
+    syncProtocol.writeUpdate(update, Y.encodeStateAsUpdate(oldHistory));
+    await room.onMessage(client.connection, encoding.toUint8Array(update));
+    expect(room.document.getMap("play").has("deleted-by-reset")).toBe(false);
   });
 });

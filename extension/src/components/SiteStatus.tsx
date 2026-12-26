@@ -14,13 +14,13 @@ export function SiteStatus({ currentTab, playhtmlStatus }: SiteStatusProps) {
   return (
     <section style={{ marginBottom: "16px" }}>
       <h3
-        style={{ margin: "0 0 8px 0", fontSize: "14px", color: "#374151" }}
+        style={{ margin: "0 0 8px 0", fontSize: "14px", color: "var(--wwo-text, #374151)" }}
       >
         Current Site
       </h3>
       <div
         style={{
-          background: "#f9fafb",
+          background: "var(--wwo-surface-hover, #f9fafb)",
           padding: "8px",
           borderRadius: "6px",
           fontSize: "12px",

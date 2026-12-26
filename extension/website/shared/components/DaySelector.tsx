@@ -7,10 +7,10 @@ import type { DayRange } from "../utils/dayRange";
 import { formatDateRange } from "./DayGrid";
 import { describeWhen, WHEN_PANEL_WIDTH, WhenPanel } from "./WhenPanel";
 
-const ACCENT_TEAL = "#4a9a8a";
-const TEXT = "#3d3833";
-const TEXT_MUTED = "rgba(61,56,51,0.55)";
-const TEXT_FAINT = "rgba(61,56,51,0.35)";
+const ACCENT_TEAL = "var(--wwo-accent-teal, #4a9a8a)";
+const TEXT = "var(--wwo-text, #3d3833)";
+const TEXT_MUTED = "color-mix(in srgb, var(--wwo-ink, #3d3833) 55%, transparent)";
+const TEXT_FAINT = "color-mix(in srgb, var(--wwo-ink, #3d3833) 35%, transparent)";
 
 interface DaySelectorProps {
   dayCounts: Map<string, number>;
@@ -75,8 +75,8 @@ export const DaySelector: React.FC<DaySelectorProps> = ({
       {open ? (
         <div
           style={{
-            background: "rgba(250,249,246,0.95)",
-            border: "1px solid rgba(61,56,51,0.12)",
+            background: "color-mix(in srgb, var(--wwo-bg, #faf9f6) 95%, transparent)",
+            border: "1px solid color-mix(in srgb, var(--wwo-ink, #3d3833) 12%, transparent)",
             borderRadius: 6,
             backdropFilter: "blur(8px)",
             display: "flex",
@@ -93,7 +93,7 @@ export const DaySelector: React.FC<DaySelectorProps> = ({
               alignItems: "center",
               justifyContent: "space-between",
               padding: "6px 10px 4px",
-              borderBottom: "1px solid rgba(61,56,51,0.08)",
+              borderBottom: "1px solid color-mix(in srgb, var(--wwo-ink, #3d3833) 8%, transparent)",
             }}
           >
             <span
@@ -134,7 +134,7 @@ export const DaySelector: React.FC<DaySelectorProps> = ({
               display: "flex",
               gap: 6,
               padding: "5px 10px 6px",
-              borderTop: "1px solid rgba(61,56,51,0.08)",
+              borderTop: "1px solid color-mix(in srgb, var(--wwo-ink, #3d3833) 8%, transparent)",
               alignItems: "center",
             }}
           >
@@ -150,8 +150,8 @@ export const DaySelector: React.FC<DaySelectorProps> = ({
         <button
           onClick={() => setOpen(true)}
           style={{
-            background: "rgba(250,249,246,0.92)",
-            border: "1px solid rgba(61,56,51,0.12)",
+            background: "color-mix(in srgb, var(--wwo-bg, #faf9f6) 92%, transparent)",
+            border: "1px solid color-mix(in srgb, var(--wwo-ink, #3d3833) 12%, transparent)",
             borderRadius: 4,
             padding: "6px 12px",
             backdropFilter: "blur(6px)",
@@ -187,8 +187,8 @@ export const DaySelector: React.FC<DaySelectorProps> = ({
 };
 
 const btnStyle: React.CSSProperties = {
-  background: "rgba(250,249,246,0.92)",
-  border: "1px solid rgba(61,56,51,0.12)",
+  background: "color-mix(in srgb, var(--wwo-bg, #faf9f6) 92%, transparent)",
+  border: "1px solid color-mix(in srgb, var(--wwo-ink, #3d3833) 12%, transparent)",
   borderRadius: 3,
   padding: "3px 8px",
   fontFamily: "'Martian Mono', monospace",

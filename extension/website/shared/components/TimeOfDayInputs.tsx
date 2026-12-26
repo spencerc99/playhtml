@@ -5,16 +5,16 @@ import React from "react";
 import type { TimeOfDayFilter } from "../config";
 import { hhmmToMinutes, minutesToHHMM } from "../utils/timeOfDay";
 
-const TEXT = "#3d3833";
-const TEXT_MUTED = "rgba(61,56,51,0.55)";
+const TEXT = "var(--wwo-text, #3d3833)";
+const TEXT_MUTED = "color-mix(in srgb, var(--wwo-ink, #3d3833) 55%, transparent)";
 
 const inputStyle: React.CSSProperties = {
   font: "inherit",
   fontSize: 10,
   padding: "1px 3px",
-  border: "1px solid rgba(61,56,51,0.25)",
+  border: "1px solid color-mix(in srgb, var(--wwo-ink, #3d3833) 25%, transparent)",
   borderRadius: 3,
-  background: "rgba(255,255,255,0.6)",
+  background: "var(--wwo-raised, rgba(255,255,255,0.6))",
   color: TEXT,
 };
 

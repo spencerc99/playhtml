@@ -125,7 +125,7 @@ const MEANING_SEARCH_STYLES = `
     align-items: center;
     gap: 4px 6px;
     margin-top: 8px;
-    color: #827a72;
+    color: var(--wwo-text-muted, #827a72);
     font-family: "Martian Mono", monospace;
     font-size: 9px;
     line-height: 1.5;
@@ -139,10 +139,10 @@ const MEANING_SEARCH_STYLES = `
     padding: 0;
     border: 0;
     background: none;
-    color: #3d3833;
+    color: var(--wwo-text, #3d3833);
     font: inherit;
     text-decoration: underline;
-    text-decoration-color: rgba(61, 56, 51, 0.3);
+    text-decoration-color: color-mix(in srgb, var(--wwo-ink, #3d3833) 30%, transparent);
     text-underline-offset: 2px;
     cursor: pointer;
   }
@@ -154,14 +154,14 @@ const MEANING_SEARCH_STYLES = `
   }
 
   .meaning-search__action--quiet {
-    color: #a39b92;
+    color: var(--wwo-text-faint, #a39b92);
   }
 
   .meaning-search__beta {
     padding: 1px 5px;
-    border: 1px solid rgba(61, 56, 51, 0.18);
+    border: 1px solid color-mix(in srgb, var(--wwo-ink, #3d3833) 18%, transparent);
     border-radius: 999px;
-    color: #827a72;
+    color: var(--wwo-text-muted, #827a72);
     font-size: 8px;
     text-decoration: none;
   }
@@ -172,13 +172,13 @@ const MEANING_SEARCH_STYLES = `
     height: 3px;
     overflow: hidden;
     border-radius: 999px;
-    background: rgba(61, 56, 51, 0.1);
+    background: color-mix(in srgb, var(--wwo-ink, #3d3833) 10%, transparent);
   }
 
   .meaning-search__bar > span {
     position: absolute;
     inset: 0 auto 0 0;
-    background: #3d3833;
+    background: var(--wwo-text, #3d3833);
     transition: width 200ms ease;
   }
 `;

@@ -76,6 +76,29 @@ describe("OptionsPage", () => {
     document.body.innerHTML = "";
   });
 
+  it("shows the saved light or dark choice and saves a new one", async () => {
+    vi.mocked(browser.storage.local.get).mockResolvedValue({
+      wwo_theme: "light",
+    });
+    const { container, root } = await renderOptions();
+    try {
+      const choice = (value: string) =>
+        container.querySelector<HTMLInputElement>(
+          `input[name="theme"][value="${value}"]`,
+        )!;
+      expect(choice("light").checked).toBe(true);
+      await act(async () => choice("dark").click());
+      expect(choice("dark").checked).toBe(true);
+      expect(browser.storage.local.set).toHaveBeenCalledWith({
+        wwo_theme: "dark",
+      });
+      await act(async () => choice("system").click());
+      expect(document.documentElement.dataset.theme).toBeUndefined();
+    } finally {
+      cleanup(root, container);
+    }
+  });
+
   it("renders every settings section heading", async () => {
     const { container, root } = await renderOptions();
     try {

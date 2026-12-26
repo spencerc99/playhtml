@@ -6,7 +6,7 @@ import {
   backingFor,
   hasOwnFill,
   inkNeedsBacking,
-  lightIconInk,
+  fadedIconInk,
 } from "../scrapLegibility";
 
 describe("scrap legibility", () => {
@@ -35,14 +35,14 @@ describe("scrap legibility", () => {
   });
 
   it("finds icons painted only in light ink", () => {
-    expect(lightIconInk('<svg><path fill="#fff" d="M0 0"/></svg>')).toBe("#fff");
+    expect(fadedIconInk('<svg><path fill="#fff" d="M0 0"/></svg>')).toBe("#fff");
     expect(
-      lightIconInk('<svg><path style="stroke: white; fill: none"/></svg>'),
+      fadedIconInk('<svg><path style="stroke: white; fill: none"/></svg>'),
     ).toBe("white");
     expect(
-      lightIconInk('<svg><path fill="#fff"/><path fill="#222"/></svg>'),
+      fadedIconInk('<svg><path fill="#fff"/><path fill="#222"/></svg>'),
     ).toBeNull();
-    expect(lightIconInk('<svg><path d="M0 0"/></svg>')).toBeNull();
-    expect(lightIconInk('<svg><path fill="currentColor"/></svg>')).toBeNull();
+    expect(fadedIconInk('<svg><path d="M0 0"/></svg>')).toBeNull();
+    expect(fadedIconInk('<svg><path fill="currentColor"/></svg>')).toBeNull();
   });
 });

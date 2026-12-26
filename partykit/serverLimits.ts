@@ -111,6 +111,49 @@ export function isDurableObjectOverloadError(error: unknown): boolean {
   );
 }
 
+const OVERLOAD_LOG_INTERVAL_MS = 60_000;
+const MAX_TRACKED_OVERLOAD_PATHS = 500;
+
+export type OverloadLogState = Map<string, { loggedAt: number; skipped: number }>;
+
+/**
+ * The warning for a request refused with "Service Busy", or null when the same
+ * room was already logged within the last minute. The path names the room and
+ * whether it is a document ("main") or cursor ("presence") room; the query
+ * string is left out because it can carry credentials.
+ */
+export function getOverloadWarning(
+  state: OverloadLogState,
+  requestUrl: string,
+  error: unknown,
+  now: number
+): string | null {
+  const { pathname } = new URL(requestUrl);
+  const previous = state.get(pathname);
+  if (previous && now - previous.loggedAt < OVERLOAD_LOG_INTERVAL_MS) {
+    previous.skipped++;
+    return null;
+  }
+  // Re-adding keeps the map ordered by loggedAt, so expired rooms sit in front.
+  state.delete(pathname);
+  if (state.size >= MAX_TRACKED_OVERLOAD_PATHS) {
+    for (const [path, { loggedAt }] of state) {
+      if (now - loggedAt < OVERLOAD_LOG_INTERVAL_MS) break;
+      state.delete(path);
+    }
+    // Every remembered room was logged within the last minute, which is enough
+    // to show the server is in trouble. Dropping one would let it log again.
+    if (state.size >= MAX_TRACKED_OVERLOAD_PATHS) return null;
+  }
+  state.set(pathname, { loggedAt: now, skipped: 0 });
+
+  const message = error instanceof Error ? error.message : String(error);
+  return (
+    `[ServerLimits] Room too busy, returned 503: path=${pathname}, ` +
+    `skippedSinceLastLog=${previous?.skipped ?? 0}, error=${JSON.stringify(message)}`
+  );
+}
+
 /**
  * True when a room is already at its socket limit, so the socket connecting
  * now must be refused. `otherOpenConnections` leaves that socket out: during
