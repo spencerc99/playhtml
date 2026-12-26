@@ -1,30 +1,9 @@
 // ABOUTME: Finds typing events from password, card, and one-time-code fields and hides their text.
 // ABOUTME: Used when events arrive and when they are read publicly; the timing of the typing is kept.
 
+import { namesSecret } from "../../../src/utils/secretNames";
+
 const HIDDEN_CHAR = "\u2588";
-
-/**
- * What a field's name contains when it holds a secret, read in lower case with
- * its separators removed: `card-number`, `cardNumber`, and `CARD_NUMBER` are
- * all `cardnumber`.
- */
-const SECRET_NAME = new RegExp(
-  [
-    "passw|passcode|passphrase|passkey|pwd|pswd",
-    "contrase[n\u00f1]a|motdepasse|kennwort|wachtwoord",
-    "cvv|cvc|cardnum|cardexp|ccnum|ccexp|creditcard|debitcard",
-    "2fa|twofa|onetime|socialsecurity",
-    "(verif.{0,20}|confirm.{0,5}|auth.{0,10}|security|sms|email|phone|mobile|login|access|backup|recovery|reset)code",
-    "(api|private|recovery|secret)key|seedphrase|mnemonic",
-  ].join("|"),
-);
-
-/** Whole words in a field's name that say it holds a secret, such as `otp` in `otpInput`. */
-const SECRET_WORD =
-  /^((user|sms|email|card|login|my|new|old|enter|input|txt)?(pw|psw|senha|csc|cvn|otc|mfa|tfa|pin|ssn|secret|token)|[a-z]*otp)(code|input|field)?$/;
-
-/** A word ending in "pass", as in `userpass`, but not an ordinary one. */
-const PASS_WORD = /(?<!^(?:com|encom|by|over|under|tres))pass$/;
 
 /**
  * Pages for signing in or up. A password field there often has a name that
@@ -52,24 +31,6 @@ function isSignInPage(pageUrl: string): boolean {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/**
- * Whether a field's selector (`#id`, `.class`, or tag name) names a secret.
- * Capitals, digits, and separators all start a new word.
- */
-function namesSecret(selector: string): boolean {
-  const words = selector
-    .replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu, "$1 $2")
-    .replace(/(\p{Ll})(\p{Lu})/gu, "$1 $2")
-    .replace(/(\p{L})(\d)/gu, "$1 $2")
-    .replace(/(\d)(\p{L})/gu, "$1 $2")
-    .toLowerCase()
-    .split(/[^\p{L}\d]+/u);
-  return (
-    SECRET_NAME.test(words.join("")) ||
-    words.some((word) => SECRET_WORD.test(word) || PASS_WORD.test(word))
-  );
 }
 
 /** Whether the readable part of `text` is only digits, four or more long counting hidden ones. */

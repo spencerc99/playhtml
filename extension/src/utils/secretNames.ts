@@ -1,5 +1,5 @@
 // ABOUTME: Judges from a field's name or label whether what is typed in it is a secret.
-// ABOUTME: Keep these words in step with the server's rule in worker/src/lib/secretTyping.ts.
+// ABOUTME: Shared by the extension, which skips such fields, and its Worker, which hides their text.
 
 /**
  * What a field's name contains when it holds a secret, read in lower case with
