@@ -6,7 +6,7 @@ Real-time sync for playhtml rooms, built on PartyKit and Yjs. Run it locally wit
 
 Run the **Sync Server Deploy** workflow from the repository's Actions tab. It only starts by hand, and only deploys `main`. It type-checks and tests the server, deploys it, and checks the live server with `smoke:partykit:deploy-check`.
 
-- **Rolling back:** each run's summary prints the version that was live before it. Run the workflow again with that ID in `rollback_to`. A rollback changes the code only, not saved rooms, and Cloudflare refuses one that crosses a Durable Object migration.
+- **Rolling back:** each run's summary prints the version that was live before it. Run the workflow again with that ID in `rollback_to`. It rolls back before installing or building anything, so it works even when `main` is broken. A rollback changes the code only, not saved rooms, and Cloudflare refuses one that crosses a Durable Object migration.
 - **Database migrations:** the workflow does not apply Supabase migrations. If the server change needs one, apply it first.
 - **Busy rooms:** a room with people in it can keep running the old code for up to 5 minutes after a deploy.
 - **Deploying from a laptop:** `bun run deploy-server` still works. Run `bun run build-packages` first, because the server is bundled with the built `@playhtml/common`.
