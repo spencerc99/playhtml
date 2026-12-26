@@ -11,13 +11,14 @@ import {
   readExportFiles,
   readExportHeader,
   type ExportContents,
+  type ImportReadProgress,
 } from "../utils/importStream";
 import { parseExportedSetup, type ExportedSetup } from "../utils/exportedSetup";
 import {
   eventSection,
   importCollage,
   importIdentity,
-  importImage,
+  importImages,
 } from "../utils/transferSections";
 import {
   ExportProgress,
@@ -48,11 +49,10 @@ interface StatsProgress {
   stepStartedAt: number;
 }
 
-const STATS_STEP_ORDER: StatsRebuildProgress["step"][] = [
-  "adding",
-  "saving",
-  "days",
-];
+/** Pictures are saved in groups: one write each would take three times as long. */
+const PICTURES_PER_GROUP = 32;
+
+const STATS_STEP_ORDER: StatsRebuildProgress["step"][] = ["adding", "saving"];
 
 function statsProgressLabel(stats: StatsProgress | undefined): {
   share: number | null;
@@ -351,6 +351,27 @@ export function useDataImport({
       if (!response?.success)
         throw new Error(response?.error ?? "Import failed");
     };
+    const showProgress = (progress: ImportReadProgress) =>
+      setProgress({
+        phase: "reading",
+        ...progress,
+        startedAt,
+        rows: progressRows(),
+      });
+    // Older files don't say how many events they hold.
+    const importSize = rowOrder.find((row) => row.key === "events")?.total;
+    let pictures: unknown[] = [];
+    const savePictures = async () => {
+      const group = pictures;
+      pictures = [];
+      if (group.length === 0) return;
+      // Pictures can take minutes, and the background hears nothing of them.
+      browser.runtime
+        .sendMessage({ type: "IMPORT_STILL_RUNNING" })
+        .catch(() => {});
+      await importImages(group);
+      rowsRead.images += group.length;
+    };
     try {
       await readExportFiles(
         files,
@@ -363,6 +384,7 @@ export function useDataImport({
             const response = await browser.runtime.sendMessage({
               type: "IMPORT_EVENT_BATCH",
               events,
+              importSize,
             });
             if (!response?.success)
               throw new Error(response?.error ?? "Import failed");
@@ -370,21 +392,20 @@ export function useDataImport({
             alreadyHeld += response.alreadyHeld;
             scrapsAdded ||= response.scrapsAdded;
           }
-          setProgress({
-            phase: "reading",
-            ...progress,
-            startedAt,
-            rows: progressRows(),
-          });
+          showProgress(progress);
         },
         async (item, progress) => {
           if (item.section === "images") {
-            if (choices.scraps || choices.collages) {
-              advanceRowTo("images");
-              await importImage(item.value);
-              rowsRead.images++;
-            }
-          } else if (item.section === "collages") {
+            if (!choices.scraps && !choices.collages) return;
+            advanceRowTo("images");
+            pictures.push(item.value);
+            if (pictures.length < PICTURES_PER_GROUP) return;
+            await savePictures();
+            showProgress(progress);
+            return;
+          }
+          await savePictures();
+          if (item.section === "collages") {
             if (choices.collages) {
               advanceRowTo("collages");
               if ((await importCollage(item.value)) === "added")
@@ -400,14 +421,10 @@ export function useDataImport({
             // Several files could disagree, so then nothing is assumed.
             setup = parseExportedSetup(item.value);
           }
-          setProgress({
-            phase: "reading",
-            ...progress,
-            startedAt,
-            rows: progressRows(),
-          });
+          showProgress(progress);
         },
       );
+      await savePictures();
       readAll = true;
       await finishImport();
       await onImported(
@@ -427,6 +444,8 @@ export function useDataImport({
         setup,
       );
       setProgress(null);
+      // The import is over; refreshing the counts can take a while after it.
+      setIsImporting(false);
       await onStored?.();
     } catch (e: any) {
       // Reading stopped partway: still count the batches already saved.

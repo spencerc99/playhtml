@@ -21,7 +21,9 @@ export interface CollageFileEnvelope {
   format: typeof COLLAGE_FILE_FORMAT;
   version: typeof COLLAGE_FILE_VERSION;
   exportedAt: number;
-  collage: Omit<CollageRecord, "preview" | "publication"> & { preview: EncodedPreview };
+  collage: Omit<CollageRecord, "preview" | "publication"> & {
+    preview: EncodedPreview;
+  };
 }
 
 /** A file that cannot be opened as a collage, with the reason it names. */
@@ -41,7 +43,10 @@ export function collageFileName(title: string): string {
  * The shared stem of an exported picture or video, before its suffix. It names
  * the project, the collage, and the local day, so untitled exports stay apart.
  */
-export function collageExportName(title: string, at: Date = new Date()): string {
+export function collageExportName(
+  title: string,
+  at: Date = new Date(),
+): string {
   const day = [
     at.getFullYear(),
     String(at.getMonth() + 1).padStart(2, "0"),
@@ -62,6 +67,11 @@ export function bytesToBase64(bytes: Uint8Array): string {
 }
 
 export function base64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
+  // Built into newer browsers, and many times faster on a large picture.
+  const native = Uint8Array as unknown as {
+    fromBase64?: (text: string) => Uint8Array<ArrayBuffer>;
+  };
+  if (native.fromBase64) return native.fromBase64(base64);
   const binary = atob(base64);
   const bytes = new Uint8Array(binary.length);
   for (let at = 0; at < binary.length; at += 1) {
