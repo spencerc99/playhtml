@@ -6,7 +6,10 @@ import type { CustomSiteDeps } from "./index";
 import { createArrivalCheck } from "../features/arrival";
 import { FollowManager } from "../features/FollowManager";
 import { isSameArticle } from "../features/followDestination";
-import { isTypingEvent, registerExtensionShadowRoot } from "../features/extensionPageUi";
+import {
+  isTypingEvent,
+  registerExtensionShadowRoot,
+} from "../features/extensionPageUi";
 
 const LOBBY_HEARTBEAT_MS = 60_000;
 // How long a link click stays announced if the page never goes away, such as
@@ -209,7 +212,11 @@ a.chat-msg-who:hover { color: #5b8db8; text-decoration-color: #5b8db8; }
 export function wikipediaPageLabel(): string {
   const path = location.pathname;
   // Main page: en.wikipedia.org/, /wiki/Main_Page, /wiki/, /wiki/Wikipedia:Main_Page
-  if (path === "/" || path === "/wiki/" || /\/wiki\/(Main_Page|Wikipedia:Main_Page)$/.test(path)) {
+  if (
+    path === "/" ||
+    path === "/wiki/" ||
+    /\/wiki\/(Main_Page|Wikipedia:Main_Page)$/.test(path)
+  ) {
     return "Wikipedia home";
   }
   const match = path.match(/\/wiki\/(.+)$/);
@@ -230,7 +237,11 @@ export function currentWikipediaArticleName(): string | null {
   const path = location.pathname;
   // The main page is a "/wiki/" URL with no namespace colon, so isWikiArticleUrl
   // treats it as an article — exclude it explicitly (matches wikipediaPageLabel).
-  if (path === "/" || path === "/wiki/" || /\/wiki\/(Main_Page|Wikipedia:Main_Page)$/.test(path)) {
+  if (
+    path === "/" ||
+    path === "/wiki/" ||
+    /\/wiki\/(Main_Page|Wikipedia:Main_Page)$/.test(path)
+  ) {
     return null;
   }
   if (!isWikiArticleUrl(location.href)) return null;
@@ -246,7 +257,10 @@ export function isWikiArticleUrl(url: string): boolean {
   try {
     const parsed = new URL(url, location.origin);
     if (parsed.origin !== location.origin) return false;
-    return /\/wiki\//.test(parsed.pathname) && !/\/wiki\/[A-Za-z_]+:(?!_)/.test(parsed.pathname);
+    return (
+      /\/wiki\//.test(parsed.pathname) &&
+      !/\/wiki\/[A-Za-z_]+:(?!_)/.test(parsed.pathname)
+    );
   } catch {
     return false;
   }
@@ -267,7 +281,10 @@ export function isWikipediaPortalArticleUrl(url: string): boolean {
  * are left to the browser rather than delayed for followers.
  */
 export function isPlainPrimaryClick(
-  event: Pick<MouseEvent, "button" | "metaKey" | "ctrlKey" | "shiftKey" | "altKey">,
+  event: Pick<
+    MouseEvent,
+    "button" | "metaKey" | "ctrlKey" | "shiftKey" | "altKey"
+  >,
 ): boolean {
   return (
     event.button === 0 &&
@@ -393,7 +410,8 @@ export async function initWikipedia(deps: CustomSiteDeps): Promise<() => void> {
   // `focused` values overwrite each other. `active` exists only on the tab in
   // use, so it always wins over a background tab's `focused: false`.
   function broadcastFocused() {
-    const focused = document.hasFocus() && document.visibilityState === "visible";
+    const focused =
+      document.hasFocus() && document.visibilityState === "visible";
     deps.presence.setMyPresence("focused", focused);
     deps.presence.setMyPresence("active", focused ? true : null);
   }
@@ -441,15 +459,20 @@ export async function initWikipedia(deps: CustomSiteDeps): Promise<() => void> {
     });
   }
 
-  const { WikipediaLiveSelections } = await import("../features/WikipediaLiveSelections");
-  const liveSelections = new WikipediaLiveSelections(deps.presence, playerColor);
+  const { WikipediaLiveSelections } =
+    await import("../features/WikipediaLiveSelections");
+  const liveSelections = new WikipediaLiveSelections(
+    deps.presence,
+    playerColor,
+  );
   liveSelections.init();
   cleanups.push(() => liveSelections.destroy());
 
   // === Chat: per-article live chat (manager first, pill wired to it) ===
   const { ChatManager } = await import("../features/ChatManager");
   const { ChatEchoRenderer } = await import("../features/chat-echo-renderer");
-  const { injectShadowReact } = await import("../entrypoints/content/inject-ui");
+  const { injectShadowReact } =
+    await import("../entrypoints/content/inject-ui");
   const { ChatPanel } = await import("../components/ChatPanel");
 
   const articleTitle = wikipediaPageLabel();
@@ -462,16 +485,15 @@ export async function initWikipedia(deps: CustomSiteDeps): Promise<() => void> {
 
   // Ambient presence count + jump-to-someone + chat toggle
   const { PresenceCountPill } = await import("../features/PresenceCountPill");
-  const presencePill = new PresenceCountPill(
-    deps.presence,
-    lobbyPresence,
-    () => chatManager.toggle(),
+  const presencePill = new PresenceCountPill(deps.presence, lobbyPresence, () =>
+    chatManager.toggle(),
   );
   presencePill.init();
   cleanups.push(() => presencePill.destroy());
 
   // Mount the chat panel only while open; tear down when closed.
-  let panelUI: { render: (props: any) => void; destroy: () => void } | null = null;
+  let panelUI: { render: (props: any) => void; destroy: () => void } | null =
+    null;
   // Unsent text, kept here because closing the panel unmounts it.
   let chatDraft = "";
 
@@ -486,12 +508,22 @@ export async function initWikipedia(deps: CustomSiteDeps): Promise<() => void> {
       sendError: s.sendError,
       focusNonce: s.focusNonce,
       initialDraft: chatDraft,
-      onDraftChange: (text: string) => { chatDraft = text; },
+      onDraftChange: (text: string) => {
+        chatDraft = text;
+      },
       onSend: (text: string) => chatManager.send(text),
-      onClose: () => { chatManager.close(); },
-      onReroll: () => { void chatManager.reroll(); },
-      onUsePage: () => { void chatManager.useCurrentPage(); },
-      onClearError: () => { chatManager.clearError(); },
+      onClose: () => {
+        chatManager.close();
+      },
+      onReroll: () => {
+        void chatManager.reroll();
+      },
+      onUsePage: () => {
+        void chatManager.useCurrentPage();
+      },
+      onClearError: () => {
+        chatManager.clearError();
+      },
     };
   }
 
@@ -555,7 +587,8 @@ export async function initWikipedia(deps: CustomSiteDeps): Promise<() => void> {
     const unsubEcho = deps.presence.onPresenceChange("chat", (presences) => {
       for (const { pid, text, view } of takeNewEchoes(presences)) {
         const color =
-          (view as any).playerIdentity?.playerStyle?.colorPalette?.[0] ?? "#c4724e";
+          (view as any).playerIdentity?.playerStyle?.colorPalette?.[0] ??
+          "#c4724e";
         echoRenderer.setEcho(pid, text, color);
       }
     });
@@ -567,7 +600,9 @@ export async function initWikipedia(deps: CustomSiteDeps): Promise<() => void> {
   // Only delay navigation when someone is following — solo users get instant clicks.
   const onClick = (e: MouseEvent) => {
     if (!isPlainPrimaryClick(e)) return;
-    const link = (e.target as HTMLElement).closest("a[href]") as HTMLAnchorElement | null;
+    const link = (e.target as HTMLElement).closest(
+      "a[href]",
+    ) as HTMLAnchorElement | null;
     if (!link || !link.href || link.target === "_blank") return;
 
     try {
@@ -591,10 +626,14 @@ export async function initWikipedia(deps: CustomSiteDeps): Promise<() => void> {
           deps.presence.setMyPresence("navigatingTo", null);
         }, NAVIGATING_TO_MS);
       }
-    } catch { /* ignore invalid URLs */ }
+    } catch {
+      /* ignore invalid URLs */
+    }
   };
   document.addEventListener("click", onClick, { capture: true });
-  cleanups.push(() => document.removeEventListener("click", onClick, { capture: true }));
+  cleanups.push(() =>
+    document.removeEventListener("click", onClick, { capture: true }),
+  );
 
   return () => {
     for (const cleanup of cleanups) cleanup();

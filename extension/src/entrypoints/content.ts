@@ -12,7 +12,11 @@ import {
   MILESTONE_TOAST_CSS,
   MILESTONE_TOAST_FONT_URL,
 } from "./content/milestone-toast-styles";
-import { injectShadow, injectShadowReact, type InjectedReactUI } from "./content/inject-ui";
+import {
+  injectShadow,
+  injectShadowReact,
+  type InjectedReactUI,
+} from "./content/inject-ui";
 import { detailForPage } from "./content/pageDetail";
 import {
   MilestoneToast,
@@ -101,7 +105,8 @@ export default defineContentScript({
       private liveCursorCleanup: (() => void) | null = null;
       // The extension's own playhtml instance, lazily inited. Shared between the
       // cursor-site path and the headless every-page path for social experiments.
-      private playhtmlInstance: typeof import("playhtml").playhtml | null = null;
+      private playhtmlInstance: typeof import("playhtml").playhtml | null =
+        null;
       // Whether the page runs its own playhtml, resolved once per page so the
       // presence path and the social-experiment path share one detection wait.
       private nativePlayhtmlDetection: Promise<boolean> | null = null;
@@ -1051,9 +1056,8 @@ export default defineContentScript({
       private async ensureGlobalFeatures() {
         if (this.globalCleanup) return; // already running on this page
 
-        const { anyGlobalFeatureActive, initGlobalFeatures } = await import(
-          "../features/global"
-        );
+        const { anyGlobalFeatureActive, initGlobalFeatures } =
+          await import("../features/global");
         if (!(await anyGlobalFeatureActive())) return;
 
         if (!this.playhtmlInstance) {
@@ -1116,9 +1120,8 @@ export default defineContentScript({
 
         // Surface any pending announcements as a toast (no-op if all seen / no match)
         try {
-          const { maybeInjectAnnouncementToast } = await import(
-            "../announcements/inject-toast"
-          );
+          const { maybeInjectAnnouncementToast } =
+            await import("../announcements/inject-toast");
           await maybeInjectAnnouncementToast();
         } catch (err) {
           console.error("[we-were-online] announcement toast failed:", err);
@@ -1236,9 +1239,8 @@ export default defineContentScript({
           // on every tap, so rotating into it works without a reload.
           if (cursorClient && typeof window.matchMedia === "function") {
             try {
-              const { initPeerTapMenu } = await import(
-                "../features/PeerTapMenu"
-              );
+              const { initPeerTapMenu } =
+                await import("../features/PeerTapMenu");
               this.peerTapCleanup = initPeerTapMenu({
                 cursorClient,
                 emotesEnabled,
@@ -1472,7 +1474,6 @@ export default defineContentScript({
             "[Collections] Collector manager initialized successfully",
           );
         }
-
       } catch (error) {
         console.error(
           "[Collections] Failed to initialize collector manager:",
@@ -1485,17 +1486,13 @@ export default defineContentScript({
       document.addEventListener("DOMContentLoaded", () => {
         extensionInstance = new PlayHTMLExtension();
         extensionInstance.init();
-        initializeCollectors()
-          .catch(console.error)
-          .then(openTrailsFromHash);
+        initializeCollectors().catch(console.error).then(openTrailsFromHash);
         setupModeChangeListener();
       });
     } else {
       extensionInstance = new PlayHTMLExtension();
       extensionInstance.init();
-      initializeCollectors()
-        .catch(console.error)
-        .then(openTrailsFromHash);
+      initializeCollectors().catch(console.error).then(openTrailsFromHash);
       setupModeChangeListener();
     }
 
@@ -1581,8 +1578,7 @@ export default defineContentScript({
           autoHideMs: MILESTONE_DURATION_MS,
         },
         {
-          hostStyle:
-            "position:fixed;bottom:20px;left:20px;z-index:2147483647;",
+          hostStyle: "position:fixed;bottom:20px;left:20px;z-index:2147483647;",
           css: MILESTONE_TOAST_CSS,
           fontUrl: MILESTONE_TOAST_FONT_URL,
         },
@@ -1592,7 +1588,8 @@ export default defineContentScript({
 
     browser.storage.onChanged.addListener((changes, area) => {
       if (area !== "local" || !changes[MILESTONE_TOASTS_ENABLED_KEY]) return;
-      milestoneToastsEnabled = changes[MILESTONE_TOASTS_ENABLED_KEY].newValue !== false;
+      milestoneToastsEnabled =
+        changes[MILESTONE_TOASTS_ENABLED_KEY].newValue !== false;
       if (!milestoneToastsEnabled) {
         milestoneToastUI?.destroy();
         milestoneToastUI = null;
@@ -1761,7 +1758,8 @@ function watchScrapsDebugOverlay(collector: ScrapCollector): void {
   browser.storage.onChanged.addListener((changes, areaName) => {
     if (areaName !== "local") return;
     if (!changes[DEV_MODE_KEY] && !changes[SCRAPS_DEBUG_KEY]) return;
-    if (changes[DEV_MODE_KEY]) devMode = Boolean(changes[DEV_MODE_KEY].newValue);
+    if (changes[DEV_MODE_KEY])
+      devMode = Boolean(changes[DEV_MODE_KEY].newValue);
     if (changes[SCRAPS_DEBUG_KEY]) {
       overlay = Boolean(changes[SCRAPS_DEBUG_KEY].newValue);
     }

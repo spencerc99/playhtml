@@ -11,12 +11,7 @@ async function renderWriteSegment() {
   document.body.appendChild(container);
   const root = createRoot(container);
   await act(async () => {
-    root.render(
-      <WriteSegment
-        authorColor="#4a9a8a"
-        onStamped={() => {}}
-      />,
-    );
+    root.render(<WriteSegment authorColor="#4a9a8a" onStamped={() => {}} />);
   });
   return { container, root };
 }
@@ -28,8 +23,9 @@ function cleanupRoot(root: Root, container: HTMLDivElement) {
 
 describe("WriteSegment", () => {
   beforeEach(() => {
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT =
-      true;
+    (
+      globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+    ).IS_REACT_ACT_ENVIRONMENT = true;
   });
 
   afterEach(() => {

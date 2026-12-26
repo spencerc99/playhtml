@@ -21,10 +21,7 @@ interface WriteSegmentProps {
   onStamped: (letter: StampedLetter) => void;
 }
 
-export function WriteSegment({
-  authorColor,
-  onStamped,
-}: WriteSegmentProps) {
+export function WriteSegment({ authorColor, onStamped }: WriteSegmentProps) {
   const [text, setText] = useState("");
   const [name, setName] = useState("");
   const [styleId, setStyleId] = useState(SEGMENT_STYLES[0].id);
@@ -71,11 +68,17 @@ export function WriteSegment({
                 <img className="mbs-salutationFavicon" src={favicon} alt="" />
               )}{" "}
               <span className="mbs-salutationSite">{parts.label}</span>
-              {parts.domain && <span className="mbs-salutationDomain">({parts.domain})</span>}
+              {parts.domain && (
+                <span className="mbs-salutationDomain">({parts.domain})</span>
+              )}
               ,
             </span>
           </div>
-          <div className="mbs-stylePicker" role="group" aria-label="paper style">
+          <div
+            className="mbs-stylePicker"
+            role="group"
+            aria-label="paper style"
+          >
             <span className="mbs-styleLabel">paper</span>
             <div className="mbs-swatchRow">
               {SEGMENT_STYLES.map((s) => (

@@ -3,10 +3,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { MessageBottle } from "./MessageBottle";
-import type {
-  BottleAnchor,
-  ResolvedPosition,
-} from "../features/bottle-anchor";
+import type { BottleAnchor, ResolvedPosition } from "../features/bottle-anchor";
 import { resolveBottlePosition } from "../features/bottle-anchor";
 import type { RenderedBottle } from "../features/BottleManager";
 import { isExtensionPageUi } from "../features/extensionPageUi";
@@ -167,7 +164,7 @@ export function BottleOverlay({
           }}
         >
           <MessageBottle
-            notes={slot.isEmpty ? [] : slot.notes ?? []}
+            notes={slot.isEmpty ? [] : (slot.notes ?? [])}
             authorColor={slot.authorColor}
             canReply={slot.canReply}
             justPlaced={slot.justPlaced}

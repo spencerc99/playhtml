@@ -131,7 +131,10 @@ export class BottleManager {
   constructor(
     private playerColor: string,
     private playerPid: string,
-    private createPageData: <T>(name: string, defaultValue: T) => PageDataChannel<T>,
+    private createPageData: <T>(
+      name: string,
+      defaultValue: T,
+    ) => PageDataChannel<T>,
   ) {}
 
   init(onRender: RenderCallback): void {
@@ -231,9 +234,9 @@ export class BottleManager {
 
     const bottleId = existing
       ? target.id
-      : (typeof crypto !== "undefined" && crypto.randomUUID
-          ? crypto.randomUUID()
-          : `b-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+      : typeof crypto !== "undefined" && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `b-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
     this.channel.setData((draft: BottlePageData) => {
       const bottle = draft.bottles[bottleId];
@@ -269,9 +272,10 @@ export class BottleManager {
    * bottle's id). If they back out, `dismissPlaced` drops it.
    */
   placeAndOpen(anchor: BottleAnchor): void {
-    const id = (typeof crypto !== "undefined" && crypto.randomUUID
-      ? crypto.randomUUID()
-      : `b-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+    const id =
+      typeof crypto !== "undefined" && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `b-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     this.placedBottle = {
       id: `placed-${id}`,
       anchor,
@@ -466,13 +470,21 @@ export class BottleManager {
       return null;
     }
     if (resolveBottlePosition(anchor) === null) {
-      debug("[bottles] freshly-picked anchor already gone — will retry next render");
+      debug(
+        "[bottles] freshly-picked anchor already gone — will retry next render",
+      );
       return null;
     }
-    const id = (typeof crypto !== "undefined" && crypto.randomUUID
-      ? crypto.randomUUID()
-      : `b-${Date.now()}-${Math.random().toString(36).slice(2)}`);
-    this.emptyBottle = { id: `empty-${id}`, anchor, isEmpty: true, canReply: true };
+    const id =
+      typeof crypto !== "undefined" && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `b-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    this.emptyBottle = {
+      id: `empty-${id}`,
+      anchor,
+      isEmpty: true,
+      canReply: true,
+    };
     return this.emptyBottle;
   }
 
@@ -520,11 +532,7 @@ function parseTimestampMap(raw: string | null): Record<string, number> {
   } catch {
     return {};
   }
-  if (
-    typeof parsed !== "object" ||
-    parsed === null ||
-    Array.isArray(parsed)
-  ) {
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     return {};
   }
   const out: Record<string, number> = {};

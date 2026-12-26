@@ -4,7 +4,12 @@
 import type { PresenceAPI, PresenceView } from "@playhtml/common";
 import { containsProfanity } from "@movement/profanity";
 import { createArrivalCheck } from "./arrival";
-import { getOrCreateHandle, onHandleChange, rerollHandle, setHandle } from "./chat-handle";
+import {
+  getOrCreateHandle,
+  onHandleChange,
+  rerollHandle,
+  setHandle,
+} from "./chat-handle";
 
 const CHAT_CHANNEL = "chat";
 const MAX_MESSAGE_LENGTH = 400;
@@ -29,7 +34,9 @@ export type ChatMessageBroadcast = {
  * before it, oldest first. Presence keeps only the last value, so someone who
  * was disconnected for a moment gets the messages they missed from `earlier`.
  */
-type ChatBroadcast = ChatMessageBroadcast & { earlier?: ChatMessageBroadcast[] };
+type ChatBroadcast = ChatMessageBroadcast & {
+  earlier?: ChatMessageBroadcast[];
+};
 
 export type ChatMessageView = ChatMessageBroadcast & {
   pid: string;
@@ -71,7 +78,10 @@ function isChatMessage(v: unknown): v is ChatMessageBroadcast {
 function messagesIn(v: unknown): ChatMessageBroadcast[] {
   if (!isChatMessage(v)) return [];
   const { earlier, ...latest } = v as ChatBroadcast;
-  return [...(Array.isArray(earlier) ? earlier.filter(isChatMessage) : []), latest];
+  return [
+    ...(Array.isArray(earlier) ? earlier.filter(isChatMessage) : []),
+    latest,
+  ];
 }
 
 function byteLength(v: unknown): number {
@@ -122,13 +132,17 @@ export class ChatManager {
     let handleChanged = false;
     this.unsubHandle = onHandleChange((nextHandle) => {
       handleChanged = true;
-      if (nextHandle !== this.state.handle) this.setState({ handle: nextHandle });
+      if (nextHandle !== this.state.handle)
+        this.setState({ handle: nextHandle });
     });
     const handle = await getOrCreateHandle();
     if (!handleChanged) this.setState({ handle });
-    this.unsubPresence = this.presence.onPresenceChange(CHAT_CHANNEL, (presences) => {
-      this.onPresences(presences);
-    });
+    this.unsubPresence = this.presence.onPresenceChange(
+      CHAT_CHANNEL,
+      (presences) => {
+        this.onPresences(presences);
+      },
+    );
   }
 
   destroy(): void {
@@ -197,12 +211,20 @@ export class ChatManager {
     if (this.publishTimer !== null) clearTimeout(this.publishTimer);
     this.publishTimer = null;
     this.lastPublishAt = Date.now();
-    this.sent = this.sent.filter((m) => this.lastPublishAt - m.ts < BROADCAST_TTL_MS);
-    while (this.sent.length > 1 && byteLength(this.sent) > MAX_BROADCAST_BYTES) {
+    this.sent = this.sent.filter(
+      (m) => this.lastPublishAt - m.ts < BROADCAST_TTL_MS,
+    );
+    while (
+      this.sent.length > 1 &&
+      byteLength(this.sent) > MAX_BROADCAST_BYTES
+    ) {
       this.sent.shift();
     }
     const latest = this.sent[this.sent.length - 1];
-    const broadcast: ChatBroadcast = { ...latest, earlier: this.sent.slice(0, -1) };
+    const broadcast: ChatBroadcast = {
+      ...latest,
+      earlier: this.sent.slice(0, -1),
+    };
     this.presence.setMyPresence(CHAT_CHANNEL, broadcast);
     if (this.expiryTimer !== null) clearTimeout(this.expiryTimer);
     this.expiryTimer = setTimeout(() => this.withdraw(), BROADCAST_TTL_MS);
@@ -232,7 +254,11 @@ export class ChatManager {
     if (this.state.isOpen) {
       this.setState({ focusNonce: this.state.focusNonce + 1 });
     } else {
-      this.setState({ isOpen: true, unread: false, focusNonce: this.state.focusNonce + 1 });
+      this.setState({
+        isOpen: true,
+        unread: false,
+        focusNonce: this.state.focusNonce + 1,
+      });
     }
   }
 
@@ -261,7 +287,9 @@ export class ChatManager {
     if (!this.seededInitialSnapshot) {
       this.seededInitialSnapshot = true;
       presences.forEach((view) => {
-        for (const message of messagesIn((view as Record<string, unknown>)[CHAT_CHANNEL])) {
+        for (const message of messagesIn(
+          (view as Record<string, unknown>)[CHAT_CHANNEL],
+        )) {
           this.seenIds.add(message.id);
         }
       });
@@ -272,8 +300,11 @@ export class ChatManager {
     let unreadFromBatch = false;
     presences.forEach((view, pid) => {
       if (pid === myPid) return;
-      const color = view.playerIdentity?.playerStyle?.colorPalette?.[0] ?? "#8a8279";
-      for (const message of messagesIn((view as Record<string, unknown>)[CHAT_CHANNEL])) {
+      const color =
+        view.playerIdentity?.playerStyle?.colorPalette?.[0] ?? "#8a8279";
+      for (const message of messagesIn(
+        (view as Record<string, unknown>)[CHAT_CHANNEL],
+      )) {
         if (this.seenIds.has(message.id)) continue;
         if (this.isFromBeforeArrival(message.ts)) {
           this.seenIds.add(message.id);

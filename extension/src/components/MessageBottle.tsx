@@ -28,7 +28,10 @@ interface MessageBottleProps {
    * the write scroll, and its leave CTA reads "take it back" — backing out
    * without writing calls onDismissPlaced instead of leaving it behind. */
   justPlaced?: boolean;
-  onSeal: (text: string, meta: { authorName?: string; styleId?: string }) => void;
+  onSeal: (
+    text: string,
+    meta: { authorName?: string; styleId?: string },
+  ) => void;
   onOpened?: () => void;
   /** Fires when the scroll fully closes (after read/write/cancel). */
   onClosed?: () => void;
@@ -66,7 +69,9 @@ export function MessageBottle({
 }: MessageBottleProps) {
   const [stage, setStage] = useState<Stage>("sealed");
   const [origin, setOrigin] = useState<{ x: number; y: number } | null>(null);
-  const [pendingLetter, setPendingLetter] = useState<StampedLetter | null>(null);
+  const [pendingLetter, setPendingLetter] = useState<StampedLetter | null>(
+    null,
+  );
   // During the in-place sealing handoff the scroll overlay stays MOUNTED (its
   // backdrop is the ceremony's single backdrop) but the DOM scroll content is
   // hidden once the fold strip has rendered over it. Until then the real scroll
@@ -300,4 +305,3 @@ export function MessageBottle({
     </>
   );
 }
-

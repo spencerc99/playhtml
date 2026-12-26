@@ -2,8 +2,20 @@
 // ABOUTME: latest-author self-reply guard.
 
 import type { PageDataChannel } from "@playhtml/common";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { BottleManager, type BottlePageData, type BottleRenderRequest } from "../features/BottleManager";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import {
+  BottleManager,
+  type BottlePageData,
+  type BottleRenderRequest,
+} from "../features/BottleManager";
 import type { BottleAnchor } from "../features/bottle-anchor";
 import { __resetPouchForTests, POUCH_MAX } from "../features/letter-pouch";
 import { normalizeUrl } from "../utils/urlNormalization";
@@ -52,7 +64,7 @@ class MemoryPageDataChannel<T> implements PageDataChannel<T> {
 }
 
 function createPageDataWith(data: BottlePageData) {
-  return <T,>(_name: string, _defaultValue: T): PageDataChannel<T> =>
+  return <T>(_name: string, _defaultValue: T): PageDataChannel<T> =>
     new MemoryPageDataChannel(data as T);
 }
 
@@ -61,7 +73,7 @@ function makeManager(
   pid = "me",
   onRender: (request: BottleRenderRequest) => void = () => {},
 ) {
-  const createPageData = <T,>(_name: string, _defaultValue: T) =>
+  const createPageData = <T>(_name: string, _defaultValue: T) =>
     channel as unknown as PageDataChannel<T>;
   const mgr = new BottleManager("#4a9a8a", pid, createPageData);
   onTestFinished(() => mgr.destroy());
@@ -110,7 +122,12 @@ describe("BottleManager.seal", () => {
           id: "b1",
           anchor,
           notes: [
-            { text: "first", createdAt: 1, createdBy: "me", authorColor: "#000" },
+            {
+              text: "first",
+              createdAt: 1,
+              createdBy: "me",
+              authorColor: "#000",
+            },
           ],
         },
       },
@@ -128,7 +145,12 @@ describe("BottleManager.seal", () => {
           id: "b1",
           anchor,
           notes: [
-            { text: "first", createdAt: 1, createdBy: "them", authorColor: "#000" },
+            {
+              text: "first",
+              createdAt: 1,
+              createdBy: "them",
+              authorColor: "#000",
+            },
           ],
         },
       },
@@ -146,7 +168,9 @@ describe("BottleManager.seal", () => {
     mgr.seal("hello", { id: "b1", anchor });
     const bottle = Object.values(channel.read().bottles)[0];
     expect(bottle.pageUrl).toBeDefined();
-    expect(bottle.notes[0].pageTitle).toBe("The Tomato Failures | Susan's Garden");
+    expect(bottle.notes[0].pageTitle).toBe(
+      "The Tomato Failures | Susan's Garden",
+    );
   });
 
   it("stops authoring when the pouch is spent", () => {
@@ -163,38 +187,49 @@ describe("BottleManager.seal", () => {
     // jsdom gives every element a zero-size rect, which makes anchor
     // resolution hard-reject all bottles (see bottle-anchor.ts). Stub body's
     // rect to fill the mocked 1024x768 viewport so "here" resolves.
-    vi.spyOn(document.body, "getBoundingClientRect").mockReturnValue(
-      ({
-        x: 0,
-        y: 0,
-        top: 0,
-        left: 0,
-        right: 1024,
-        bottom: 768,
-        width: 1024,
-        height: 768,
-        toJSON() {},
-      }) as DOMRect,
-    );
+    vi.spyOn(document.body, "getBoundingClientRect").mockReturnValue({
+      x: 0,
+      y: 0,
+      top: 0,
+      left: 0,
+      right: 1024,
+      bottom: 768,
+      width: 1024,
+      height: 768,
+      toJSON() {},
+    } as DOMRect);
     // jsdom doesn't implement elementsFromPoint; the anchor scorer uses it to
     // check the sample area is empty background. Report body at every point.
     const originalElementsFromPoint = document.elementsFromPoint;
     document.elementsFromPoint = () => [document.body];
     try {
-
       const channel = new MemoryPageDataChannel<BottlePageData>({
         bottles: {
           here: {
             id: "here",
             anchor,
             pageUrl: normalizeUrl(window.location.href),
-            notes: [{ text: "here", createdAt: 1, createdBy: "them", authorColor: "#000" }],
+            notes: [
+              {
+                text: "here",
+                createdAt: 1,
+                createdBy: "them",
+                authorColor: "#000",
+              },
+            ],
           },
           elsewhere: {
             id: "elsewhere",
             anchor,
             pageUrl: "https://example.com/other-page",
-            notes: [{ text: "away", createdAt: 2, createdBy: "them", authorColor: "#000" }],
+            notes: [
+              {
+                text: "away",
+                createdAt: 2,
+                createdBy: "them",
+                authorColor: "#000",
+              },
+            ],
           },
         },
       });
@@ -221,12 +256,17 @@ describe("BottleManager.placeAndOpen", () => {
     __resetPouchForTests();
     // `body` anchors resolve via getBoundingClientRect; jsdom reports zero-size
     // rects, so stub a real box (see the render test above).
-    vi.spyOn(document.body, "getBoundingClientRect").mockReturnValue(
-      ({
-        x: 0, y: 0, top: 0, left: 0, right: 1024, bottom: 768,
-        width: 1024, height: 768, toJSON() {},
-      }) as DOMRect,
-    );
+    vi.spyOn(document.body, "getBoundingClientRect").mockReturnValue({
+      x: 0,
+      y: 0,
+      top: 0,
+      left: 0,
+      right: 1024,
+      bottom: 768,
+      width: 1024,
+      height: 768,
+      toJSON() {},
+    } as DOMRect);
   });
 
   afterEach(() => {
@@ -238,7 +278,9 @@ describe("BottleManager.placeAndOpen", () => {
     let rendered: { id: string; isEmpty: boolean; justPlaced?: boolean }[] = [];
     const mgr = makeManager(channel, "me", (req) => {
       rendered = req.bottles.map((b) => ({
-        id: b.id, isEmpty: b.isEmpty, justPlaced: b.justPlaced,
+        id: b.id,
+        isEmpty: b.isEmpty,
+        justPlaced: b.justPlaced,
       }));
     });
 
@@ -268,7 +310,10 @@ describe("BottleManager.placeAndOpen", () => {
     const channel = new MemoryPageDataChannel<BottlePageData>({ bottles: {} });
     let rendered: { id: string; justPlaced?: boolean }[] = [];
     const mgr = makeManager(channel, "me", (req) => {
-      rendered = req.bottles.map((b) => ({ id: b.id, justPlaced: b.justPlaced }));
+      rendered = req.bottles.map((b) => ({
+        id: b.id,
+        justPlaced: b.justPlaced,
+      }));
     });
 
     mgr.placeAndOpen(anchor);

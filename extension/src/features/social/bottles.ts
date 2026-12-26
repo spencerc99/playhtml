@@ -65,9 +65,7 @@ export const bottlesExperiment: SocialExperiment = {
       ui.host.hidden = !visible;
     };
     setVisible(deps.inventory.arePageObjectsVisible());
-    cleanups.push(
-      deps.inventory.onPageObjectsVisibilityChange(setVisible),
-    );
+    cleanups.push(deps.inventory.onPageObjectsVisibilityChange(setVisible));
 
     // Bottles whose reply was dropped (rate-limited etc.) — don't mark them
     // seen on close, so the bottle stays for the user to retry after cooldown.
@@ -119,9 +117,7 @@ export const bottlesExperiment: SocialExperiment = {
 
     // Placement mode: the ghost is drawn into the overlay's shadow portal so it
     // inherits the shadow's isolation and rides above the page.
-    cleanups.push(
-      initBottlePlacement(deps.inventory, manager, ui.portal),
-    );
+    cleanups.push(initBottlePlacement(deps.inventory, manager, ui.portal));
 
     // Page shortcuts (follow, emotes) must see typing in a bottle's note.
     const unregisterShadow = registerExtensionShadowRoot(
