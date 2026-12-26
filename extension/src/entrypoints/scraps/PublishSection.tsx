@@ -53,6 +53,12 @@ export interface PublishSectionProps {
   signer?: CollageSigner;
   /** When the stored collage last changed; a shared link catches up after it. */
   changedAt?: number | null;
+  /**
+   * True once the studio is closing only to open again on a newer copy from
+   * another tab. The one that opens updates the link, so this one must not
+   * send its older arrangement.
+   */
+  isReplaced?: () => boolean;
 }
 
 const LINE = {
@@ -105,6 +111,7 @@ export function PublishSection({
   onProblem,
   signer,
   changedAt = null,
+  isReplaced = () => false,
 }: PublishSectionProps) {
   const [link, dispatch] = useReducer(
     stepShareLink,
@@ -256,7 +263,7 @@ export function PublishSection({
    * collage is next opened.
    */
   const catchUpAfterClosing = (current: CollagePublication) => {
-    if (!closedRef.current) return;
+    if (!closedRef.current || isReplacedRef.current()) return;
     const key = publicationContentKey(record(), signatureFor(identity, choice));
     if (key !== current.contentKey) void updateNow(current);
   };
@@ -265,11 +272,15 @@ export function PublishSection({
   // taken off just before leaving would stay on the public page.
   const updateNowRef = useRef(updateNow);
   updateNowRef.current = updateNow;
+  const isReplacedRef = useRef(isReplaced);
+  isReplacedRef.current = isReplaced;
   useEffect(() => {
     closedRef.current = false;
     return () => {
       closedRef.current = true;
-      if (waitingRef.current) void updateNowRef.current(waitingRef.current);
+      if (waitingRef.current && !isReplacedRef.current()) {
+        void updateNowRef.current(waitingRef.current);
+      }
     };
   }, []);
 

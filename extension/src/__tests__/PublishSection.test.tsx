@@ -115,7 +115,11 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function show(share: CollagePublication | undefined, changedAt = 1) {
+function show(
+  share: CollagePublication | undefined,
+  changedAt = 1,
+  isReplaced?: () => boolean,
+) {
   act(() =>
     root.render(
       <PublishSection
@@ -128,6 +132,7 @@ function show(share: CollagePublication | undefined, changedAt = 1) {
         onUnshared={() => {}}
         onProblem={() => {}}
         changedAt={changedAt}
+        isReplaced={isReplaced}
       />,
     ),
   );
@@ -167,6 +172,21 @@ describe("PublishSection", () => {
     expect(sent.map(({ method, pieces }) => [method, pieces])).toEqual([
       ["PUT", ["one"]],
     ]);
+  });
+
+  it("leaves a waiting update to the studio that opens in its place", async () => {
+    const link = liveLink();
+    let replaced = false;
+    show(link, 1, () => replaced);
+    record = collage([piece("one")]);
+    show(link, 2, () => replaced);
+    await settle();
+
+    replaced = true;
+    act(() => root.render(null));
+    await settle();
+
+    expect(sent).toHaveLength(0);
   });
 
   it("sends nothing on leaving a link that is up to date", async () => {
