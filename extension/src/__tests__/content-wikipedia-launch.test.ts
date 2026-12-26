@@ -6,10 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const storageGet = vi.hoisted(() => vi.fn());
 const runtimeSendMessage = vi.hoisted(() => vi.fn());
+const onStorageChanged = vi.hoisted(() => vi.fn());
 const playhtml = vi.hoisted(() => ({
   createPageData: vi.fn(),
   createPresenceRoom: vi.fn(),
-  cursorClient: {},
+  cursorClient: { configure: vi.fn() },
   init: vi.fn().mockResolvedValue(undefined),
   presence: {},
 }));
@@ -25,7 +26,7 @@ vi.mock("webextension-polyfill", () => ({
         get: storageGet,
         set: vi.fn().mockResolvedValue(undefined),
       },
-      onChanged: { addListener: vi.fn() },
+      onChanged: { addListener: onStorageChanged },
     },
     runtime: {
       getURL: vi.fn((path: string) => `chrome-extension://test/${path}`),
@@ -53,7 +54,7 @@ vi.mock("../collectors/CollectorManager", () => ({
     registerCollector = vi.fn();
     setSiteOff = vi.fn().mockResolvedValue(undefined);
     init = vi.fn().mockResolvedValue(undefined);
-    stopAll = vi.fn();
+    flushForUnload = async () => {};
     pauseAll = vi.fn();
     resumeAll = vi.fn();
     getCollectorStatuses = vi.fn(() => []);
@@ -115,6 +116,42 @@ describe("Wikipedia launch contract", () => {
     vi.unstubAllGlobals();
   });
 
+  async function start(cleanup: () => void) {
+    initWikipedia.mockImplementation(async () => cleanup);
+    const contentScript = (await import("../entrypoints/content")).default as {
+      main: () => void;
+    };
+    contentScript.main();
+  }
+
+  const pageTransition = (type: string) =>
+    window.dispatchEvent(new PageTransitionEvent(type, { persisted: true }));
+
+  // Runs first: scripts started by other tests would also answer pageshow.
+  it("runs once after leaving and returning during startup", async () => {
+    let running = 0;
+    initWikipedia.mockImplementation(async () => {
+      running += 1;
+      return () => {
+        running -= 1;
+      };
+    });
+    const contentScript = (await import("../entrypoints/content")).default as {
+      main: () => void;
+    };
+    contentScript.main();
+    // Still waiting for a possible native playhtml when the person leaves.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(initWikipedia).not.toHaveBeenCalled();
+    pageTransition("pagehide");
+    pageTransition("pageshow");
+
+    await vi.waitFor(() => expect(initWikipedia).toHaveBeenCalledTimes(2), {
+      timeout: 3_000,
+    });
+    expect(running).toBe(1);
+  });
+
   it("initializes Wikipedia when COPRESENCE experiment access is unavailable", async () => {
     expect(window.location.hostname).toBe("en.wikipedia.org");
 
@@ -138,6 +175,49 @@ describe("Wikipedia launch contract", () => {
         expect(maybeInjectAnnouncementToast).toHaveBeenCalledOnce();
       },
       { timeout: 3_000 },
+    );
+  });
+
+  it("keeps running when a navigation is cancelled", async () => {
+    const cleanup = vi.fn();
+    await start(cleanup);
+    await vi.waitFor(
+      () => expect(maybeInjectAnnouncementToast).toHaveBeenCalled(),
+      {
+        timeout: 3_000,
+      },
+    );
+
+    // Mail links, downloads, and "Stay on page" stop here: no pagehide follows.
+    window.dispatchEvent(new Event("beforeunload"));
+    expect(cleanup).not.toHaveBeenCalled();
+
+    pageTransition("pagehide");
+    expect(cleanup).toHaveBeenCalledOnce();
+  });
+
+  it("applies a color picked in Settings to the open page", async () => {
+    await start(vi.fn());
+    await vi.waitFor(
+      () => expect(maybeInjectAnnouncementToast).toHaveBeenCalled(),
+      {
+        timeout: 3_000,
+      },
+    );
+    const identity = {
+      publicKey: "pk_test",
+      playerStyle: { colorPalette: ["#1144ff"] },
+    };
+    runtimeSendMessage.mockResolvedValue(identity);
+
+    for (const [listener] of onStorageChanged.mock.calls) {
+      listener({ playerIdentity: { newValue: {} } }, "local");
+    }
+
+    await vi.waitFor(() =>
+      expect(playhtml.cursorClient.configure).toHaveBeenCalledWith({
+        playerIdentity: expect.objectContaining(identity),
+      }),
     );
   });
 });

@@ -107,7 +107,10 @@ describe("WikipediaLiveSelections", () => {
 
   it("broadcasts the current selection and clears it when collapsed", async () => {
     const presence = setupPresence();
-    const liveSelections = new WikipediaLiveSelections(presence.api, "#c4724e");
+    const liveSelections = new WikipediaLiveSelections(
+      presence.api,
+      () => "#c4724e",
+    );
     liveSelections.init();
     const text = document.querySelector("p")!.firstChild!;
     const range = document.createRange();
@@ -134,7 +137,10 @@ describe("WikipediaLiveSelections", () => {
   it("publishes at most every 250ms and skips unchanged selections", async () => {
     vi.useFakeTimers();
     const presence = setupPresence();
-    const liveSelections = new WikipediaLiveSelections(presence.api, "#c4724e");
+    const liveSelections = new WikipediaLiveSelections(
+      presence.api,
+      () => "#c4724e",
+    );
     liveSelections.init();
     const text = document.querySelector("p")!.firstChild!;
     const range = document.createRange();
@@ -166,7 +172,10 @@ describe("WikipediaLiveSelections", () => {
 
   it("renders peer ranges with transparent cursor-color tints", () => {
     const presence = setupPresence();
-    const liveSelections = new WikipediaLiveSelections(presence.api, "#c4724e");
+    const liveSelections = new WikipediaLiveSelections(
+      presence.api,
+      () => "#c4724e",
+    );
     liveSelections.init();
     presence.emit(
       new Map([

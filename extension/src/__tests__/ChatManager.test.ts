@@ -6,6 +6,8 @@ import browser from "webextension-polyfill";
 import type { PresenceAPI, PresenceView } from "@playhtml/common";
 import { ChatManager } from "../features/ChatManager";
 
+const NOW = 1_800_000_000_000;
+
 let emitHandleChange: (handle: string) => void = () => {};
 
 function setupHandleMessages(handle = "TestHandle"): void {
@@ -18,10 +20,17 @@ function setupHandleMessages(handle = "TestHandle"): void {
     }
     return Promise.resolve({ handle });
   });
-  let listener: ((changes: Record<string, { newValue?: unknown }>, areaName: string) => void) | null = null;
-  vi.mocked(browser.storage.onChanged.addListener).mockImplementation((nextListener: any) => {
-    listener = nextListener;
-  });
+  let listener:
+    | ((
+        changes: Record<string, { newValue?: unknown }>,
+        areaName: string,
+      ) => void)
+    | null = null;
+  vi.mocked(browser.storage.onChanged.addListener).mockImplementation(
+    (nextListener: any) => {
+      listener = nextListener;
+    },
+  );
   emitHandleChange = (nextHandle) => {
     listener?.({ wiki_chat_handle: { newValue: nextHandle } }, "local");
   };
@@ -31,11 +40,19 @@ function makeFakePresence(
   initialPresences: Map<string, PresenceView> = new Map(),
 ): {
   api: PresenceAPI;
+  /** An update about people who were already on the page. */
   emit: (presences: Map<string, PresenceView>) => void;
+  /** An update that is the first we hear of these people. */
+  meet: (presences: Map<string, PresenceView>) => void;
   getLastSent: () => unknown;
 } {
   let chatChangeCb: ((p: Map<string, PresenceView>) => void) | null = null;
+  let anyChangeCb: ((p: Map<string, PresenceView>) => void) | null = null;
   let lastSent: unknown = null;
+  const meet = (p: Map<string, PresenceView>) => {
+    anyChangeCb?.(p);
+    chatChangeCb?.(p);
+  };
   const myIdentity = {
     publicKey: "self",
     playerStyle: { colorPalette: ["#c4724e"] },
@@ -55,23 +72,27 @@ function makeFakePresence(
           isMe: true,
           chat: data,
         } as PresenceView;
-        chatChangeCb?.(new Map([["self", ownView]]));
+        meet(new Map([["self", ownView]]));
       }
     },
     getPresences: () => new Map(),
     onPresenceChange: (channel, cb) => {
-      if (channel === "chat") {
-        chatChangeCb = cb;
-        // Mirror the real API: replay the current snapshot on subscribe.
-        cb(initialPresences);
-      }
+      if (channel === "*") anyChangeCb = cb;
+      if (channel === "chat") chatChangeCb = cb;
+      // Mirror the real API: replay the current snapshot on subscribe.
+      cb(initialPresences);
       return () => {};
     },
     getMyIdentity: () => myIdentity,
   };
   return {
     api,
-    emit: (p) => chatChangeCb?.(p),
+    meet,
+    emit: (p) => {
+      anyChangeCb?.(p);
+      vi.setSystemTime(Date.now() + 1_000);
+      meet(p);
+    },
     getLastSent: () => lastSent,
   };
 }
@@ -92,7 +113,7 @@ describe("ChatManager", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     setupHandleMessages();
-    vi.useFakeTimers();
+    vi.useFakeTimers({ now: NOW });
   });
 
   afterEach(() => {
@@ -126,7 +147,10 @@ describe("ChatManager", () => {
   it("does not overwrite a rename that arrives during initialization", async () => {
     let resolveInitialHandle!: (value: unknown) => void;
     vi.mocked(browser.runtime.sendMessage).mockImplementation(
-      () => new Promise((resolve) => { resolveInitialHandle = resolve; }),
+      () =>
+        new Promise((resolve) => {
+          resolveInitialHandle = resolve;
+        }),
     );
     const fake = makeFakePresence();
     const mgr = new ChatManager(fake.api, "Octopus");
@@ -190,14 +214,127 @@ describe("ChatManager", () => {
     mgr.destroy();
   });
 
-  it("send throttles to 1 per 500ms", async () => {
+  it("sends messages typed faster than the throttle together", async () => {
     const fake = makeFakePresence();
     const mgr = new ChatManager(fake.api, "Octopus");
     await mgr.init();
-    expect(mgr.send("one")).toBe(true);
-    expect(mgr.send("two")).toBe(false);
+    expect(mgr.send("yes")).toBe(true);
+    expect(mgr.send("ok")).toBe(true);
+    expect((fake.getLastSent() as any).text).toBe("yes");
     vi.advanceTimersByTime(500);
-    expect(mgr.send("three")).toBe(true);
+    const sent = fake.getLastSent() as any;
+    expect(sent.text).toBe("ok");
+    expect(sent.earlier.map((m: any) => m.text)).toEqual(["yes"]);
+    expect(mgr.getState().messages.map((m) => m.text)).toEqual(["yes", "ok"]);
+    mgr.destroy();
+  });
+
+  it("shows messages missed while disconnected, in order and once", async () => {
+    const fake = makeFakePresence();
+    const mgr = new ChatManager(fake.api, "Octopus");
+    await mgr.init();
+    const msg = (n: number) => ({
+      id: `m${n}`,
+      text: `line ${n}`,
+      ts: NOW + n,
+      name: "Peer",
+    });
+    const holds = (chat: unknown) =>
+      fake.emit(new Map([["peer-pk", peerView("peer-pk", "#4a9a8a", chat)]]));
+
+    holds(msg(1));
+    holds({ ...msg(4), earlier: [msg(1), msg(2), msg(3)] });
+    expect(mgr.getState().messages.map((m) => m.text)).toEqual([
+      "line 1",
+      "line 2",
+      "line 3",
+      "line 4",
+    ]);
+    expect(mgr.getState().messages[3]).not.toHaveProperty("earlier");
+    mgr.destroy();
+  });
+
+  it("does not show a late joiner the earlier messages either", async () => {
+    const old = {
+      id: "m2",
+      text: "two",
+      ts: NOW + 2,
+      name: "P",
+      earlier: [{ id: "m1", text: "one", ts: NOW + 1, name: "P" }],
+    };
+    const fake = makeFakePresence(new Map([["p", peerView("p", "#aaa", old)]]));
+    const mgr = new ChatManager(fake.api, "Octopus");
+    await mgr.init();
+    fake.emit(
+      new Map([
+        [
+          "p",
+          peerView("p", "#aaa", {
+            id: "m3",
+            text: "three",
+            ts: NOW + 3,
+            name: "P",
+            earlier: [old.earlier[0], { ...old, earlier: undefined }],
+          }),
+        ],
+      ]),
+    );
+    expect(mgr.getState().messages.map((m) => m.text)).toEqual(["three"]);
+    mgr.destroy();
+  });
+
+  it("takes messages out of presence two minutes after the last one", async () => {
+    const fake = makeFakePresence();
+    const mgr = new ChatManager(fake.api, "Octopus");
+    await mgr.init();
+    mgr.send("one");
+    vi.advanceTimersByTime(90_000);
+    mgr.send("two");
+    vi.advanceTimersByTime(90_000);
+    mgr.send("three");
+    expect((fake.getLastSent() as any).earlier.map((m: any) => m.text)).toEqual(
+      ["two"],
+    );
+    vi.advanceTimersByTime(119_000);
+    expect(fake.getLastSent()).not.toBeNull();
+    vi.advanceTimersByTime(1_000);
+    expect(fake.getLastSent()).toBeNull();
+    expect(mgr.getState().messages).toHaveLength(3);
+    mgr.destroy();
+  });
+
+  it("does not leave a message in presence when the page is left", async () => {
+    const fake = makeFakePresence();
+    const mgr = new ChatManager(fake.api, "Octopus");
+    await mgr.init();
+    mgr.send("one");
+    mgr.destroy();
+    expect(fake.getLastSent()).toBeNull();
+  });
+
+  it("still sends a waiting message when the page is left", async () => {
+    const fake = makeFakePresence();
+    const mgr = new ChatManager(fake.api, "Octopus");
+    await mgr.init();
+    mgr.send("one");
+    mgr.send("bye");
+    mgr.destroy();
+    expect((fake.getLastSent() as any).text).toBe("bye");
+  });
+
+  it("keeps the broadcast under the presence size limit", async () => {
+    const fake = makeFakePresence();
+    const mgr = new ChatManager(fake.api, "Octopus");
+    await mgr.init();
+    for (let i = 0; i < 8; i++) {
+      mgr.send("日".repeat(400));
+      vi.advanceTimersByTime(500);
+    }
+    const bytes = new TextEncoder().encode(
+      JSON.stringify({ at: Date.now(), value: fake.getLastSent() }),
+    ).byteLength;
+    expect(bytes).toBeLessThanOrEqual(4096);
+    expect((fake.getLastSent() as any).earlier.length).toBeGreaterThan(0);
     mgr.destroy();
   });
 
@@ -205,10 +342,12 @@ describe("ChatManager", () => {
     const fake = makeFakePresence();
     const mgr = new ChatManager(fake.api, "Octopus");
     await mgr.init();
-    const msg = { id: "m1", text: "hi", ts: 1000, name: "Peer One" };
+    const msg = { id: "m1", text: "hi", ts: NOW + 1000, name: "Peer One" };
     fake.emit(new Map([["peer-pk", peerView("peer-pk", "#4a9a8a", msg)]]));
     fake.emit(new Map([["peer-pk", peerView("peer-pk", "#4a9a8a", msg)]]));
-    expect(mgr.getState().messages.filter((m) => m.id === "m1")).toHaveLength(1);
+    expect(mgr.getState().messages.filter((m) => m.id === "m1")).toHaveLength(
+      1,
+    );
     mgr.destroy();
   });
 
@@ -218,8 +357,24 @@ describe("ChatManager", () => {
     // (presence can't represent coherent history). Panel stays empty until a
     // fresh message arrives.
     const preExisting = new Map<string, PresenceView>([
-      ["peer-a", peerView("peer-a", "#4a9a8a", { id: "old-a", text: "earlier", ts: 1, name: "A" })],
-      ["peer-b", peerView("peer-b", "#d4b85c", { id: "old-b", text: "also earlier", ts: 2, name: "B" })],
+      [
+        "peer-a",
+        peerView("peer-a", "#4a9a8a", {
+          id: "old-a",
+          text: "earlier",
+          ts: NOW + 1,
+          name: "A",
+        }),
+      ],
+      [
+        "peer-b",
+        peerView("peer-b", "#d4b85c", {
+          id: "old-b",
+          text: "also earlier",
+          ts: NOW + 2,
+          name: "B",
+        }),
+      ],
     ]);
     const fake = makeFakePresence(preExisting);
     const mgr = new ChatManager(fake.api, "Octopus");
@@ -231,7 +386,15 @@ describe("ChatManager", () => {
     // A genuinely new message after we joined DOES appear.
     fake.emit(
       new Map([
-        ["peer-a", peerView("peer-a", "#4a9a8a", { id: "new-a", text: "live now", ts: 3, name: "A" })],
+        [
+          "peer-a",
+          peerView("peer-a", "#4a9a8a", {
+            id: "new-a",
+            text: "live now",
+            ts: NOW + 3,
+            name: "A",
+          }),
+        ],
       ]),
     );
     expect(mgr.getState().messages).toHaveLength(1);
@@ -241,10 +404,49 @@ describe("ChatManager", () => {
     // is NOT re-appended.
     fake.emit(
       new Map([
-        ["peer-a", peerView("peer-a", "#4a9a8a", { id: "old-a", text: "earlier", ts: 1, name: "A" })],
+        [
+          "peer-a",
+          peerView("peer-a", "#4a9a8a", {
+            id: "old-a",
+            text: "earlier",
+            ts: NOW + 1,
+            name: "A",
+          }),
+        ],
       ]),
     );
     expect(mgr.getState().messages).toHaveLength(1);
+    mgr.destroy();
+  });
+
+  it("treats what people hold when presence first connects as old", async () => {
+    const fake = makeFakePresence();
+    const mgr = new ChatManager(fake.api, "Octopus");
+    await mgr.init();
+    const holds = (id: string) =>
+      new Map([
+        [
+          "p",
+          // From someone whose clock is a minute slow.
+          peerView("p", "#4a9a8a", {
+            id,
+            text: id,
+            ts: Date.now() - 60_000,
+            name: "P",
+          }),
+        ],
+      ]);
+
+    // Reconnecting announces the person first, then what they hold.
+    fake.meet(new Map([["p", peerView("p", "#4a9a8a", undefined)]]));
+    vi.advanceTimersByTime(100);
+    fake.meet(holds("before I came"));
+    expect(mgr.getState().messages).toEqual([]);
+    expect(mgr.getState().unread).toBe(false);
+
+    vi.advanceTimersByTime(1_000);
+    fake.meet(holds("live"));
+    expect(mgr.getState().messages.map((m) => m.text)).toEqual(["live"]);
     mgr.destroy();
   });
 
@@ -257,7 +459,12 @@ describe("ChatManager", () => {
       new Map([
         [
           "peer-pk",
-          peerView("peer-pk", "#4a9a8a", { id: "m1", text: "hi", ts: 1, name: "P" }),
+          peerView("peer-pk", "#4a9a8a", {
+            id: "m1",
+            text: "hi",
+            ts: NOW + 1,
+            name: "P",
+          }),
         ],
       ]),
     );
@@ -321,7 +528,12 @@ describe("ChatManager", () => {
         new Map([
           [
             `peer-${i}`,
-            peerView(`peer-${i}`, "#aaa", { id: `m${i}`, text: "x", ts: i, name: "P" }),
+            peerView(`peer-${i}`, "#aaa", {
+              id: `m${i}`,
+              text: "x",
+              ts: NOW + i,
+              name: "P",
+            }),
           ],
         ]),
       );
@@ -332,12 +544,46 @@ describe("ChatManager", () => {
     mgr.destroy();
   });
 
+  it("does not bring back a quiet person's old message after it scrolls out", async () => {
+    const fake = makeFakePresence();
+    const mgr = new ChatManager(fake.api, "Octopus");
+    await mgr.init();
+    const quiet = peerView("quiet", "#aaa", {
+      id: "q1",
+      text: "hi",
+      ts: NOW + 1,
+      name: "Q",
+    });
+    fake.emit(new Map([["quiet", quiet]]));
+    for (let i = 0; i < 52; i++) {
+      fake.emit(
+        new Map([
+          ["quiet", quiet],
+          [
+            "busy",
+            peerView("busy", "#bbb", {
+              id: `m${i}`,
+              text: "x",
+              ts: NOW + i,
+              name: "B",
+            }),
+          ],
+        ]),
+      );
+    }
+    expect(mgr.getState().messages).toHaveLength(50);
+    expect(mgr.getState().messages.some((m) => m.id === "q1")).toBe(false);
+    mgr.destroy();
+  });
+
   it("subscribe notifies on state changes and unsubscribe stops notifications", async () => {
     const fake = makeFakePresence();
     const mgr = new ChatManager(fake.api, "Octopus");
     await mgr.init();
     const seen: number[] = [];
-    const unsub = mgr.subscribe(() => seen.push(mgr.getState().messages.length));
+    const unsub = mgr.subscribe(() =>
+      seen.push(mgr.getState().messages.length),
+    );
     mgr.send("a");
     expect(seen.at(-1)).toBe(1);
     unsub();

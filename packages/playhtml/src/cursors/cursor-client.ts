@@ -1925,12 +1925,12 @@ export class CursorClientAwareness {
     return luminance > 0.5 ? "#000000" : "#ffffff";
   }
 
+  // Leaves opacity alone: `display` already hides the cursor, and opacity
+  // belongs to the page's getCursorStyle (say, dimming someone who is away).
   private setCursorVisibility(element: HTMLElement, visible: boolean): void {
     const { style } = element;
     const display = visible ? "block" : "none";
-    const opacity = visible ? "1" : "0";
     if (style.display !== display) style.display = display;
-    if (style.opacity !== opacity) style.opacity = opacity;
     if (!element.dataset.animating) {
       const transform = visible ? "scale(1)" : "scale(0.8)";
       if (style.transform !== transform) style.transform = transform;

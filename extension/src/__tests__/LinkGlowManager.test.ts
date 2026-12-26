@@ -97,12 +97,13 @@ describe("LinkGlowManager", () => {
           </h1>
           <a id="offsite-link" href="//example.com/wiki/Wikipedia">Other</a>
           <a id="namespace-link" href="//en.wikipedia.org/wiki/Help:Contents">Help</a>
+          <a id="colon-link" href="//en.wikipedia.org/wiki/Alien:_Covenant">Film</a>
         </div>
       </div>
     `;
 
     const manager = new LinkGlowManager(
-      "#4a9a8a",
+      () => "#4a9a8a",
       createPageDataWith({
         links: {
           "/wiki/Wikipedia": {
@@ -113,6 +114,7 @@ describe("LinkGlowManager", () => {
             count: 107,
             recentColors: ["#0000ff"],
           },
+          "/wiki/Alien:_Covenant": { count: 3, recentColors: ["#ff0000"] },
         },
         totalClicks: 0,
       }),
@@ -126,6 +128,9 @@ describe("LinkGlowManager", () => {
         ?.classList.value.split(/\s+/)
         .some((className) => className.startsWith("plh-glow-")),
     ).toBe(true);
+    expect(document.querySelector("#colon-link")?.className).toMatch(
+      /plh-glow-/,
+    );
     expect(
       document
         .querySelector("#namespace-link")
@@ -139,6 +144,29 @@ describe("LinkGlowManager", () => {
         .some((className) => className.startsWith("plh-glow-")),
     ).toBe(false);
 
+    manager.destroy();
+  });
+
+  it("records clicks in the color the person has now", () => {
+    setLocation("https://en.wikipedia.org/wiki/Penguin");
+    document.body.innerHTML = "";
+    let color = "#4a9a8a";
+    const channel = createPageDataWith({ links: {}, totalClicks: 0 })(
+      "",
+      {} as any,
+    );
+    const manager = new LinkGlowManager(
+      () => color,
+      (() => channel) as any,
+    );
+    manager.init();
+
+    color = "#1144ff";
+    manager.recordClick("/wiki/Octopus");
+
+    expect(
+      (channel.getData() as PageLinkData).links["/wiki/Octopus"].recentColors,
+    ).toEqual(["#1144ff"]);
     manager.destroy();
   });
 });

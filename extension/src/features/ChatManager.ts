@@ -3,18 +3,39 @@
 
 import type { PresenceAPI, PresenceView } from "@playhtml/common";
 import { containsProfanity } from "@movement/profanity";
-import { getOrCreateHandle, onHandleChange, rerollHandle, setHandle } from "./chat-handle";
+import { watchArrivals, type Arrivals } from "./arrival";
+import {
+  getOrCreateHandle,
+  onHandleChange,
+  rerollHandle,
+  setHandle,
+} from "./chat-handle";
 
 const CHAT_CHANNEL = "chat";
 const MAX_MESSAGE_LENGTH = 400;
 const SEND_THROTTLE_MS = 500;
 const RING_BUFFER_SIZE = 50;
+// Room for the earlier messages inside the 4096-byte cap on a presence value.
+const MAX_BROADCAST_BYTES = 3_800;
+// How long a message stays in presence for people who lost the connection.
+// Left there, it would reach people who arrived long after it as a new one
+// whenever the sender's tab wakes up or reconnects.
+const BROADCAST_TTL_MS = 120_000;
 
 export type ChatMessageBroadcast = {
   id: string;
   text: string;
   ts: number;
   name: string;
+};
+
+/**
+ * What the chat channel holds: the sender's latest message, plus the ones just
+ * before it, oldest first. Presence keeps only the last value, so someone who
+ * was disconnected for a moment gets the messages they missed from `earlier`.
+ */
+type ChatBroadcast = ChatMessageBroadcast & {
+  earlier?: ChatMessageBroadcast[];
 };
 
 export type ChatMessageView = ChatMessageBroadcast & {
@@ -53,19 +74,36 @@ function isChatMessage(v: unknown): v is ChatMessageBroadcast {
   );
 }
 
+/** Every message a presence value carries, oldest first. */
+function messagesIn(v: unknown): ChatMessageBroadcast[] {
+  if (!isChatMessage(v)) return [];
+  const { earlier, ...latest } = v as ChatBroadcast;
+  return [
+    ...(Array.isArray(earlier) ? earlier.filter(isChatMessage) : []),
+    latest,
+  ];
+}
+
+function byteLength(v: unknown): number {
+  return new TextEncoder().encode(JSON.stringify(v)).byteLength;
+}
+
 export class ChatManager {
   private state: ChatManagerState;
   private listeners = new Set<Listener>();
   private unsubPresence: (() => void) | null = null;
   private unsubHandle: (() => void) | null = null;
-  private lastSendAt = 0;
+  private lastPublishAt = 0;
+  private publishTimer: ReturnType<typeof setTimeout> | null = null;
+  private expiryTimer: ReturnType<typeof setTimeout> | null = null;
+  // My messages carried by the next broadcast, oldest first.
+  private sent: ChatMessageBroadcast[] = [];
   private seenIds = new Set<string>();
-  // onPresenceChange replays the current snapshot on subscribe. We intentionally
-  // do NOT seed the panel from it: presence holds only each peer's latest
-  // message, so a replay would reconstruct an incoherent partial transcript
-  // (missing any earlier messages a peer overwrote). Chat stays live-session
-  // only — we mark replayed ids as seen so they don't double-append later.
-  private seededInitialSnapshot = false;
+  // We intentionally do NOT show what people hold when we first see them:
+  // presence keeps only each peer's latest messages, so that would reconstruct
+  // an incoherent partial transcript. Chat stays live-session only — we mark
+  // those ids as seen so they don't get appended later.
+  private arrivals: Arrivals | null = null;
 
   constructor(
     private presence: PresenceAPI,
@@ -91,18 +129,28 @@ export class ChatManager {
     let handleChanged = false;
     this.unsubHandle = onHandleChange((nextHandle) => {
       handleChanged = true;
-      if (nextHandle !== this.state.handle) this.setState({ handle: nextHandle });
+      if (nextHandle !== this.state.handle)
+        this.setState({ handle: nextHandle });
     });
     const handle = await getOrCreateHandle();
     if (!handleChanged) this.setState({ handle });
-    this.unsubPresence = this.presence.onPresenceChange(CHAT_CHANNEL, (presences) => {
-      this.onPresences(presences);
-    });
+    this.arrivals = watchArrivals(this.presence);
+    this.unsubPresence = this.presence.onPresenceChange(
+      CHAT_CHANNEL,
+      (presences) => {
+        this.onPresences(presences);
+      },
+    );
   }
 
   destroy(): void {
+    if (this.publishTimer !== null) this.publish();
+    else if (this.sent.length > 0) this.withdraw();
+    if (this.expiryTimer !== null) clearTimeout(this.expiryTimer);
     this.unsubPresence?.();
     this.unsubPresence = null;
+    this.arrivals?.stop();
+    this.arrivals = null;
     this.unsubHandle?.();
     this.unsubHandle = null;
     this.listeners.clear();
@@ -128,8 +176,6 @@ export class ChatManager {
       return false;
     }
     const now = Date.now();
-    if (now - this.lastSendAt < SEND_THROTTLE_MS) return false;
-    this.lastSendAt = now;
     const id =
       typeof crypto !== "undefined" && "randomUUID" in crypto
         ? crypto.randomUUID()
@@ -150,9 +196,44 @@ export class ChatManager {
       color: this.state.myColor,
       isMe: true,
     });
-    this.presence.setMyPresence(CHAT_CHANNEL, msg);
+    this.sent.push(msg);
+    // Messages typed faster than the throttle go out together.
+    if (this.publishTimer === null) {
+      const wait = this.lastPublishAt + SEND_THROTTLE_MS - now;
+      if (wait <= 0) this.publish();
+      else this.publishTimer = setTimeout(() => this.publish(), wait);
+    }
     if (this.state.sendError !== null) this.setState({ sendError: null });
     return true;
+  }
+
+  private publish(): void {
+    if (this.publishTimer !== null) clearTimeout(this.publishTimer);
+    this.publishTimer = null;
+    this.lastPublishAt = Date.now();
+    this.sent = this.sent.filter(
+      (m) => this.lastPublishAt - m.ts < BROADCAST_TTL_MS,
+    );
+    while (
+      this.sent.length > 1 &&
+      byteLength(this.sent) > MAX_BROADCAST_BYTES
+    ) {
+      this.sent.shift();
+    }
+    const latest = this.sent[this.sent.length - 1];
+    const broadcast: ChatBroadcast = {
+      ...latest,
+      earlier: this.sent.slice(0, -1),
+    };
+    this.presence.setMyPresence(CHAT_CHANNEL, broadcast);
+    if (this.expiryTimer !== null) clearTimeout(this.expiryTimer);
+    this.expiryTimer = setTimeout(() => this.withdraw(), BROADCAST_TTL_MS);
+  }
+
+  /** Takes my messages out of presence; everyone here has shown them by now. */
+  private withdraw(): void {
+    this.sent = [];
+    this.presence.setMyPresence(CHAT_CHANNEL, null);
   }
 
   clearError(): void {
@@ -173,7 +254,11 @@ export class ChatManager {
     if (this.state.isOpen) {
       this.setState({ focusNonce: this.state.focusNonce + 1 });
     } else {
-      this.setState({ isOpen: true, unread: false, focusNonce: this.state.focusNonce + 1 });
+      this.setState({
+        isOpen: true,
+        unread: false,
+        focusNonce: this.state.focusNonce + 1,
+      });
     }
   }
 
@@ -196,32 +281,23 @@ export class ChatManager {
   }
 
   private onPresences(presences: Map<string, PresenceView>): void {
-    // First call is the subscribe-time replay. Mark every message currently in
-    // presence as seen but do NOT append — chat is live-session only and the
-    // replay can't represent coherent history (see seededInitialSnapshot note).
-    if (!this.seededInitialSnapshot) {
-      this.seededInitialSnapshot = true;
-      presences.forEach((view) => {
-        const raw = (view as Record<string, unknown>)[CHAT_CHANNEL];
-        if (isChatMessage(raw)) this.seenIds.add(raw.id);
-      });
-      return;
-    }
-
     const myPid = this.presence.getMyIdentity().publicKey;
     let unreadFromBatch = false;
     presences.forEach((view, pid) => {
-      const raw = (view as Record<string, unknown>)[CHAT_CHANNEL];
-      if (!isChatMessage(raw)) return;
-      if (this.seenIds.has(raw.id)) return;
-      const isMe = pid === myPid;
-      if (isMe) {
-        this.seenIds.add(raw.id);
-        return;
+      if (pid === myPid) return;
+      const color =
+        view.playerIdentity?.playerStyle?.colorPalette?.[0] ?? "#8a8279";
+      for (const message of messagesIn(
+        (view as Record<string, unknown>)[CHAT_CHANNEL],
+      )) {
+        if (this.seenIds.has(message.id)) continue;
+        if (!this.arrivals?.wasHere(pid)) {
+          this.seenIds.add(message.id);
+          continue;
+        }
+        this.appendMessage({ ...message, pid, color, isMe: false });
+        if (!this.state.isOpen) unreadFromBatch = true;
       }
-      const color = view.playerIdentity?.playerStyle?.colorPalette?.[0] ?? "#8a8279";
-      this.appendMessage({ ...raw, pid, color, isMe: false });
-      if (!this.state.isOpen) unreadFromBatch = true;
     });
     if (unreadFromBatch && !this.state.unread) {
       this.setState({ unread: true });
@@ -232,10 +308,9 @@ export class ChatManager {
     if (this.seenIds.has(msg.id)) return;
     this.seenIds.add(msg.id);
     const next = [...this.state.messages, msg];
-    while (next.length > RING_BUFFER_SIZE) {
-      const evicted = next.shift();
-      if (evicted) this.seenIds.delete(evicted.id);
-    }
+    // Ids of lines dropped here stay in seenIds: the line can still be its
+    // sender's latest presence, and would otherwise be appended again as new.
+    if (next.length > RING_BUFFER_SIZE) next.shift();
     this.setState({ messages: next });
   }
 

@@ -18,19 +18,25 @@ export interface StampedLetter {
 
 interface WriteSegmentProps {
   authorColor: string;
+  /** Times the letter was stamped but could not be left on this page. */
+  turnedBack?: number;
   onStamped: (letter: StampedLetter) => void;
 }
 
 export function WriteSegment({
   authorColor,
+  turnedBack = 0,
   onStamped,
 }: WriteSegmentProps) {
   const [text, setText] = useState("");
   const [name, setName] = useState("");
   const [styleId, setStyleId] = useState(SEGMENT_STYLES[0].id);
   const style = segmentStyle(styleId);
-  const parts = salutationParts(window.location.href, document.title);
-  const favicon = currentFaviconUrl();
+  // The page this letter is about, even if the address changes while writing.
+  const [parts] = useState(() =>
+    salutationParts(window.location.href, document.title),
+  );
+  const [favicon] = useState(currentFaviconUrl);
 
   useEffect(() => {
     let cancelled = false;
@@ -68,11 +74,17 @@ export function WriteSegment({
                 <img className="mbs-salutationFavicon" src={favicon} alt="" />
               )}{" "}
               <span className="mbs-salutationSite">{parts.label}</span>
-              {parts.domain && <span className="mbs-salutationDomain">({parts.domain})</span>}
+              {parts.domain && (
+                <span className="mbs-salutationDomain">({parts.domain})</span>
+              )}
               ,
             </span>
           </div>
-          <div className="mbs-stylePicker" role="group" aria-label="paper style">
+          <div
+            className="mbs-stylePicker"
+            role="group"
+            aria-label="paper style"
+          >
             <span className="mbs-styleLabel">paper</span>
             <div className="mbs-swatchRow">
               {SEGMENT_STYLES.map((s) => (
@@ -90,6 +102,7 @@ export function WriteSegment({
         </div>
         <textarea
           className="mbs-writeField"
+          dir="auto"
           value={text}
           onChange={(e) => setText(e.target.value)}
           placeholder="what brought you here? what do you want this place to know?"
@@ -108,8 +121,19 @@ export function WriteSegment({
             />
             <Fingerprint color={authorColor} />
           </div>
-          <DateStamp disabled={!text.trim()} onStamped={handleStamped} />
+          {/* Keyed so a letter that was turned back can be stamped again. */}
+          <DateStamp
+            key={turnedBack}
+            disabled={!text.trim()}
+            onStamped={handleStamped}
+          />
         </div>
+        {turnedBack > 0 && (
+          <p className="mbs-turnedBack" role="status">
+            you&rsquo;ve moved to another page. go back to {parts.label} to
+            leave this letter there.
+          </p>
+        )}
       </div>
       <div className={`mbs-perf perf-${style.id}`} aria-hidden="true" />
     </>

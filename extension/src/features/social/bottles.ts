@@ -5,7 +5,10 @@ import { BottleManager, type BottleRenderRequest } from "../BottleManager";
 import type { BottleAnchor } from "../bottle-anchor";
 import { BottleOverlay } from "../../components/BottleOverlay";
 import { injectShadowReact } from "../../entrypoints/content/inject-ui";
-import { registerExtensionShadowRoot } from "../extensionPageUi";
+import {
+  keepTypingFromPage,
+  registerExtensionShadowRoot,
+} from "../extensionPageUi";
 import { MESSAGE_BOTTLE_CSS } from "../../components/MessageBottle";
 import { initBottlePlacement, BOTTLE_PLACEMENT_CSS } from "./bottle-placement";
 import type { GlobalFeatureDeps, SocialExperiment } from "./types";
@@ -21,6 +24,7 @@ export const bottlesExperiment: SocialExperiment = {
       deps.playerColor,
       deps.playerPid,
       deps.createPageData,
+      deps.getRoomId,
     );
 
     deps.inventory.register({
@@ -38,6 +42,7 @@ export const bottlesExperiment: SocialExperiment = {
       BottleOverlay as any,
       {
         bottles: [],
+        canSeal: () => true,
         onSeal: () => {},
         onOpened: () => {},
         onClosed: () => {},
@@ -62,9 +67,7 @@ export const bottlesExperiment: SocialExperiment = {
       ui.host.hidden = !visible;
     };
     setVisible(deps.inventory.arePageObjectsVisible());
-    cleanups.push(
-      deps.inventory.onPageObjectsVisibilityChange(setVisible),
-    );
+    cleanups.push(deps.inventory.onPageObjectsVisibilityChange(setVisible));
 
     // Bottles whose reply was dropped (rate-limited etc.) — don't mark them
     // seen on close, so the bottle stays for the user to retry after cooldown.
@@ -73,6 +76,7 @@ export const bottlesExperiment: SocialExperiment = {
     manager.init((req: BottleRenderRequest) => {
       ui.render({
         bottles: req.bottles,
+        canSeal: () => manager.canSeal(),
         onSeal: (
           id: string,
           text: string,
@@ -85,10 +89,12 @@ export const bottlesExperiment: SocialExperiment = {
             dropped.add(id);
           }
         },
-        onOpened: (_id: string) => {
-          // Don't mark seen on open — would re-render and unmount mid-interaction.
+        onOpened: (id: string) => {
+          // Seen is marked on close, not here.
+          manager.markOpened(id);
         },
         onClosed: (id: string) => {
+          manager.markClosed(id);
           if (dropped.has(id)) {
             dropped.delete(id);
             return; // reply was dropped — keep the bottle visible to retry
@@ -100,6 +106,7 @@ export const bottlesExperiment: SocialExperiment = {
           }
         },
         onDismissPlaced: (id: string) => {
+          manager.markClosed(id);
           manager.dismissPlaced(id);
         },
         onAnchorLost: (id: string) => {
@@ -109,17 +116,18 @@ export const bottlesExperiment: SocialExperiment = {
       });
     });
 
+    cleanups.push(deps.onPageChange(() => manager.handlePageChange()));
+
     // Placement mode: the ghost is drawn into the overlay's shadow portal so it
     // inherits the shadow's isolation and rides above the page.
-    cleanups.push(
-      initBottlePlacement(deps.inventory, manager, ui.portal),
-    );
+    cleanups.push(initBottlePlacement(deps.inventory, manager, ui.portal));
 
     // Page shortcuts (follow, emotes) must see typing in a bottle's note.
     const unregisterShadow = registerExtensionShadowRoot(
       ui.host,
       ui.container.getRootNode() as ShadowRoot,
     );
+    keepTypingFromPage(ui.host);
 
     cleanups.push(() => {
       unregisterShadow();

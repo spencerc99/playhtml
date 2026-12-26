@@ -134,9 +134,11 @@ async function bootSocial(): Promise<() => void> {
     cleanups.push(
       await initGlobalFeatures({
         createPageData: playhtml.createPageData,
+        getRoomId: () => playhtml.roomId,
         presence: playhtml.presence,
         playerColor: randomColor(),
         playerPid: "playground-" + Math.random().toString(36).slice(2, 8),
+        onPageChange: () => () => {},
       }),
     );
   } else {

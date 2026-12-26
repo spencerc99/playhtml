@@ -77,6 +77,14 @@ export function getSharedCommutePosition(value: unknown): CommutePoint | null {
   return clampCommuteAvatarPosition(value as CommutePoint);
 }
 
+/** The seat another rider says they are in; anything malformed is standing. */
+export function getSharedCommuteSeatId(value: unknown): number | null {
+  if (value === null || typeof value !== "object" || !("seatId" in value)) {
+    return null;
+  }
+  return typeof value.seatId === "number" ? value.seatId : null;
+}
+
 export function clampCommuteAvatarPosition(
   position: CommutePoint,
 ): CommutePoint {

@@ -433,6 +433,34 @@ describe("RealtimePresenceTransport", () => {
     expect(received).toEqual([]);
   });
 
+  it("disconnects while the page sits in the back/forward cache", () => {
+    const socket = new FakeSocket();
+    const reconnect = vi.fn();
+    const transport = new RealtimePresenceTransport({
+      host: "localhost:1999",
+      room: "bfcache",
+      socketFactory: () => Object.assign(socket, { reconnect }) as any,
+    });
+    socket.open();
+    const transition = (type: string, persisted: boolean) =>
+      window.dispatchEvent(
+        Object.assign(new Event(type), { persisted }),
+      );
+
+    transition("pageshow", false);
+    expect(reconnect).not.toHaveBeenCalled();
+
+    transition("pagehide", true);
+    expect(socket.closed).toBe(true);
+
+    transition("pageshow", true);
+    expect(reconnect).toHaveBeenCalledOnce();
+
+    transport.destroy();
+    transition("pageshow", true);
+    expect(reconnect).toHaveBeenCalledOnce();
+  });
+
   it("closes the socket on destroy", () => {
     const socket = new FakeSocket();
     const transport = new RealtimePresenceTransport({

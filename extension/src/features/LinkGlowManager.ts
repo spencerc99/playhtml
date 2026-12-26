@@ -2,6 +2,8 @@
 // ABOUTME: Tracks click counts and recent player colors per destination link.
 
 import { computeGlowStyle, applyInlineGlow, applySingleLineGlow, buildPseudoElementCSS } from "./link-glow-renderer";
+import { isWikiArticleUrl } from "../custom-sites/wikipedia";
+import { canonicalWikipediaPath } from "../custom-sites/wikipedia-path";
 import type { PageDataChannel } from "@playhtml/common";
 
 export interface LinkClickEntry {
@@ -25,7 +27,7 @@ function getArticleLinkPath(link: HTMLAnchorElement): string | null {
     const url = new URL(link.href, location.href);
     if (url.origin !== location.origin) return null;
     if (!url.pathname.startsWith("/wiki/")) return null;
-    if (/\/wiki\/[A-Za-z_]+:/.test(url.pathname)) return null;
+    if (!isWikiArticleUrl(url.href)) return null;
     return url.pathname;
   } catch {
     return null;
@@ -43,7 +45,7 @@ export class LinkGlowManager {
   private styleEl: HTMLStyleElement | null = null;
 
   constructor(
-    private playerColor: string,
+    private playerColor: () => string,
     private createPageData: <T>(name: string, defaultValue: T) => PageDataChannel<T>,
   ) {}
 
@@ -53,7 +55,7 @@ export class LinkGlowManager {
     document.head.appendChild(this.styleEl);
 
     this.channel = this.createPageData<PageLinkData>(
-      `link-glows:${location.pathname}`,
+      `link-glows:${canonicalWikipediaPath(location.pathname)}`,
       { links: {}, totalClicks: 0 },
     );
 
@@ -80,8 +82,9 @@ export class LinkGlowManager {
       }
       draft.links[destPath].count += 1;
       const colors = draft.links[destPath].recentColors;
-      if (!colors.includes(this.playerColor)) {
-        colors.push(this.playerColor);
+      const color = this.playerColor();
+      if (!colors.includes(color)) {
+        colors.push(color);
         if (colors.length > MAX_RECENT_COLORS) colors.shift();
       }
 

@@ -3,6 +3,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  getCustomSiteRoom,
   getCustomSiteSettingsForHostname,
   getCustomSiteSettingsForLocation,
   initCustomSite,
@@ -168,6 +169,28 @@ describe("custom site settings", () => {
       cursorsEnabled: true,
       defaultRoomOptions: { includeSearch: false },
     });
+  });
+
+  it("puts readers of one article in one room however its link was escaped", () => {
+    const original = window.location;
+    const roomAt = (href: string) => {
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        value: new URL(href),
+      });
+      return getCustomSiteRoom();
+    };
+    try {
+      const wiki = "https://en.wikipedia.org/wiki/";
+      expect(roomAt(`${wiki}Orca_%28film%29`)).toBe("/wiki/Orca_(film)");
+      expect(roomAt(`${wiki}Orca_(film)?x=1#Plot`)).toBe("/wiki/Orca_(film)");
+      expect(roomAt(`${wiki}Orca?action=edit`)).toBe("/wiki/Orca?action=edit");
+    } finally {
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        value: original,
+      });
+    }
   });
 
   it("does not return settings for unsupported high-traffic sites", () => {

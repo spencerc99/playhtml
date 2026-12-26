@@ -14,6 +14,8 @@ interface LetterScrollProps {
    * reads "take it back" (backing out removes it) instead of "seal & leave". */
   justPlaced?: boolean;
   authorColor: string;
+  /** Times the letter was stamped but could not be left on this page. */
+  turnedBack?: number;
   onStamped: (letter: StampedLetter) => void;
   onClose: () => void;
 }
@@ -23,6 +25,7 @@ export function LetterScroll({
   canReply,
   justPlaced = false,
   authorColor,
+  turnedBack = 0,
   onStamped,
   onClose,
 }: LetterScrollProps) {
@@ -34,7 +37,9 @@ export function LetterScroll({
     const scroller = scrollerRef.current;
     if (!scroller) return;
     const target = scroller.querySelector<HTMLElement>(
-      notes.length > 0 ? `[data-seg="${notes.length - 1}"]` : '[data-seg="write"]',
+      notes.length > 0
+        ? `[data-seg="${notes.length - 1}"]`
+        : '[data-seg="write"]',
     );
     target?.scrollIntoView({ block: "center", behavior: "instant" });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -59,6 +64,7 @@ export function LetterScroll({
             <div data-seg="write" className="mbs-segSlot">
               <WriteSegment
                 authorColor={authorColor}
+                turnedBack={turnedBack}
                 onStamped={onStamped}
               />
             </div>
@@ -80,7 +86,10 @@ export function LetterScroll({
               key={i}
               type="button"
               className="mbs-tick"
-              style={{ background: segmentStyle(n.styleId).ink, borderColor: n.authorColor }}
+              style={{
+                background: segmentStyle(n.styleId).ink,
+                borderColor: n.authorColor,
+              }}
               title={`letter ${i + 1} of ${notes.length}`}
               onClick={() => jumpTo(i)}
             />

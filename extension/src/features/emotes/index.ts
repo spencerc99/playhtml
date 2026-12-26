@@ -4,7 +4,7 @@
 import { createRoot } from "react-dom/client";
 import { createElement } from "react";
 import type { PresenceAPI } from "@playhtml/common";
-import { injectShadow } from "../../entrypoints/content/inject-ui";
+import { injectShadow, removeReactUI } from "../../entrypoints/content/inject-ui";
 import { EMOTES_CSS } from "./emotes.styles";
 import { CURSOR_GESTURE_CSS } from "./cursor-gestures.styles";
 import { EmoteWheel } from "./EmoteWheel";
@@ -86,7 +86,11 @@ export function initEmotes(
 
   const emotes = options.emotes ?? ACTIVE_EMOTES;
   const shortcut = options.shortcut ?? "modifier-e";
-  const showProximityHint = options.showProximityHint ?? true;
+  // The hint names a keyboard shortcut. On a touch screen, tapping someone's
+  // cursor opens the emotes instead (see PeerTapMenu).
+  const showProximityHint =
+    options.showProximityHint ??
+    !window.matchMedia?.("(pointer: coarse)").matches;
 
   const { host, shadow } = injectShadow({
     hostStyle: "position:fixed;inset:0;pointer-events:none;z-index:2147483645;",
@@ -265,6 +269,8 @@ export function initEmotes(
   }
 
   function onKeyDown(e: KeyboardEvent) {
+    // Already used, e.g. a number key picking an item in the open satchel.
+    if (e.defaultPrevented) return;
     if (matchesEmoteShortcut(e, shortcut, isMac, isTypingEvent(e))) {
       e.preventDefault();
       wheel.open ? closeWheel() : openWheel();
@@ -309,8 +315,7 @@ export function initEmotes(
     reactHint?.destroy();
     broadcaster.destroy();
     renderer.destroy();
-    root.unmount();
-    host.remove();
+    removeReactUI(root, host);
     removeCursorGestureStyles();
   };
 }

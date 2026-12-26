@@ -241,6 +241,30 @@ describe("EventBuffer", () => {
     expect(error).toHaveBeenCalledTimes(retryDelays.length + 1);
   });
 
+  it("stores again when the page comes back before a reply arrived", async () => {
+    // Chrome drops the reply when the page enters the back/forward cache.
+    vi.mocked(browser.runtime.sendMessage).mockReturnValueOnce(
+      new Promise(() => {}),
+    );
+    const buffer = new EventBuffer();
+    await buffer.addEvent(testEvent("frozen"));
+    void buffer.flushBatch();
+    await vi.advanceTimersByTimeAsync(0);
+
+    window.dispatchEvent(
+      new PageTransitionEvent("pageshow", { persisted: true }),
+    );
+    await buffer.addEvent(testEvent("after"));
+    await vi.advanceTimersByTimeAsync(3000);
+
+    const stored = vi
+      .mocked(browser.runtime.sendMessage)
+      .mock.calls.map(([message]) => message as { type: string; events?: CollectionEvent[] })
+      .filter((message) => message.type === "STORE_EVENTS")
+      .map((message) => message.events?.map((event) => event.id));
+    expect(stored).toEqual([["frozen"], ["frozen", "after"]]);
+  });
+
   it("stops sending and retrying once disposed", async () => {
     const buffer = new EventBuffer();
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);

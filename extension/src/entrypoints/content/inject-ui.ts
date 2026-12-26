@@ -20,7 +20,7 @@ interface ShadowOptions {
 
 /**
  * Creates a closed Shadow DOM root attached to a new host element appended to
- * document.body. Use this for raw HTML injection.
+ * the document. Use this for raw HTML injection.
  *
  * Returns the host element and shadow root — build your DOM inside shadow.
  * Caller is responsible for removing host from the page when done.
@@ -32,6 +32,8 @@ export function injectShadow(options: ShadowOptions = {}): {
   const { hostStyle, css, fontUrl, hostId } = options;
 
   const host = document.createElement("div");
+  // Our text is English; a right-to-left page would flip its punctuation.
+  host.dir = "ltr";
   if (hostId) host.id = hostId;
   if (hostStyle) host.style.cssText = hostStyle;
 
@@ -50,9 +52,23 @@ export function injectShadow(options: ShadowOptions = {}): {
     shadow.appendChild(styleEl);
   }
 
-  document.body.appendChild(host);
+  // Beside <body>, not in it: sites that swap the whole body as people navigate
+  // (Turbo and similar) would take the host with it, and a zoom or transform on
+  // the body would move everything fixed inside.
+  document.documentElement.appendChild(host);
 
   return { host, shadow };
+}
+
+/**
+ * Takes a React UI off the page. React unmounts from a timer because this often
+ * runs in pagehide, on the way into the back/forward cache. Firefox drops
+ * messages queued then, and React's scheduler waits on one after an unmount, so
+ * nothing would ever render again once the person came back. Timers survive.
+ */
+export function removeReactUI(root: Root, host: HTMLElement): void {
+  host.remove();
+  setTimeout(() => root.unmount(), 0);
 }
 
 export interface InjectedReactUI {
@@ -103,8 +119,7 @@ export function injectShadowReact<P extends Record<string, unknown>>(
       root.render(createElement(component, nextProps as P));
     },
     destroy() {
-      root.unmount();
-      host.remove();
+      removeReactUI(root, host);
     },
     container,
     portal,

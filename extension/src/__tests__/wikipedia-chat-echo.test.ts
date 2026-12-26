@@ -8,23 +8,30 @@ import {
 } from "../custom-sites/wikipedia";
 
 function chatPresence(id: string, text: string) {
-  return { chat: { id, text } };
+  return { chat: { id, text, ts: 1 } };
+}
+
+/** A tracker in a room where only these people were here before each update. */
+function trackerWith(...pids: string[]) {
+  return createChatEchoTracker((pid) => pids.includes(pid));
 }
 
 describe("createChatEchoTracker", () => {
-  it("does not echo messages that peers already held when the page loaded", () => {
-    const take = createChatEchoTracker();
-    expect(take(new Map([["peer-a", chatPresence("m1", "hello")]]))).toEqual([]);
+  it("does not echo messages that people already held when they appeared", () => {
+    const here = new Set<string>();
+    const take = createChatEchoTracker((pid) => here.has(pid));
+    const holding = new Map([["peer-a", chatPresence("m1", "hello")]]);
+    expect(take(holding)).toEqual([]);
+    here.add("peer-a");
+    expect(take(holding)).toEqual([]);
+    expect(
+      take(new Map([["peer-a", chatPresence("m2", "live")]])),
+    ).toHaveLength(1);
   });
 
   it("echoes a new message once even when later batches still carry it", () => {
-    const take = createChatEchoTracker();
-    take(new Map([["peer-a", chatPresence("m1", "hello")]]));
-
-    const batch = new Map([
-      ["peer-a", chatPresence("m1", "hello")],
-      ["peer-b", chatPresence("m2", "hi there")],
-    ]);
+    const take = trackerWith("peer-a", "peer-b");
+    const batch = new Map([["peer-b", chatPresence("m2", "hi there")]]);
     expect(take(batch).map(({ pid, text }) => ({ pid, text }))).toEqual([
       { pid: "peer-b", text: "hi there" },
     ]);
@@ -39,10 +46,11 @@ describe("createChatEchoTracker", () => {
   });
 
   it("does not echo an earlier message again when a peer's presence goes back to it", () => {
-    const take = createChatEchoTracker();
-    take(new Map());
+    const take = trackerWith("peer-a");
     const one = (id: string, text: string) =>
-      take(new Map([["peer-a", chatPresence(id, text)]])).map(({ text }) => text);
+      take(new Map([["peer-a", chatPresence(id, text)]])).map(
+        ({ text }) => text,
+      );
 
     expect(one("m1", "first")).toEqual(["first"]);
     expect(one("m2", "second")).toEqual(["second"]);
@@ -50,8 +58,7 @@ describe("createChatEchoTracker", () => {
   });
 
   it("ignores malformed chat presence", () => {
-    const take = createChatEchoTracker();
-    take(new Map());
+    const take = trackerWith("peer-a");
     expect(
       take(new Map<string, unknown>([["peer-a", { chat: { text: "no id" } }]])),
     ).toEqual([]);

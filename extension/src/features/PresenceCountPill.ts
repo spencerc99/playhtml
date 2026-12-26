@@ -45,7 +45,8 @@ export class PresenceCountPill {
       const pageOthers = pageOtherKeys.size;
       const elsewhere = elsewhereKeys.size;
       const hasJumpTarget = this.hasJumpTarget(lobbyPresences, myKey, pageOtherKeys);
-      const fingerprint = `${pageOthers}:${elsewhere}:${hasJumpTarget}`;
+      const dotColors = this.dotColors(pagePresences, myKey);
+      const fingerprint = `${pageOthers}:${elsewhere}:${hasJumpTarget}:${dotColors.join()}`;
 
       if (fingerprint !== this.lastFingerprint) {
         this.lastFingerprint = fingerprint;
@@ -217,19 +218,9 @@ export class PresenceCountPill {
 
     this.element.textContent = "";
 
-    // Colored dots for unique users on this page (up to 5), deduped by publicKey
-    const seen = new Set<string>();
-    let dotCount = 0;
-    pagePresences.forEach((p) => {
-      if (p.isMe || dotCount >= 5) return;
-      const key = this.pidOf(p);
-      if (key && myKey && key === myKey) return;
-      if (key && seen.has(key)) return;
-      if (key) seen.add(key);
-      const color = p.playerIdentity?.playerStyle?.colorPalette?.[0] ?? "#8a8279";
-      this.element!.appendChild(this.createDot(color));
-      dotCount++;
-    });
+    for (const color of this.dotColors(pagePresences, myKey)) {
+      this.element.appendChild(this.createDot(color));
+    }
 
     // "N here" label
     const hereLabel = document.createElement("span");
@@ -337,6 +328,24 @@ export class PresenceCountPill {
     const hasJumpTarget = this.hasJumpTarget(lobbyPresences, myKey, pageOtherKeys);
     this.lastFingerprint = "";
     this.render(pageOthers, elsewhere, hasJumpTarget, pagePresences, myKey);
+  }
+
+  // Colors of the unique people on this page (up to 5), deduped by publicKey
+  private dotColors(
+    pagePresences: Map<string, any>,
+    myKey: string | null,
+  ): string[] {
+    const seen = new Set<string>();
+    const colors: string[] = [];
+    pagePresences.forEach((p) => {
+      if (p.isMe || colors.length >= 5) return;
+      const key = this.pidOf(p);
+      if (key && myKey && key === myKey) return;
+      if (key && seen.has(key)) return;
+      if (key) seen.add(key);
+      colors.push(p.playerIdentity?.playerStyle?.colorPalette?.[0] ?? "#8a8279");
+    });
+    return colors;
   }
 
   private createDot(color: string): HTMLElement {

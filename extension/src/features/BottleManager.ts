@@ -68,11 +68,24 @@ export interface BottleRenderRequest {
 const STORAGE_LAST_SEEN = "bottle:lastSeen:v1";
 const MAX_VISIBLE_BOTTLES = 3;
 const EMPTY_BOTTLE_PROBABILITY = 0.3;
+const PAGE_SETTLE_MS = [100, 500, 1500, 3000, 6000];
 
 /** Optional metadata attached to a sealed note beyond its text. */
 export interface SealMeta {
   authorName?: string;
   styleId?: string;
+}
+
+/** Where a note was written, as stored on it. */
+type WrittenOn = Pick<BottleNote, "pageUrl" | "pageTitle" | "faviconUrl">;
+
+function currentPage(): WrittenOn {
+  const faviconUrl = currentFaviconUrl();
+  return {
+    pageUrl: window.location.href,
+    ...(document.title ? { pageTitle: document.title } : {}),
+    ...(faviconUrl ? { faviconUrl } : {}),
+  };
 }
 
 type RenderCallback = (req: BottleRenderRequest) => void;
@@ -86,6 +99,7 @@ export class BottleManager {
   private channel: PageDataChannel<BottlePageData> | null = null;
   private renderCallback: RenderCallback | null = null;
   private cleanups: (() => void)[] = [];
+  private settleTimers: ReturnType<typeof setTimeout>[] = [];
 
   // Whether to show an empty bottle at all. The probability roll is made once
   // per page load and kept sticky: re-rolling each render (fires on channel
@@ -105,10 +119,25 @@ export class BottleManager {
   // Cleared when the user seals a note into it or backs out (dismissPlaced).
   private placedBottle: RenderedBottle | null = null;
 
+  // The bottle this person has open. It stays rendered until they close it,
+  // whatever arrives in the meantime: dropping it would unmount the letter
+  // they are writing.
+  private openBottle: RenderedBottle | null = null;
+  private rendered: RenderedBottle[] = [];
+  /** The page the open letter is about, in case the address changes under it. */
+  private openedOn: WrittenOn | null = null;
+  /** The room that page's bottles live in. On some sites every page has one. */
+  private openedRoom: string | null = null;
+  private pageUrl = normalizeUrl(window.location.href);
+
   constructor(
     private playerColor: string,
     private playerPid: string,
-    private createPageData: <T>(name: string, defaultValue: T) => PageDataChannel<T>,
+    private createPageData: <T>(
+      name: string,
+      defaultValue: T,
+    ) => PageDataChannel<T>,
+    private getRoomId: () => string,
   ) {}
 
   init(onRender: RenderCallback): void {
@@ -136,8 +165,38 @@ export class BottleManager {
       this.channel?.destroy();
     });
 
-    // Initial render after a tick so the host page DOM has settled
-    setTimeout(() => this.render(), 100);
+    this.renderAsPageSettles();
+  }
+
+  /** The page changed address without loading: show that page's bottles. */
+  handlePageChange(): void {
+    const pageUrl = normalizeUrl(window.location.href);
+    if (pageUrl === this.pageUrl) return;
+    this.pageUrl = pageUrl;
+    this.showEmpty = undefined;
+    this.emptyBottle = null;
+    this.placedBottle = null;
+    this.render();
+    this.renderAsPageSettles();
+  }
+
+  /**
+   * A bottle only shows once the content it sits beside exists, and pages often
+   * build that content after loading. Look again over the first few seconds.
+   */
+  private renderAsPageSettles(): void {
+    for (const timer of this.settleTimers) clearTimeout(timer);
+    this.settleTimers = PAGE_SETTLE_MS.map((ms) =>
+      setTimeout(() => this.render(), ms),
+    );
+  }
+
+  /**
+   * Whether the open letter can still be left where it was started. False once
+   * a page change has moved us to another room, until the person goes back.
+   */
+  canSeal(): boolean {
+    return this.openedRoom === null || this.openedRoom === this.getRoomId();
   }
 
   /**
@@ -147,7 +206,7 @@ export class BottleManager {
    * at the target anchor (e.g. sealing into an empty prompt or a fresh spot).
    */
   /** Returns true if the note was persisted, false if dropped (no channel,
-   * empty text, or pouch empty) so the caller can avoid marking the bottle
+   * empty text, pouch empty, or in another room) so the caller can avoid marking the bottle
    * seen and losing the user's reply. */
   seal(
     text: string,
@@ -156,6 +215,7 @@ export class BottleManager {
   ): boolean {
     if (!this.channel) return false;
     if (!text.trim()) return false;
+    if (!this.canSeal()) return false;
     if (pouchCount() < 1) {
       debug("[bottles] pouch empty — skipping author");
       return false;
@@ -173,23 +233,22 @@ export class BottleManager {
       return false;
     }
 
+    const writtenOn = this.openedOn ?? currentPage();
     const note: BottleNote = {
       text: text.slice(0, 500),
       createdAt: Date.now(),
       createdBy: this.playerPid,
       authorColor: this.playerColor,
-      pageUrl: window.location.href,
-      ...(document.title ? { pageTitle: document.title } : {}),
-      ...(currentFaviconUrl() ? { faviconUrl: currentFaviconUrl()! } : {}),
+      ...writtenOn,
       ...(meta?.authorName ? { authorName: meta.authorName } : {}),
       ...(meta?.styleId ? { styleId: meta.styleId } : {}),
     };
 
     const bottleId = existing
       ? target.id
-      : (typeof crypto !== "undefined" && crypto.randomUUID
-          ? crypto.randomUUID()
-          : `b-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+      : typeof crypto !== "undefined" && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `b-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
     this.channel.setData((draft: BottlePageData) => {
       const bottle = draft.bottles[bottleId];
@@ -200,7 +259,7 @@ export class BottleManager {
         draft.bottles[bottleId] = {
           id: bottleId,
           anchor: target.anchor,
-          pageUrl: normalizeUrl(window.location.href),
+          pageUrl: normalizeUrl(writtenOn.pageUrl!),
           notes: [note],
         };
       }
@@ -225,9 +284,10 @@ export class BottleManager {
    * bottle's id). If they back out, `dismissPlaced` drops it.
    */
   placeAndOpen(anchor: BottleAnchor): void {
-    const id = (typeof crypto !== "undefined" && crypto.randomUUID
-      ? crypto.randomUUID()
-      : `b-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+    const id =
+      typeof crypto !== "undefined" && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `b-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     this.placedBottle = {
       id: `placed-${id}`,
       anchor,
@@ -248,6 +308,22 @@ export class BottleManager {
       this.placedBottle = null;
       this.render();
     }
+  }
+
+  /** The person opened this bottle's letter. */
+  markOpened(bottleId: string): void {
+    this.openBottle = this.rendered.find((b) => b.id === bottleId) ?? null;
+    this.openedOn = currentPage();
+    this.openedRoom = this.getRoomId();
+  }
+
+  /** The letter closed, whether or not anything was written. */
+  markClosed(bottleId: string): void {
+    if (this.openBottle?.id !== bottleId) return;
+    this.openBottle = null;
+    this.openedOn = null;
+    this.openedRoom = null;
+    this.render();
   }
 
   /**
@@ -277,6 +353,7 @@ export class BottleManager {
   destroy(): void {
     for (const c of this.cleanups) c();
     this.cleanups = [];
+    for (const timer of this.settleTimers) clearTimeout(timer);
     this.channel = null;
     this.renderCallback = null;
   }
@@ -288,6 +365,9 @@ export class BottleManager {
   private render(): void {
     if (!this.renderCallback) return;
     const bottles = this.computeRenderList();
+    const open = this.openBottle;
+    if (open && !bottles.some((b) => b.id === open.id)) bottles.unshift(open);
+    this.rendered = bottles;
     debug(
       `[bottles] render: ${bottles.length} bottle(s)`,
       bottles.map((b) => ({
@@ -324,7 +404,6 @@ export class BottleManager {
       // override personal read state — once you've read it, it's gone.
       if (userHasRead) continue;
       visible.push(b);
-      if (visible.length >= MAX_VISIBLE_BOTTLES * 3) break;
     }
 
     // Sort by recency of the latest note, prefer fresh
@@ -405,13 +484,21 @@ export class BottleManager {
       return null;
     }
     if (resolveBottlePosition(anchor) === null) {
-      debug("[bottles] freshly-picked anchor already gone — will retry next render");
+      debug(
+        "[bottles] freshly-picked anchor already gone — will retry next render",
+      );
       return null;
     }
-    const id = (typeof crypto !== "undefined" && crypto.randomUUID
-      ? crypto.randomUUID()
-      : `b-${Date.now()}-${Math.random().toString(36).slice(2)}`);
-    this.emptyBottle = { id: `empty-${id}`, anchor, isEmpty: true, canReply: true };
+    const id =
+      typeof crypto !== "undefined" && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `b-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    this.emptyBottle = {
+      id: `empty-${id}`,
+      anchor,
+      isEmpty: true,
+      canReply: true,
+    };
     return this.emptyBottle;
   }
 
@@ -459,11 +546,7 @@ function parseTimestampMap(raw: string | null): Record<string, number> {
   } catch {
     return {};
   }
-  if (
-    typeof parsed !== "object" ||
-    parsed === null ||
-    Array.isArray(parsed)
-  ) {
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     return {};
   }
   const out: Record<string, number> = {};
