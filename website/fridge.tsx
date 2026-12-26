@@ -77,8 +77,14 @@ function usePinchZoom() {
       y: (touches[0].clientY + touches[1].clientY) / 2,
     });
 
-    // Check if touch target is a draggable word or the toolbox
+    // The experiment badge's panel scrolls on its own in short windows.
+    const isInBadge = (target: EventTarget | null): boolean =>
+      target instanceof Element &&
+      !!target.closest(".playhtml-experiment-badge");
+
+    // Check if touch target is a draggable word, the toolbox or the badge
     const isInteractiveTarget = (target: EventTarget | null): boolean => {
+      if (isInBadge(target)) return true;
       if (!(target instanceof HTMLElement)) return false;
       return !!(
         target.closest(".fridgeWordHolder") ||
@@ -175,7 +181,7 @@ function usePinchZoom() {
             y: e.clientY - (e.clientY - prev.y) * ratio,
           };
         });
-      } else {
+      } else if (!isInBadge(e.target)) {
         // Pan with regular scroll/trackpad
         e.preventDefault();
         setTransform((prev) => ({

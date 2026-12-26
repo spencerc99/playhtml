@@ -129,6 +129,7 @@
   max-width: 100%;
   min-height: 0;
   overflow: hidden auto;
+  overscroll-behavior: contain;
   border: 2px solid var(--badge-ink);
   border-radius: 6px;
   background: var(--badge-paper);
