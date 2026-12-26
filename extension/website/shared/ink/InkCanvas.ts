@@ -217,6 +217,10 @@ function grown(array: Float32Array, length: number): Float32Array {
   return next;
 }
 
+/** 0 to 1 in 16 bits. */
+const toWord = (share: number): number =>
+  ((share <= 0 ? 0 : share >= 1 ? 1 : share) * 0xffff + 0.5) | 0;
+
 const contextOptions = (allowSoftware: boolean): WebGLContextAttributes => ({
   alpha: true,
   antialias: false,
@@ -998,43 +1002,43 @@ export class InkCanvas {
   private addPiece(
     stroke: Slot,
     piece: number,
-    opacity: readonly [number, number],
-    width: readonly [number, number],
+    opacityStart: number,
+    opacityEnd: number,
+    widthStart: number,
+    widthEnd: number,
     flags: number,
   ): void {
     const { firsts } = stroke.pieces;
     const from = firsts[piece];
-    const to = firsts[piece + 1];
-    const needed = (this.segmentCount + to - from) * WORDS_PER_SEGMENT;
+    const count = firsts[piece + 1] - from;
+    const needed = (this.segmentCount + count) * WORDS_PER_SEGMENT;
     if (this.segments.length < needed) {
       const next = new Uint32Array(Math.max(needed, this.segments.length * 2));
       next.set(this.segments);
       this.segments = next;
     }
+    // Runs for every wet segment on every frame.
     const { segments } = this;
-    const ends = (
-      [start, end]: readonly [number, number],
-      most: number,
-      segment: number,
-    ) => {
-      const at = (share: number) => {
-        const value = (start + (end - start) * share) / most;
-        return Math.round(Math.min(1, Math.max(0, value)) * 0xffff);
-      };
-      const length = to - from;
-      return (
-        (at((segment - from) / length) |
-          (at((segment + 1 - from) / length) << 16)) >>>
-        0
-      );
-    };
+    const first = stroke.first + from;
+    let opacity = toWord(opacityStart);
+    let width = toWord(widthStart / MAX_WIDTH_SCALE);
     let word = this.segmentCount * WORDS_PER_SEGMENT;
-    for (let segment = from; segment < to; segment++) {
-      segments[word++] = (stroke.first + segment) | flags;
-      segments[word++] = ends(opacity, 1, segment);
-      segments[word++] = ends(width, MAX_WIDTH_SCALE, segment);
+    for (let i = 0; i < count; i++) {
+      const share = (i + 1) / count;
+      const nextOpacity = toWord(
+        opacityStart + (opacityEnd - opacityStart) * share,
+      );
+      const nextWidth = toWord(
+        (widthStart + (widthEnd - widthStart) * share) / MAX_WIDTH_SCALE,
+      );
+      segments[word] = (first + i) | flags;
+      segments[word + 1] = opacity | (nextOpacity << 16);
+      segments[word + 2] = width | (nextWidth << 16);
+      word += WORDS_PER_SEGMENT;
+      opacity = nextOpacity;
+      width = nextWidth;
     }
-    this.segmentCount += to - from;
+    this.segmentCount += count;
   }
 
   /** Collects the dry ink touching `area`, in the order it was drawn, until
@@ -1073,8 +1077,10 @@ export class InkCanvas {
       this.addPiece(
         stroke,
         pieces[i],
-        [traits[trait] * strength, traits[trait + 2] * strength],
-        [traits[trait + 1] * width, traits[trait + 3] * width],
+        traits[trait] * strength,
+        traits[trait + 2] * strength,
+        traits[trait + 1] * width,
+        traits[trait + 3] * width,
         0,
       );
       taken++;
@@ -1146,8 +1152,10 @@ export class InkCanvas {
       this.addPiece(
         stroke,
         wet.piece,
-        [start * freshOpacity, end * freshOpacity],
-        [wet.start.width, wet.end.width],
+        start * freshOpacity,
+        end * freshOpacity,
+        wet.start.width,
+        wet.end.width,
         timeline.isLatestPass(wet) ? SEGMENT_AT_TIP : 0,
       );
     }

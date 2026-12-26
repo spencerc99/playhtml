@@ -10,11 +10,12 @@ export const ARRIVE_MS = 2000;
 /** The end of a finished stroke narrows to its taper over this long. */
 export const TAPER_MS = 400;
 /** A piece still waiting for the rest of its stroke this long after it dried
- * lets others dry first. Someone holding still would hold up the whole page. */
+ * lets others dry first, sooner in a crowd. Someone holding still would hold up
+ * the whole page. */
 const OVERDUE_MS = 5000;
 /** With more wet pieces than this, ink dries faster, so a crowd never leaves
  * too many to redraw every frame. */
-const EASY_WET = 6000;
+const EASY_WET = 1500;
 const MAX_HURRY = 8;
 
 /** Numbers kept per piece of ink: strength and width at its start and end. */
@@ -204,8 +205,8 @@ export class InkTimeline {
   advance(now: number, canInk = true): void {
     const elapsed = Math.max(0, now - this.now);
     this.now = now;
-    this.dryNow +=
-      elapsed * Math.min(MAX_HURRY, Math.max(1, this.wet.length / EASY_WET));
+    const hurry = Math.min(MAX_HURRY, Math.max(1, this.wet.length / EASY_WET));
+    this.dryNow += elapsed * hurry;
     if (this.fresh.length > 0) {
       const shift = this.dryNow - now;
       for (const piece of this.fresh) {
@@ -217,6 +218,7 @@ export class InkTimeline {
       this.fresh = [];
     }
     if (!canInk || this.holding) return;
+    const overdue = OVERDUE_MS / hurry ** 2;
     let waiting = 0;
     let at = 0;
     for (; at < this.wet.length; at++) {
@@ -227,7 +229,7 @@ export class InkTimeline {
         this.addInk(piece.slot, piece.piece, piece.start, piece.end);
         continue;
       }
-      if (age < dries + OVERDUE_MS) break;
+      if (age < dries + overdue) break;
       this.wet[waiting++] = piece;
     }
     if (at > waiting) this.wet.splice(waiting, at - waiting);
