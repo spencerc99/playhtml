@@ -160,7 +160,7 @@ jobs:
     name: Build and submit to Chrome, Edge and Firefox
     needs: [guard, safari-preflight]
     if: >-
-      always() && needs.guard.outputs.should_release == 'true'
+      !cancelled() && needs.guard.outputs.should_release == 'true'
       && (inputs.skip-safari || needs.safari-preflight.result == 'success')
       && !(inputs.skip-chrome && inputs.skip-edge && inputs.skip-firefox)
     runs-on: ubuntu-latest
@@ -224,7 +224,7 @@ jobs:
 
       - name: Submit to Chrome
         id: submit-chrome
-        if: always() && env.SKIP_CHROME != 'true' && steps.build-chrome.outcome == 'success'
+        if: ${{ !cancelled() && env.SKIP_CHROME != 'true' && steps.build-chrome.outcome == 'success' }}
         continue-on-error: true
         working-directory: extension
         env:
@@ -246,7 +246,7 @@ jobs:
 
       - name: Submit to Edge
         id: submit-edge
-        if: always() && env.SKIP_EDGE != 'true' && steps.build-chrome.outcome == 'success'
+        if: ${{ !cancelled() && env.SKIP_EDGE != 'true' && steps.build-chrome.outcome == 'success' }}
         continue-on-error: true
         working-directory: extension
         env:
@@ -264,7 +264,7 @@ jobs:
 
       - name: Submit to Firefox
         id: submit-firefox
-        if: always() && env.SKIP_FIREFOX != 'true' && steps.build-firefox.outcome == 'success'
+        if: ${{ !cancelled() && env.SKIP_FIREFOX != 'true' && steps.build-firefox.outcome == 'success' }}
         continue-on-error: true
         working-directory: extension
         env:
@@ -303,7 +303,7 @@ jobs:
   safari:
     name: Build and submit to the Mac App Store
     needs: [guard, safari-preflight]
-    if: always() && needs.guard.outputs.should_release == 'true' && needs.safari-preflight.result == 'success'
+    if: ${{ !cancelled() && needs.guard.outputs.should_release == 'true' && needs.safari-preflight.result == 'success' }}
     runs-on: macos-26
     env:
       VERSION: ${{ needs.guard.outputs.version }}
@@ -359,7 +359,7 @@ jobs:
 
       - name: Package and upload Safari app
         id: submit-safari
-        if: always() && env.REVIEW_SAFARI_BUILD == '' && steps.build-safari.outcome == 'success' && steps.apple-key.outcome == 'success'
+        if: ${{ !cancelled() && env.REVIEW_SAFARI_BUILD == '' && steps.build-safari.outcome == 'success' && steps.apple-key.outcome == 'success' }}
         continue-on-error: true
         working-directory: extension
         env:
@@ -382,7 +382,7 @@ jobs:
 
       - name: Submit Safari app for review
         id: review-safari
-        if: always() && env.DRY_RUN != 'true' && (steps.submit-safari.outcome == 'success' || env.REVIEW_SAFARI_BUILD != '') && steps.apple-key.outcome == 'success'
+        if: ${{ !cancelled() && env.DRY_RUN != 'true' && (steps.submit-safari.outcome == 'success' || env.REVIEW_SAFARI_BUILD != '') && steps.apple-key.outcome == 'success' }}
         continue-on-error: true
         working-directory: extension
         env:

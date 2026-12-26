@@ -132,6 +132,14 @@ describe("extension release job layout", () => {
     assert.match(job("safari"), /runs-on: macos-26/);
   });
 
+  it("lets a cancelled run stop its store jobs and submissions", () => {
+    for (const id of ["web-stores", "safari"]) {
+      const body = job(id);
+      assert.doesNotMatch(body, /always\(\)\s*&&/, `${id} has no always() conditions`);
+      assert.match(body, /!cancelled\(\)/);
+    }
+  });
+
   it("names the finish job the retry script may re-run", () => {
     assert.match(job("finish"), new RegExp(`name: ${FINISH}`));
     assert.match(job("safari"), new RegExp(`name: ${SAFARI}`));
