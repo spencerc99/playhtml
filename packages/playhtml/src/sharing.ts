@@ -4,16 +4,41 @@ import { getIdForElement, parseDataSource } from "@playhtml/common";
 
 const sharedPermissions = new Map<string, "read-only" | "read-write">();
 
+// Elements marked read-only here because their source said so. The page can
+// set the same attribute itself, and that one has to stay.
+const markedReadOnly = new Set<HTMLElement>();
+
 export function setSharedPermission(
   elementId: string,
   permission: "read-only" | "read-write",
 ): void {
   sharedPermissions.set(elementId, permission);
+  // The attribute gives matching consumers a not-allowed cursor.
+  document
+    .querySelectorAll<HTMLElement>("[data-source]")
+    .forEach((element) => {
+      if (!element.getAttribute("data-source")!.endsWith(`#${elementId}`)) {
+        return;
+      }
+      if (permission === "read-write") {
+        unmarkReadOnly(element);
+      } else if (!element.hasAttribute("data-source-read-only")) {
+        element.setAttribute("data-source-read-only", "");
+        markedReadOnly.add(element);
+      }
+    });
+}
+
+function unmarkReadOnly(element: HTMLElement): void {
+  if (markedReadOnly.delete(element)) {
+    element.removeAttribute("data-source-read-only");
+  }
 }
 
 /** Forgets what sources allowed. Element ids mean other elements in a new room. */
 export function clearSharedPermissions(): void {
   sharedPermissions.clear();
+  markedReadOnly.forEach(unmarkReadOnly);
 }
 
 /**

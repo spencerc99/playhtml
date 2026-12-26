@@ -78,6 +78,30 @@ describe("isSharedReadOnly", () => {
     expect(isSharedReadOnly(consumer)).toBe(true);
     expect(isSharedReadOnly(source)).toBe(false);
   });
+
+  it("unlocks consumers when the source becomes read-write", () => {
+    document.body.innerHTML = `
+      <div data-source="example.com#lock" class="consumer"></div>
+      <div data-source="example.com#lock" data-source-read-only class="own"></div>`;
+    const consumer = document.querySelector<HTMLElement>(".consumer")!;
+    const own = document.querySelector<HTMLElement>(".own")!;
+
+    setSharedPermission("lock", "read-only");
+    expect(consumer.hasAttribute("data-source-read-only")).toBe(true);
+    expect(isSharedReadOnly(consumer)).toBe(true);
+
+    setSharedPermission("lock", "read-write");
+    expect(consumer.hasAttribute("data-source-read-only")).toBe(false);
+    expect(isSharedReadOnly(consumer)).toBe(false);
+    // The page asked for this one itself.
+    expect(isSharedReadOnly(own)).toBe(true);
+
+    setSharedPermission("lock", "read-only");
+    clearSharedPermissions();
+    expect(isSharedReadOnly(consumer)).toBe(false);
+    expect(isSharedReadOnly(own)).toBe(true);
+    document.body.innerHTML = "";
+  });
 });
 
 describe("telling the server about shared elements", () => {

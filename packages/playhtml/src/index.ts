@@ -676,13 +676,6 @@ function onMessage(data: string) {
         >;
         Object.entries(perms).forEach(([elementId, mode]) => {
           setSharedPermission(elementId, mode);
-          if (mode === "read-only") {
-            // Add not-allowed affordance to any matching referenced element
-            const el = document.querySelector(
-              `[data-source$="#${CSS.escape(elementId)}"]`,
-            ) as HTMLElement | null;
-            if (el) el.setAttribute("data-source-read-only", "");
-          }
         });
       } catch {}
     }
