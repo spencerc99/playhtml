@@ -2,7 +2,7 @@
 // ABOUTME: Local-first render, 500ms throttle, dedupe by id — mirrors ChatManager.
 
 import type { PresenceAPI, PresenceView } from "@playhtml/common";
-import { createArrivalCheck } from "../arrival";
+import { watchArrivals, type Arrivals } from "../arrival";
 
 const EMOTE_CHANNEL = "emotes";
 const SEND_THROTTLE_MS = 500;
@@ -39,18 +39,15 @@ export class EmoteBroadcaster {
   private lastSendAt = 0;
   private seenIds = new Set<string>();
   private lastHighFiveTs = new Map<string, number>();
-  // Presence keeps everyone's last emote, so what is there on arrival is old.
-  private isFromBeforeArrival = createArrivalCheck();
+  // Presence keeps everyone's last emote, so what is there when we meet is old.
+  private arrivals: Arrivals;
   private unsub: () => void;
 
   constructor(
     private presence: PresenceAPI,
     private onEmote: OnEmote,
   ) {
-    this.presence.getPresences().forEach((view) => {
-      const raw = (view as Record<string, unknown>)[EMOTE_CHANNEL];
-      if (isEmoteBroadcast(raw)) this.seenIds.add(raw.id);
-    });
+    this.arrivals = watchArrivals(this.presence);
     this.unsub = this.presence.onPresenceChange(EMOTE_CHANNEL, (presences) =>
       this.onPresences(presences),
     );
@@ -85,7 +82,7 @@ export class EmoteBroadcaster {
       if (!isEmoteBroadcast(raw)) return;
       if (this.seenIds.has(raw.id)) return;
       this.seenIds.add(raw.id);
-      if (this.isFromBeforeArrival(raw.ts)) return;
+      if (!this.arrivals.wasHere(pid)) return;
       if (raw.emoteId === "highfive") this.lastHighFiveTs.set(pid, raw.ts);
       this.onEmote(pid, raw, false);
     });
@@ -93,6 +90,7 @@ export class EmoteBroadcaster {
 
   destroy(): void {
     this.unsub();
+    this.arrivals.stop();
     this.seenIds.clear();
     this.lastHighFiveTs.clear();
   }

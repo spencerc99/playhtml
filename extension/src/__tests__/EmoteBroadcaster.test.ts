@@ -4,7 +4,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { EmoteBroadcaster } from "../features/emotes/EmoteBroadcaster";
 import type { PresenceView } from "@playhtml/common";
 
-function makeFakePresence() {
+function makeFakePresence(initial = new Map<string, PresenceView>()) {
   const listeners: Record<string, (m: Map<string, PresenceView>) => void> = {};
   const sent: Array<{ channel: string; data: unknown }> = [];
   return {
@@ -12,18 +12,20 @@ function makeFakePresence() {
       setMyPresence: (channel: string, data: unknown) => {
         sent.push({ channel, data });
       },
-      getPresences: () => new Map(),
+      getPresences: () => initial,
       onPresenceChange: (
         channel: string,
         cb: (m: Map<string, PresenceView>) => void,
       ) => {
         listeners[channel] = cb;
+        cb(initial);
         return () => delete listeners[channel];
       },
       getMyIdentity: () => ({ publicKey: "me" }) as any,
     },
     sent,
     fire(channel: string, m: Map<string, PresenceView>) {
+      listeners["*"]?.(m);
       listeners[channel]?.(m);
     },
   };
@@ -72,6 +74,8 @@ describe("EmoteBroadcaster", () => {
     new EmoteBroadcaster(fake.api as any, (pid) => seen.push(pid));
     const msg = { id: "abc", emoteId: "dance", ts: now };
     const view = { emotes: msg } as unknown as PresenceView;
+    fake.fire("emotes", new Map([["peer1", {} as PresenceView]]));
+    now += 1_000;
     fake.fire("emotes", new Map([["peer1", view]]));
     fake.fire("emotes", new Map([["peer1", view]])); // same id again
     expect(seen).toEqual(["peer1"]);
@@ -80,14 +84,14 @@ describe("EmoteBroadcaster", () => {
   it("does not replay emotes from before arriving", () => {
     const old = { emotes: { id: "old", emoteId: "wave", ts: 1 } } as any;
     const late = { emotes: { id: "late", emoteId: "spin", ts: 2 } } as any;
-    const next = { emotes: { id: "new", emoteId: "dance", ts: now } } as any;
-    const fake = makeFakePresence();
-    fake.api.getPresences = () => new Map([["peer", old]]);
+    const next = { emotes: { id: "new", emoteId: "dance", ts: 3 } } as any;
+    const fake = makeFakePresence(new Map([["peer", old]]));
     const seen: string[] = [];
     new EmoteBroadcaster(fake.api as any, (_pid, e) => seen.push(e.emoteId));
     fake.fire("emotes", new Map([["peer", old]]));
     // Someone presence only tells us about once it has connected.
     fake.fire("emotes", new Map([["other", late]]));
+    now += 1_000;
     fake.fire("emotes", new Map([["peer", next]]));
     expect(seen).toEqual(["dance"]);
   });

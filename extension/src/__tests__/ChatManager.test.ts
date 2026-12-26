@@ -40,11 +40,19 @@ function makeFakePresence(
   initialPresences: Map<string, PresenceView> = new Map(),
 ): {
   api: PresenceAPI;
+  /** An update about people who were already on the page. */
   emit: (presences: Map<string, PresenceView>) => void;
+  /** An update that is the first we hear of these people. */
+  meet: (presences: Map<string, PresenceView>) => void;
   getLastSent: () => unknown;
 } {
   let chatChangeCb: ((p: Map<string, PresenceView>) => void) | null = null;
+  let anyChangeCb: ((p: Map<string, PresenceView>) => void) | null = null;
   let lastSent: unknown = null;
+  const meet = (p: Map<string, PresenceView>) => {
+    anyChangeCb?.(p);
+    chatChangeCb?.(p);
+  };
   const myIdentity = {
     publicKey: "self",
     playerStyle: { colorPalette: ["#c4724e"] },
@@ -64,23 +72,27 @@ function makeFakePresence(
           isMe: true,
           chat: data,
         } as PresenceView;
-        chatChangeCb?.(new Map([["self", ownView]]));
+        meet(new Map([["self", ownView]]));
       }
     },
     getPresences: () => new Map(),
     onPresenceChange: (channel, cb) => {
-      if (channel === "chat") {
-        chatChangeCb = cb;
-        // Mirror the real API: replay the current snapshot on subscribe.
-        cb(initialPresences);
-      }
+      if (channel === "*") anyChangeCb = cb;
+      if (channel === "chat") chatChangeCb = cb;
+      // Mirror the real API: replay the current snapshot on subscribe.
+      cb(initialPresences);
       return () => {};
     },
     getMyIdentity: () => myIdentity,
   };
   return {
     api,
-    emit: (p) => chatChangeCb?.(p),
+    meet,
+    emit: (p) => {
+      anyChangeCb?.(p);
+      vi.setSystemTime(Date.now() + 1_000);
+      meet(p);
+    },
     getLastSent: () => lastSent,
   };
 }
@@ -407,30 +419,34 @@ describe("ChatManager", () => {
     mgr.destroy();
   });
 
-  it("treats messages that presence delivers just after arrival as old", async () => {
+  it("treats what people hold when presence first connects as old", async () => {
     const fake = makeFakePresence();
     const mgr = new ChatManager(fake.api, "Octopus");
     await mgr.init();
-    const say = (id: string, ts: number) =>
-      fake.emit(
-        new Map([
-          ["p", peerView("p", "#4a9a8a", { id, text: id, ts, name: "P" })],
-        ]),
-      );
+    const holds = (id: string) =>
+      new Map([
+        [
+          "p",
+          // From someone whose clock is a minute slow.
+          peerView("p", "#4a9a8a", {
+            id,
+            text: id,
+            ts: Date.now() - 60_000,
+            name: "P",
+          }),
+        ],
+      ]);
 
-    vi.advanceTimersByTime(800);
-    say("before I came", NOW - 6_000);
+    // Reconnecting announces the person first, then what they hold.
+    fake.meet(new Map([["p", peerView("p", "#4a9a8a", undefined)]]));
+    vi.advanceTimersByTime(100);
+    fake.meet(holds("before I came"));
     expect(mgr.getState().messages).toEqual([]);
     expect(mgr.getState().unread).toBe(false);
 
-    say("live", NOW + 500);
-    // From someone whose clock is far behind.
-    vi.advanceTimersByTime(20_000);
-    say("slow clock", NOW - 5_000);
-    expect(mgr.getState().messages.map((m) => m.text)).toEqual([
-      "live",
-      "slow clock",
-    ]);
+    vi.advanceTimersByTime(1_000);
+    fake.meet(holds("live"));
+    expect(mgr.getState().messages.map((m) => m.text)).toEqual(["live"]);
     mgr.destroy();
   });
 

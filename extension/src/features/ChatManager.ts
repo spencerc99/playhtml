@@ -3,7 +3,7 @@
 
 import type { PresenceAPI, PresenceView } from "@playhtml/common";
 import { containsProfanity } from "@movement/profanity";
-import { createArrivalCheck } from "./arrival";
+import { watchArrivals, type Arrivals } from "./arrival";
 import {
   getOrCreateHandle,
   onHandleChange,
@@ -99,14 +99,11 @@ export class ChatManager {
   // My messages carried by the next broadcast, oldest first.
   private sent: ChatMessageBroadcast[] = [];
   private seenIds = new Set<string>();
-  // onPresenceChange replays the current snapshot on subscribe. We intentionally
-  // do NOT seed the panel from it: presence holds only each peer's latest
-  // message, so a replay would reconstruct an incoherent partial transcript
-  // (missing any earlier messages a peer overwrote). Chat stays live-session
-  // only — we mark replayed ids as seen so they don't double-append later.
-  private seededInitialSnapshot = false;
-  // The snapshot can also come in after the replay, once presence connects.
-  private isFromBeforeArrival = createArrivalCheck();
+  // We intentionally do NOT show what people hold when we first see them:
+  // presence keeps only each peer's latest messages, so that would reconstruct
+  // an incoherent partial transcript. Chat stays live-session only — we mark
+  // those ids as seen so they don't get appended later.
+  private arrivals: Arrivals | null = null;
 
   constructor(
     private presence: PresenceAPI,
@@ -137,6 +134,7 @@ export class ChatManager {
     });
     const handle = await getOrCreateHandle();
     if (!handleChanged) this.setState({ handle });
+    this.arrivals = watchArrivals(this.presence);
     this.unsubPresence = this.presence.onPresenceChange(
       CHAT_CHANNEL,
       (presences) => {
@@ -151,6 +149,8 @@ export class ChatManager {
     if (this.expiryTimer !== null) clearTimeout(this.expiryTimer);
     this.unsubPresence?.();
     this.unsubPresence = null;
+    this.arrivals?.stop();
+    this.arrivals = null;
     this.unsubHandle?.();
     this.unsubHandle = null;
     this.listeners.clear();
@@ -281,21 +281,6 @@ export class ChatManager {
   }
 
   private onPresences(presences: Map<string, PresenceView>): void {
-    // First call is the subscribe-time replay. Mark every message currently in
-    // presence as seen but do NOT append — chat is live-session only and the
-    // replay can't represent coherent history (see seededInitialSnapshot note).
-    if (!this.seededInitialSnapshot) {
-      this.seededInitialSnapshot = true;
-      presences.forEach((view) => {
-        for (const message of messagesIn(
-          (view as Record<string, unknown>)[CHAT_CHANNEL],
-        )) {
-          this.seenIds.add(message.id);
-        }
-      });
-      return;
-    }
-
     const myPid = this.presence.getMyIdentity().publicKey;
     let unreadFromBatch = false;
     presences.forEach((view, pid) => {
@@ -306,7 +291,7 @@ export class ChatManager {
         (view as Record<string, unknown>)[CHAT_CHANNEL],
       )) {
         if (this.seenIds.has(message.id)) continue;
-        if (this.isFromBeforeArrival(message.ts)) {
+        if (!this.arrivals?.wasHere(pid)) {
           this.seenIds.add(message.id);
           continue;
         }

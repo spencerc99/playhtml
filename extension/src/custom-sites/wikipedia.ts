@@ -3,7 +3,7 @@
 
 import type { PresenceView } from "@playhtml/common";
 import type { CustomSiteDeps } from "./index";
-import { createArrivalCheck } from "../features/arrival";
+import { watchArrivals } from "../features/arrival";
 import { FollowManager } from "../features/FollowManager";
 import { isSameArticle } from "../features/followDestination";
 import {
@@ -297,19 +297,16 @@ export function isPlainPrimaryClick(
 
 /**
  * Returns a filter over chat presence batches that yields each message id
- * once, like ChatManager: the first (subscribe-time replay) batch only records
- * what peers already hold, and later batches skip messages already echoed or
- * sent before this page opened.
+ * once, like ChatManager: what someone already holds when they first appear is
+ * only recorded, and later batches skip messages already echoed.
  */
-export function createChatEchoTracker(): (
+export function createChatEchoTracker(
+  wasHere: (pid: string) => boolean,
+): (
   presences: Map<string, unknown>,
 ) => Array<{ pid: string; text: string; view: unknown }> {
   const echoedIds = new Set<string>();
-  const isFromBeforeArrival = createArrivalCheck();
-  let seeded = false;
   return (presences) => {
-    const seeding = !seeded;
-    seeded = true;
     const echoes: Array<{ pid: string; text: string; view: unknown }> = [];
     presences.forEach((view, pid) => {
       const raw = (view as Record<string, unknown> | null)?.chat;
@@ -324,7 +321,7 @@ export function createChatEchoTracker(): (
       }
       if (echoedIds.has(message.id)) return;
       echoedIds.add(message.id);
-      if (seeding || isFromBeforeArrival(message.ts)) return;
+      if (!wasHere(pid)) return;
       echoes.push({ pid, text: message.text, view });
     });
     return echoes;
@@ -583,7 +580,8 @@ export async function initWikipedia(deps: CustomSiteDeps): Promise<() => void> {
   // Cursor-anchored echo bubble for each message
   if (deps.cursorClient) {
     const echoRenderer = new ChatEchoRenderer(deps.cursorClient);
-    const takeNewEchoes = createChatEchoTracker();
+    const arrivals = watchArrivals(deps.presence);
+    const takeNewEchoes = createChatEchoTracker(arrivals.wasHere);
     const unsubEcho = deps.presence.onPresenceChange("chat", (presences) => {
       for (const { pid, text, view } of takeNewEchoes(presences)) {
         const color =
@@ -593,6 +591,7 @@ export async function initWikipedia(deps: CustomSiteDeps): Promise<() => void> {
       }
     });
     cleanups.push(unsubEcho);
+    cleanups.push(arrivals.stop);
     cleanups.push(() => echoRenderer.destroy());
   }
 
