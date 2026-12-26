@@ -1,5 +1,11 @@
 # @playhtml/extension
 
+## 0.1.33 (2026-12-26)
+
+- Following someone on Wikipedia now scrolls all the way to where they are, keeps up with them when they click ahead, search, go back, or open an article in a new tab, and no longer drops them while their page is loading. Pressing F next to someone now works every time.
+- The new tab history page, popup, settings, portrait, scraps, and collage studio now have a dark mode. It follows your system setting, or you can choose light or dark in settings
+
+
 ## 0.1.32 (2026-12-24)
 
 - Cursor trails on a page now play smoothly in Safari instead of stuttering.
