@@ -1012,6 +1012,34 @@ describe("playhtml.handleNavigation", () => {
     expect(document.getElementById("el")!.hasAttribute("aria-busy")).toBe(false);
   });
 
+  it.each([
+    ["the same room", "/stuck-a#two"],
+    ["another room that never syncs", "/stuck-b"],
+  ])("moves on to a new room while a navigation to %s is still waiting", async (_, firstUrl) => {
+    const origPath = window.location.pathname + window.location.search;
+    (globalThis as any).PLAYHTML_TEST_DISABLE_AUTO_SYNC = true;
+    try {
+      history.replaceState(null, "", "/stuck-a");
+      const init = playhtml.init({ host: "http://localhost:1999" } as any);
+      await new Promise((r) => setTimeout(r, 0));
+
+      history.replaceState(null, "", firstUrl);
+      const first = playhtml.handleNavigation();
+      await new Promise((r) => setTimeout(r, 0));
+
+      history.replaceState(null, "", "/healthy");
+      const second = playhtml.handleNavigation();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(playhtml.roomId).toContain("healthy");
+
+      (globalThis as any).PLAYHTML_TEST_PROVIDERS.at(-1).emit("sync", true);
+      await Promise.all([init, first, second]);
+      expect(playhtml.isLoading).toBe(false);
+    } finally {
+      history.replaceState(null, "", origPath);
+    }
+  });
+
   it("holds a page-data write made while the next room loads until that room syncs", async () => {
     const origPath = window.location.pathname + window.location.search;
     try {

@@ -1542,6 +1542,28 @@ function setupExtensionIdentityListener(): void {
   document.dispatchEvent(new CustomEvent("playhtml:ready"));
 }
 
+// Set while a navigation waits for its room to sync.
+let abandonNavigationWait: (() => void) | null = null;
+
+/** Resolves true once the room syncs, or false if the page left it first. */
+async function waitForNavigatedRoom(): Promise<boolean> {
+  try {
+    return await Promise.race([
+      waitForMainProviderSync().then(() => true),
+      new Promise<boolean>((resolve) => {
+        abandonNavigationWait = () => resolve(false);
+      }),
+    ]);
+  } finally {
+    abandonNavigationWait = null;
+  }
+}
+
+/** Lets a queued navigation run now if the room being waited on was left. */
+function handleQueuedNavigation(): void {
+  if (resolveCurrentRoomId() !== __currentRoomId) abandonNavigationWait?.();
+}
+
 async function runHandleNavigation(): Promise<void> {
   // Navigation only runs once the first setup created the navigation
   // controller (a delegated instance never creates one). A reset while the
@@ -1654,7 +1676,7 @@ async function runHandleNavigation(): Promise<void> {
   markAllElementsAsLoading();
 
   // Also waits when the page navigates within a room that is still loading.
-  if (!hasRoomSynced(lifecycle)) await waitForMainProviderSync();
+  if (!hasRoomSynced(lifecycle) && !(await waitForNavigatedRoom())) return;
   if (mainRoomChanged) {
     refreshPageData();
   }
@@ -2382,7 +2404,10 @@ function resolveCurrentRoomId(): string {
 }
 
 function startNavigationTracking(): void {
-  navigationController = createNavigationController(runHandleNavigation);
+  navigationController = createNavigationController(
+    runHandleNavigation,
+    handleQueuedNavigation,
+  );
   detachNavListeners = attachNavigationListeners(navigationController);
   // The URL may have changed while init was still loading modules.
   if (resolveCurrentRoomId() !== __currentRoomId) {
