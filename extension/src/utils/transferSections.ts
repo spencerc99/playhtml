@@ -18,7 +18,7 @@ import {
   listImageSources,
   pinCollageSources,
   readImageCopy,
-  storeImageCopy,
+  storeImageCopies,
 } from "../storage/ScrapImageCopies";
 import type { CopyForm } from "../storage/imageCopyPolicy";
 import {
@@ -112,27 +112,19 @@ function isExportedImage(value: unknown): value is ExportedImage {
   );
 }
 
-/** Saves one picture under each URL it came from. Returns whether it was new here. */
-export async function importImage(value: unknown): Promise<boolean> {
-  if (!isExportedImage(value)) return false;
-  const blob = new Blob([base64ToBytes(value.base64)], {
-    type: value.mimeType,
-  });
-  let added = false;
-  for (const src of value.srcs) {
-    if (typeof src !== "string") continue;
-    const wrote = await storeImageCopy({
-      src,
-      hash: value.hash,
-      blob,
-      form: value.form as CopyForm,
-      mimeType: value.mimeType,
-      ...(value.width !== undefined ? { width: value.width } : {}),
-      ...(value.height !== undefined ? { height: value.height } : {}),
-    });
-    added ||= wrote;
-  }
-  return added;
+/** Saves pictures under each URL they came from. Returns how many were new here. */
+export async function importImages(values: unknown[]): Promise<number> {
+  return storeImageCopies(
+    values.filter(isExportedImage).map((image) => ({
+      srcs: image.srcs.filter((src) => typeof src === "string"),
+      hash: image.hash,
+      blob: new Blob([base64ToBytes(image.base64)], { type: image.mimeType }),
+      form: image.form as CopyForm,
+      mimeType: image.mimeType,
+      ...(image.width !== undefined ? { width: image.width } : {}),
+      ...(image.height !== undefined ? { height: image.height } : {}),
+    })),
+  );
 }
 
 /**

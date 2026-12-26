@@ -29,7 +29,7 @@ import {
   exportedImages,
   importCollage,
   importIdentity,
-  importImage,
+  importImages,
   picturesToExport,
   readableCollageIds,
 } from "../utils/transferSections";
@@ -161,7 +161,7 @@ async function bringIn(bytes: Uint8Array) {
     },
     async (item) => {
       items.push(item);
-      if (item.section === "images") await importImage(item.value);
+      if (item.section === "images") await importImages([item.value]);
       if (item.section === "collages")
         results.push(await importCollage(item.value));
       if (item.section === "you") await importIdentity(item.value);
