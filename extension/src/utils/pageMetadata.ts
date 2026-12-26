@@ -23,6 +23,7 @@ export interface PageMetadataSnapshot {
   title: string;
   favicon_url: string;
   /** The page's `<link rel="canonical">` when it has a query string; omitted otherwise. */
+  /** The page's canonical with a query string, or "" when it declares none (see getDeclaredCanonicalUrl). */
   declared_canonical_url?: string;
 }
 
@@ -91,6 +92,9 @@ export function getCurrentPageMetadata(url = window.location.href): PageMetadata
     canonical_url: canonicalUrl,
     title: getPageTitle(),
     favicon_url: getFaviconUrl(),
-    ...(declaredCanonicalUrl ? { declared_canonical_url: declaredCanonicalUrl } : {}),
+    // Always sent, "" when the page declares no usable canonical, so the
+    // Worker can tell a withdrawn canonical from an older build that never
+    // reads one.
+    declared_canonical_url: declaredCanonicalUrl,
   };
 }

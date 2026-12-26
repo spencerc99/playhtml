@@ -77,12 +77,32 @@ const GOOGLE_HOST =
   /^(www\.)?google\.(com|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})$/;
 const googleSearchParam = searchParam(["/search"], "q");
 
+/** A path without its trailing slash, as canonicalizeUrl compares pages. */
+function pagePath(url: URL): string {
+  return url.pathname.length > 1
+    ? url.pathname.replace(/\/+$/, "")
+    : url.pathname;
+}
+
+/**
+ * The declared canonical's query parameters, when the canonical names the
+ * same page as `url` (same host, ignoring `www.`, and same path). A canonical
+ * stored for another page, such as one whose page reference collides, never
+ * keeps anything.
+ */
 function canonicalParams(
   declaredCanonicalUrl: string | undefined,
+  url: URL,
 ): URLSearchParams | null {
   if (!declaredCanonicalUrl) return null;
   try {
-    return new URL(declaredCanonicalUrl).searchParams;
+    const canonical = new URL(declaredCanonicalUrl);
+    const sameHost =
+      canonical.hostname.replace(/^www\./, "") ===
+      url.hostname.replace(/^www\./, "");
+    return sameHost && pagePath(canonical) === pagePath(url)
+      ? canonical.searchParams
+      : null;
   } catch {
     return null;
   }
@@ -99,7 +119,8 @@ function pageParamTestFor(hostname: string): PageParamTest | undefined {
  * A stored URL as public responses may show it: no username or password, no
  * fragment, and only the query parameters that name the page. A parameter is
  * kept when the page's own `<link rel="canonical">` (`declaredCanonicalUrl`,
- * recorded at ingest) has the same name and value, or when PAGE_PARAMS_BY_HOST
+ * recorded at ingest) names the same host and path and has the same name and
+ * value, or when PAGE_PARAMS_BY_HOST
  * names it (YouTube and Apple Podcasts ids, search engines' search words).
  * Every other parameter is dropped, since query strings carry session tokens,
  * OAuth codes, and signed-link keys, and a kept one is still dropped if it
@@ -122,7 +143,7 @@ export function sanitizePublicUrl(
     return undefined;
   }
 
-  const declared = canonicalParams(declaredCanonicalUrl);
+  const declared = canonicalParams(declaredCanonicalUrl, url);
   const isPageParam = pageParamTestFor(url.hostname);
   const kept = [...url.searchParams].filter(([name, paramValue]) => {
     if (isSecretParam(name, paramValue)) return false;

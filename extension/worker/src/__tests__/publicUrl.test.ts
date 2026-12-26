@@ -97,6 +97,27 @@ describe("sanitizePublicUrl", () => {
     );
   });
 
+  it("keeps nothing from a canonical for another page", () => {
+    expect(
+      sanitizePublicUrl(
+        "https://news.ycombinator.com/user?id=42",
+        "https://news.ycombinator.com/item?id=42",
+      ),
+    ).toBe("https://news.ycombinator.com/user");
+    expect(
+      sanitizePublicUrl(
+        "https://a.example/item?id=42",
+        "https://b.example/item?id=42",
+      ),
+    ).toBe("https://a.example/item");
+    expect(
+      sanitizePublicUrl(
+        "https://www.example.com/item/?id=42",
+        "https://example.com/item?id=42",
+      ),
+    ).toBe("https://www.example.com/item/?id=42");
+  });
+
   it("keeps search words a canonical carries", () => {
     expect(
       sanitizePublicUrl(

@@ -3,6 +3,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../lib/supabase';
+import { buildPageRef, canonicalizeUrl } from '@playhtml/extension-types';
 
 const collectionEvents = {
   upsert: vi.fn(),
@@ -538,7 +539,7 @@ describe('declared canonicals', () => {
     expect(metadataHistoryRpc).toHaveBeenCalledWith('record_page_declared_canonicals', {
       p_rows: [
         {
-          page_ref: 'page-1',
+          page_ref: buildPageRef(canonicalizeUrl('https://www.youtube.com/watch?v=abc&t=4')),
           declared_canonical_url: 'https://www.youtube.com/watch?v=abc',
           observed_at_ts: new Date(1_700_000_000_000).toISOString(),
         },
@@ -572,10 +573,35 @@ describe('declared canonicals', () => {
     ['no query string', 'https://www.youtube.com/watch'],
     ['a non-web scheme', 'javascript:alert(1)?v=abc'],
     ['an unparseable value', 'not a url?v=1'],
-    ['a non-string', 42],
     ['an overlong URL', `https://www.youtube.com/watch?v=${'a'.repeat(2048)}`],
-  ])('ignores a canonical on %s', (_label, declared) => {
+    ['an empty canonical (the page declares none)', ''],
+  ])('records "declares none" for a canonical on %s', (_label, declared) => {
+    expect(extractDeclaredCanonical(withCanonical(declared))).toMatchObject({
+      declared_canonical_url: null,
+    });
+  });
+
+  it.each([
+    ['an older build that sends no canonical field', undefined],
+    ['a non-string', 42],
+  ])('records nothing for %s', (_label, declared) => {
     expect(extractDeclaredCanonical(withCanonical(declared))).toBeNull();
+  });
+
+  it('records nothing for a page without a query string', () => {
+    expect(
+      extractDeclaredCanonical(
+        withCanonical('https://example.com/a?id=1', 'https://example.com/a'),
+      ),
+    ).toBeNull();
+  });
+
+  it('keys the observation by the event URL, never the client page_ref', () => {
+    const event = withCanonical('https://www.youtube.com/watch?v=abc');
+    const spoofed = { ...event, data: { ...(event.data as Record<string, unknown>), page_ref: 'pr_someone_else' } };
+    expect(extractDeclaredCanonical(spoofed)?.page_ref).toBe(
+      buildPageRef(canonicalizeUrl('https://www.youtube.com/watch?v=abc&t=4')),
+    );
   });
 
   it('drops credentials and the fragment from a recorded canonical', () => {

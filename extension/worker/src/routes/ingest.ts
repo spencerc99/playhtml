@@ -1,16 +1,18 @@
 // ABOUTME: Handles ingestion of collected browsing events from the extension.
 // ABOUTME: Validates, rate-limits, and stores event batches in Supabase with page metadata.
 
-import { createSupabaseClient, type Env } from '../lib/supabase';
-import { readBodyTextCapped } from '../lib/requestInput';
-import { hideSecretTyping } from '../lib/secretTyping';
+import { createSupabaseClient, type Env } from "../lib/supabase";
+import { readBodyTextCapped } from "../lib/requestInput";
+import { hideSecretTyping } from "../lib/secretTyping";
 import {
+  buildPageRef,
+  canonicalizeUrl,
   getValidEventTypes,
   type CollectionEventType,
   type CollectionEvent,
   type PageMetadataSnapshot,
-} from '@playhtml/extension-types';
-import { broadcastLiveEvents } from '../live/broadcast';
+} from "@playhtml/extension-types";
+import { broadcastLiveEvents } from "../live/broadcast";
 
 /** Most events one request may carry; the extension uploads at most 500 at a time. */
 const MAX_EVENTS_PER_REQUEST = 500;
@@ -28,8 +30,8 @@ export const MAX_INGEST_BODY_BYTES = 5 * 1024 * 1024;
 const RATE_LIMIT_RETRY_SECONDS = 60;
 
 const JSON_HEADERS = {
-  'Content-Type': 'application/json',
-  'Access-Control-Allow-Origin': '*',
+  "Content-Type": "application/json",
+  "Access-Control-Allow-Origin": "*",
 };
 
 function jsonResponse(
@@ -51,11 +53,14 @@ function jsonResponse(
 async function isRateLimited(request: Request, env: Env): Promise<boolean> {
   try {
     const outcome = await env.EVENT_INGEST_RATE_LIMITER.limit({
-      key: request.headers.get('CF-Connecting-IP') ?? 'unidentified-client',
+      key: request.headers.get("CF-Connecting-IP") ?? "unidentified-client",
     });
     return !outcome.success;
   } catch (error) {
-    console.warn('[Ingest] Rate limiter unavailable; accepting the request:', error);
+    console.warn(
+      "[Ingest] Rate limiter unavailable; accepting the request:",
+      error,
+    );
     return false;
   }
 }
@@ -86,21 +91,23 @@ interface NavigationLikeData {
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
+  return typeof value === "object" && value !== null;
 }
 
-function extractPageMetadataSnapshot(event: IngestEvent): PageMetadataSnapshot | null {
-  if (event.type !== 'navigation' || !isObject(event.data)) {
+function extractPageMetadataSnapshot(
+  event: IngestEvent,
+): PageMetadataSnapshot | null {
+  if (event.type !== "navigation" || !isObject(event.data)) {
     return null;
   }
 
   const data = event.data as NavigationLikeData;
   if (
-    typeof data.page_ref !== 'string' ||
-    typeof data.canonical_url !== 'string' ||
-    typeof data.title !== 'string' ||
-    typeof data.favicon_url !== 'string' ||
-    typeof data.metadata_hash !== 'string'
+    typeof data.page_ref !== "string" ||
+    typeof data.canonical_url !== "string" ||
+    typeof data.title !== "string" ||
+    typeof data.favicon_url !== "string" ||
+    typeof data.metadata_hash !== "string"
   ) {
     return null;
   }
@@ -116,7 +123,7 @@ function extractPageMetadataSnapshot(event: IngestEvent): PageMetadataSnapshot |
 }
 
 function stripNavigationMetadata(event: IngestEvent): unknown {
-  if (event.type !== 'navigation' || !isObject(event.data)) {
+  if (event.type !== "navigation" || !isObject(event.data)) {
     return event.data;
   }
 
@@ -141,50 +148,64 @@ const MAX_DECLARED_CANONICAL_LENGTH = 2048;
 
 export interface DeclaredCanonical {
   page_ref: string;
-  declared_canonical_url: string;
+  /** null records that the page no longer declares a usable canonical. */
+  declared_canonical_url: string | null;
   observed_at_ts: string;
 }
 
 function siteHostname(hostname: string): string {
-  return hostname.replace(/^www\./, '');
+  return hostname.replace(/^www\./, "");
 }
 
-/**
- * The page's `<link rel="canonical">` a navigation event reports, when it is
- * an http(s) URL with a query string on the same host as the event's page.
- * Public reads keep a stored URL's query parameter only where this declares
- * it, so a canonical for another host is never recorded.
- */
-export function extractDeclaredCanonical(event: IngestEvent): DeclaredCanonical | null {
-  if (event.type !== 'navigation' || !isObject(event.data)) return null;
-  const data = event.data as NavigationLikeData;
-  const declared = data.declared_canonical_url;
-  if (
-    typeof data.page_ref !== 'string' ||
-    !data.page_ref ||
-    typeof declared !== 'string' ||
-    declared.length > MAX_DECLARED_CANONICAL_LENGTH ||
-    typeof event.meta.url !== 'string'
-  ) {
-    return null;
-  }
+/** A reported canonical as ingest records it, or null when it is not usable. */
+function usableCanonical(declared: string, page: URL): string | null {
+  if (!declared || declared.length > MAX_DECLARED_CANONICAL_LENGTH) return null;
   try {
     const canonical = new URL(declared);
-    const page = new URL(event.meta.url);
-    if (canonical.protocol !== 'http:' && canonical.protocol !== 'https:') return null;
+    if (canonical.protocol !== "http:" && canonical.protocol !== "https:")
+      return null;
     if (!canonical.search) return null;
-    if (siteHostname(canonical.hostname) !== siteHostname(page.hostname)) return null;
-    canonical.username = '';
-    canonical.password = '';
-    canonical.hash = '';
-    return {
-      page_ref: data.page_ref,
-      declared_canonical_url: canonical.toString(),
-      observed_at_ts: new Date(event.ts).toISOString(),
-    };
+    if (siteHostname(canonical.hostname) !== siteHostname(page.hostname))
+      return null;
+    canonical.username = "";
+    canonical.password = "";
+    canonical.hash = "";
+    return canonical.toString();
   } catch {
     return null;
   }
+}
+
+/**
+ * The observation of a page's `<link rel="canonical">` a navigation event
+ * reports, keyed by the page_ref the Worker derives from the event's own URL
+ * (never the client's), since public reads look canonicals up by that URL.
+ * The canonical is kept when it is an http(s) URL with a query string on the
+ * same host as the page; any other reported value, including the empty one
+ * current builds send when the page declares none, records that the page no
+ * longer declares one, so a withdrawn canonical stops counting. Returns null
+ * when there is nothing to record: the event's page has no query string (it
+ * keeps nothing either way), or an older build sent no canonical field.
+ */
+export function extractDeclaredCanonical(
+  event: IngestEvent,
+): DeclaredCanonical | null {
+  if (event.type !== "navigation" || !isObject(event.data)) return null;
+  const declared = (event.data as NavigationLikeData).declared_canonical_url;
+  if (typeof declared !== "string" || typeof event.meta.url !== "string")
+    return null;
+  let page: URL;
+  try {
+    page = new URL(event.meta.url);
+  } catch {
+    return null;
+  }
+  if (!page.search) return null;
+  return {
+    page_ref: buildPageRef(canonicalizeUrl(event.meta.url)),
+    declared_canonical_url: usableCanonical(declared, page),
+    observed_at_ts: new Date(event.ts).toISOString(),
+  };
 }
 
 /**
@@ -197,7 +218,9 @@ export function extractDeclaredCanonical(event: IngestEvent): DeclaredCanonical 
 export function collapsePageMetadataSnapshots(
   snapshots: PageMetadataSnapshot[],
 ): PageMetadataSnapshot[] {
-  const sorted = [...snapshots].sort((a, b) => a.observed_at_ts - b.observed_at_ts);
+  const sorted = [...snapshots].sort(
+    (a, b) => a.observed_at_ts - b.observed_at_ts,
+  );
   const runsByPage = new Map<string, PageMetadataSnapshot[][]>();
   const order: PageMetadataSnapshot[][] = [];
   for (const snapshot of sorted) {
@@ -216,7 +239,8 @@ export function collapsePageMetadataSnapshots(
   for (const run of order) {
     collapsed.push(run[0]);
     const last = run.at(-1)!;
-    if (last !== run[0] && last.observed_at_ts !== run[0].observed_at_ts) collapsed.push(last);
+    if (last !== run[0] && last.observed_at_ts !== run[0].observed_at_ts)
+      collapsed.push(last);
   }
   return collapsed.sort((a, b) => a.observed_at_ts - b.observed_at_ts);
 }
@@ -224,18 +248,21 @@ export function collapsePageMetadataSnapshots(
 /** Writes snapshots one at a time, oldest first; the RPC ignores any older than what it has. */
 async function persistPageMetadataHistory(
   supabase: ReturnType<typeof createSupabaseClient>,
-  snapshots: PageMetadataSnapshot[]
+  snapshots: PageMetadataSnapshot[],
 ): Promise<number> {
   let insertedCount = 0;
   for (const snapshot of snapshots) {
-    const { data: inserted, error } = await supabase.rpc('record_page_metadata_snapshot', {
-      p_page_ref: snapshot.page_ref,
-      p_canonical_url: snapshot.canonical_url,
-      p_title: snapshot.title,
-      p_favicon_url: snapshot.favicon_url,
-      p_metadata_hash: snapshot.metadata_hash,
-      p_observed_at_ts: new Date(snapshot.observed_at_ts).toISOString(),
-    });
+    const { data: inserted, error } = await supabase.rpc(
+      "record_page_metadata_snapshot",
+      {
+        p_page_ref: snapshot.page_ref,
+        p_canonical_url: snapshot.canonical_url,
+        p_title: snapshot.title,
+        p_favicon_url: snapshot.favicon_url,
+        p_metadata_hash: snapshot.metadata_hash,
+        p_observed_at_ts: new Date(snapshot.observed_at_ts).toISOString(),
+      },
+    );
 
     if (error) {
       throw error;
@@ -250,7 +277,8 @@ async function persistPageMetadataHistory(
 }
 
 /** An unpaired UTF-16 surrogate: half of an emoji or other character outside the BMP. */
-const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const LONE_SURROGATE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
 /** Postgres refuses NUL in text and jsonb values. */
 const NUL_CHAR = /\u0000/g;
@@ -264,8 +292,8 @@ const NUL_CHAR = /\u0000/g;
  * are dropped, in keys and values alike.
  */
 export function toPostgresSafe(value: unknown): unknown {
-  if (typeof value === 'string') {
-    return value.replace(LONE_SURROGATE, '\uFFFD').replace(NUL_CHAR, '');
+  if (typeof value === "string") {
+    return value.replace(LONE_SURROGATE, "\uFFFD").replace(NUL_CHAR, "");
   }
   if (Array.isArray(value)) return value.map(toPostgresSafe);
   if (isObject(value)) {
@@ -300,13 +328,17 @@ export function nestsDeeperThan(value: unknown, maxDepth: number): boolean {
 }
 
 /** Page URL schemes the content script runs on: web pages, and local files when the user allows it. */
-const INGEST_URL_PROTOCOLS = new Set(['http:', 'https:', 'file:']);
+const INGEST_URL_PROTOCOLS = new Set(["http:", "https:", "file:"]);
 
 /** Largest |ms| a JavaScript Date can hold. */
 const MAX_DATE_MS = 8.64e15;
 
 /** Why event `index` is unacceptable, or null when it is a well-formed event. */
-export function ingestEventProblem(event: unknown, index: number, validTypes: string[]): string | null {
+export function ingestEventProblem(
+  event: unknown,
+  index: number,
+  validTypes: string[],
+): string | null {
   if (!isObject(event)) return `Invalid event at index ${index}: not an object`;
   const { id, type, ts, data, meta } = event;
   if (!id || !type || !ts || !data || !isObject(meta)) {
@@ -318,7 +350,11 @@ export function ingestEventProblem(event: unknown, index: number, validTypes: st
   if (nestsDeeperThan(event, MAX_EVENT_DEPTH)) {
     return `Invalid event at index ${index}: nested deeper than ${MAX_EVENT_DEPTH} levels`;
   }
-  if (typeof ts !== 'number' || !Number.isFinite(ts) || Math.abs(ts) > MAX_DATE_MS) {
+  if (
+    typeof ts !== "number" ||
+    !Number.isFinite(ts) ||
+    Math.abs(ts) > MAX_DATE_MS
+  ) {
     return `Invalid ts at index ${index}: expected epoch milliseconds`;
   }
   if (!meta.pid || !meta.sid) {
@@ -326,7 +362,7 @@ export function ingestEventProblem(event: unknown, index: number, validTypes: st
   }
   if (meta.url !== undefined) {
     let protocol: string | null = null;
-    if (typeof meta.url === 'string') {
+    if (typeof meta.url === "string") {
       try {
         protocol = new URL(meta.url).protocol;
       } catch {
@@ -343,11 +379,11 @@ export function ingestEventProblem(event: unknown, index: number, validTypes: st
 /**
  * POST /events
  * Batch insert events from extension
- * 
+ *
  * SECURITY: This endpoint is PUBLIC (no auth required) because:
  * - Extension code is client-side, so any API key would be visible anyway
  * - We protect via: validation, rate limits, and data anonymity
- * 
+ *
  * Protections in place:
  * - Rate limit: EVENT_INGEST_RATE_LIMITER requests per client IP per minute
  *   (wrangler.toml), answered with 429 and Retry-After
@@ -355,7 +391,7 @@ export function ingestEventProblem(event: unknown, index: number, validTypes: st
  *   MAX_EVENTS_PER_REQUEST events per request (400)
  * - Validation: strict event type and structure checks
  * - No PII: participant IDs are anonymous, randomly generated
- * 
+ *
  * The admin endpoints (stats, export) ARE protected with ADMIN_KEY
  * to prevent unauthorized access to aggregated user data.
  *
@@ -367,82 +403,83 @@ export function ingestEventProblem(event: unknown, index: number, validTypes: st
 export async function handleIngest(
   request: Request,
   env: Env,
-  ctx: ExecutionContext
+  ctx: ExecutionContext,
 ): Promise<Response> {
   try {
     if (await isRateLimited(request, env)) {
       return jsonResponse(
         429,
-        { error: 'Too many requests. Try again in a minute.' },
-        { 'Retry-After': String(RATE_LIMIT_RETRY_SECONDS) },
+        { error: "Too many requests. Try again in a minute." },
+        { "Retry-After": String(RATE_LIMIT_RETRY_SECONDS) },
       );
     }
 
     const read = await readBodyTextCapped(request, MAX_INGEST_BODY_BYTES);
     if (!read.ok) {
-      return read.problem === 'too-large'
+      return read.problem === "too-large"
         ? jsonResponse(413, {
             error: `Request body too large. Max ${MAX_INGEST_BODY_BYTES} bytes`,
           })
-        : jsonResponse(400, { error: 'Invalid request: unreadable body' });
+        : jsonResponse(400, { error: "Invalid request: unreadable body" });
     }
 
     let body: unknown;
     try {
       body = JSON.parse(read.text);
     } catch {
-      return jsonResponse(400, { error: 'Invalid request: body is not JSON' });
+      return jsonResponse(400, { error: "Invalid request: body is not JSON" });
     }
     const { events } = (isObject(body) ? body : {}) as { events?: unknown };
-    
+
     if (!Array.isArray(events) || events.length === 0) {
       return new Response(
-        JSON.stringify({ error: 'Invalid request: events array required' }),
-        { 
-          status: 400, 
-          headers: { 
-            'Content-Type': 'application/json',
-            'Access-Control-Allow-Origin': '*',
-          }
-        }
+        JSON.stringify({ error: "Invalid request: events array required" }),
+        {
+          status: 400,
+          headers: {
+            "Content-Type": "application/json",
+            "Access-Control-Allow-Origin": "*",
+          },
+        },
       );
     }
-    
+
     if (events.length > MAX_EVENTS_PER_REQUEST) {
       return new Response(
-        JSON.stringify({ error: `Too many events. Max ${MAX_EVENTS_PER_REQUEST} per request` }),
-        { 
-          status: 400, 
-          headers: { 
-            'Content-Type': 'application/json',
-            'Access-Control-Allow-Origin': '*',
-          }
-        }
+        JSON.stringify({
+          error: `Too many events. Max ${MAX_EVENTS_PER_REQUEST} per request`,
+        }),
+        {
+          status: 400,
+          headers: {
+            "Content-Type": "application/json",
+            "Access-Control-Allow-Origin": "*",
+          },
+        },
       );
     }
-    
+
     // Validate every event before storing any; a 400 names the first bad index.
     const validTypes = getValidEventTypes();
     for (let index = 0; index < events.length; index++) {
       const problem = ingestEventProblem(events[index], index, validTypes);
       if (problem) {
-        return new Response(
-          JSON.stringify({ error: problem }),
-          {
-            status: 400,
-            headers: {
-              'Content-Type': 'application/json',
-              'Access-Control-Allow-Origin': '*',
-            }
-          }
-        );
+        return new Response(JSON.stringify({ error: problem }), {
+          status: 400,
+          headers: {
+            "Content-Type": "application/json",
+            "Access-Control-Allow-Origin": "*",
+          },
+        });
       }
     }
 
-    const typedEvents = (events.map(toPostgresSafe) as IngestEvent[]).map((event) => ({
-      ...event,
-      data: hideSecretTyping(event.type, event.data, event.meta.url),
-    }));
+    const typedEvents = (events.map(toPostgresSafe) as IngestEvent[]).map(
+      (event) => ({
+        ...event,
+        data: hideSecretTyping(event.type, event.data, event.meta.url),
+      }),
+    );
     const metadataSnapshots: PageMetadataSnapshot[] = [];
     const declaredCanonicals: DeclaredCanonical[] = [];
     for (const event of typedEvents) {
@@ -468,41 +505,50 @@ export async function handleIngest(
       // Keep event rows lean: title/favicon history is stored in page_metadata_history.
       data: stripNavigationMetadata(event),
     }));
-    
+
     // Insert into Supabase
     // Use upsert with ignoreDuplicates to handle retries gracefully
     const supabase = createSupabaseClient(env);
     const { error } = await supabase
-      .from('collection_events')
+      .from("collection_events")
       .upsert(dbEvents, {
-        onConflict: 'id',
+        onConflict: "id",
         ignoreDuplicates: true,
       });
-    
+
     if (error) {
-      console.error('Supabase insert error:', error);
+      console.error("Supabase insert error:", error);
       return new Response(
-        JSON.stringify({ error: 'Failed to insert events', details: error.message }),
-        { 
-          status: 500, 
-          headers: { 
-            'Content-Type': 'application/json',
-            'Access-Control-Allow-Origin': '*',
-          }
-        }
+        JSON.stringify({
+          error: "Failed to insert events",
+          details: error.message,
+        }),
+        {
+          status: 500,
+          headers: {
+            "Content-Type": "application/json",
+            "Access-Control-Allow-Origin": "*",
+          },
+        },
       );
     }
-    
+
     const inserted = typedEvents.length;
 
     // Best effort: page metadata history is written after the response is
     // sent. A failed write leaves the event rows intact.
-    const pageMetadataSnapshots = collapsePageMetadataSnapshots(metadataSnapshots);
+    const pageMetadataSnapshots =
+      collapsePageMetadataSnapshots(metadataSnapshots);
     if (pageMetadataSnapshots.length > 0) {
       ctx.waitUntil(
-        persistPageMetadataHistory(supabase, pageMetadataSnapshots).catch((metadataError) => {
-          console.warn('[Ingest] Page metadata history write skipped:', metadataError);
-        }),
+        persistPageMetadataHistory(supabase, pageMetadataSnapshots).catch(
+          (metadataError) => {
+            console.warn(
+              "[Ingest] Page metadata history write skipped:",
+              metadataError,
+            );
+          },
+        ),
       );
     }
 
@@ -512,12 +558,15 @@ export async function handleIngest(
       ctx.waitUntil(
         (async () => {
           const { error: canonicalError } = await supabase.rpc(
-            'record_page_declared_canonicals',
+            "record_page_declared_canonicals",
             { p_rows: declaredCanonicals },
           );
           if (canonicalError) throw new Error(canonicalError.message);
         })().catch((canonicalError) => {
-          console.warn('[Ingest] Declared canonical write skipped:', canonicalError);
+          console.warn(
+            "[Ingest] Declared canonical write skipped:",
+            canonicalError,
+          );
         }),
       );
     }
@@ -535,26 +584,27 @@ export async function handleIngest(
     );
 
     return new Response(
-      JSON.stringify({ inserted, duplicates: 0, page_metadata_queued: pageMetadataSnapshots.length }),
-      { 
+      JSON.stringify({
+        inserted,
+        duplicates: 0,
+        page_metadata_queued: pageMetadataSnapshots.length,
+      }),
+      {
         status: 200,
-        headers: { 
-          'Content-Type': 'application/json',
-          'Access-Control-Allow-Origin': '*',
-        }
-      }
+        headers: {
+          "Content-Type": "application/json",
+          "Access-Control-Allow-Origin": "*",
+        },
+      },
     );
   } catch (error) {
-    console.error('Ingest error:', error);
-    return new Response(
-      JSON.stringify({ error: 'Internal server error' }),
-      { 
-        status: 500, 
-        headers: { 
-          'Content-Type': 'application/json',
-          'Access-Control-Allow-Origin': '*',
-        }
-      }
-    );
+    console.error("Ingest error:", error);
+    return new Response(JSON.stringify({ error: "Internal server error" }), {
+      status: 500,
+      headers: {
+        "Content-Type": "application/json",
+        "Access-Control-Allow-Origin": "*",
+      },
+    });
   }
 }

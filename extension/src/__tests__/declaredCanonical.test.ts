@@ -1,5 +1,5 @@
 // ABOUTME: Tests reading the page's own <link rel="canonical"> for navigation snapshots.
-// ABOUTME: Only same-host http(s) canonicals with a query string are reported.
+// ABOUTME: Only same-host http(s) canonicals with a query string are reported; otherwise an explicit empty one.
 
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -51,8 +51,8 @@ describe("getDeclaredCanonicalUrl", () => {
     expect(getDeclaredCanonicalUrl(page)).toBe("https://www.youtube.com/watch?v=abc");
   });
 
-  it("adds the canonical to the snapshot only when there is one", () => {
-    expect(getCurrentPageMetadata(page)).not.toHaveProperty("declared_canonical_url");
+  it("adds the canonical to the snapshot, or an empty one when there is none", () => {
+    expect(getCurrentPageMetadata(page).declared_canonical_url).toBe("");
     declareCanonical("https://www.youtube.com/watch?v=abc");
     expect(getCurrentPageMetadata(page).declared_canonical_url).toBe(
       "https://www.youtube.com/watch?v=abc",

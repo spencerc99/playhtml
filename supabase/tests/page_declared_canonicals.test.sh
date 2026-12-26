@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ABOUTME: Verifies record_page_declared_canonicals against real PostgreSQL.
-# ABOUTME: Covers insert, newest-wins updates, late batches, duplicate pages in one batch, and grants.
+# ABOUTME: Covers insert, newest-wins updates, late batches, withdrawals, duplicate pages in one batch, and grants.
 
 set -euo pipefail
 
@@ -56,6 +56,20 @@ assert_equals "https://example.com/w?v=2" "$(canonical_of a)"
 assert_equals "1" "$(record '[{"page_ref":"b","declared_canonical_url":"https://example.com/x?id=new","observed_at_ts":"2026-01-01T00:00:30Z"},{"page_ref":"b","declared_canonical_url":"https://example.com/x?id=old","observed_at_ts":"2026-01-01T00:00:05Z"},{"page_ref":"c","observed_at_ts":"2026-01-01T00:00:05Z"}]')"
 assert_equals "https://example.com/x?id=new" "$(canonical_of b)"
 assert_equals "0" "$(run_sql "select count(*) from public.page_declared_canonicals where page_ref = 'c'")"
+
+# A newer "declares none" observation clears the canonical, and a late older one cannot restore it.
+assert_equals "1" "$(record '[{"page_ref":"b","declared_canonical_url":null,"observed_at_ts":"2026-01-01T00:00:40Z"}]')"
+assert_equals "" "$(canonical_of b)"
+assert_equals "0" "$(record '[{"page_ref":"b","declared_canonical_url":"https://example.com/x?id=new","observed_at_ts":"2026-01-01T00:00:35Z"}]')"
+assert_equals "" "$(canonical_of b)"
+# A page that comes back with a canonical later counts again.
+assert_equals "1" "$(record '[{"page_ref":"b","declared_canonical_url":"https://example.com/x?id=back","observed_at_ts":"2026-01-01T00:00:50Z"}]')"
+assert_equals "https://example.com/x?id=back" "$(canonical_of b)"
+# "Declares none" for a page with no row adds nothing; an older one for a row changes nothing.
+assert_equals "0" "$(record '[{"page_ref":"d","declared_canonical_url":null,"observed_at_ts":"2026-01-01T00:00:40Z"}]')"
+assert_equals "0" "$(run_sql "select count(*) from public.page_declared_canonicals where page_ref = 'd'")"
+assert_equals "0" "$(record '[{"page_ref":"a","declared_canonical_url":null,"observed_at_ts":"2026-01-01T00:00:01Z"}]')"
+assert_equals "https://example.com/w?v=2" "$(canonical_of a)"
 
 # Only the Worker's service role may record canonicals or read the table.
 assert_equals "t" "$(run_sql "select has_function_privilege('service_role', 'public.record_page_declared_canonicals(jsonb)', 'execute')")"
