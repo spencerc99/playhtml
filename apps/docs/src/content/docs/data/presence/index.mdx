@@ -313,14 +313,23 @@ Always call `destroy()` when the room is no longer needed; it closes the connect
   </TabItem>
   <TabItem label="React">
 ```tsx
+import { useEffect, useState } from "react";
 import { usePresenceRoom } from "@playhtml/react";
 
 function Lobby() {
   const room = usePresenceRoom("lobby-42");
+  const [count, setCount] = useState(0);
+
+  // Calls back now, then when someone joins, leaves, or changes their status
+  useEffect(
+    () => room?.people.onChange("ready", (everyone) => setCount(everyone.length)),
+    [room],
+  );
+
   if (!room) return null; // null until joined
   return (
     <button onClick={() => room.people.setMyPresence("ready", true)}>
-      {room.people.everyone.length} in the lobby
+      {count} in the lobby
     </button>
   );
 }

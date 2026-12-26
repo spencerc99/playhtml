@@ -149,3 +149,11 @@ body,
     transform: translate(1px, 1px);
   }
 }
+
+// The toolbox spans the bottom of the screen on phones, so lift the badge over
+// it. 767px matches the toolbox's own breakpoint in fridge.tsx.
+@media screen and (max-width: 767px) {
+  aside.playhtml-experiment-badge {
+    --badge-bottom: 152px;
+  }
+}

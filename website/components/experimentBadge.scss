@@ -3,6 +3,8 @@
 
 .playhtml-experiment-badge {
   --badge-offset: 12px;
+  // How far the badge sits from the bottom; pages can raise it.
+  --badge-bottom: var(--badge-offset);
   --badge-ink: #1c1c1c;
   --badge-ink-2: #3b3b3b;
   --badge-muted: #6a6a66;
@@ -26,6 +28,7 @@
   align-items: flex-end;
   gap: 8px;
   max-width: calc(100vw - 2 * var(--badge-offset));
+  max-height: calc(100dvh - var(--badge-bottom) - var(--badge-offset));
   color: var(--badge-ink);
   font-family: var(--badge-font-body);
   font-size: 14px;
@@ -41,12 +44,12 @@
 
   &--bottom-right {
     right: var(--badge-offset);
-    bottom: var(--badge-offset);
+    bottom: var(--badge-bottom);
   }
 
   &--bottom-left {
     left: var(--badge-offset);
-    bottom: var(--badge-offset);
+    bottom: var(--badge-bottom);
     align-items: flex-start;
   }
 
@@ -67,6 +70,7 @@
 .playhtml-experiment-badge__toggle {
   position: relative;
   display: block;
+  flex-shrink: 0;
   width: 48px;
   height: 48px;
   padding: 0;
@@ -123,7 +127,9 @@
 .playhtml-experiment-badge__panel {
   width: 300px;
   max-width: 100%;
-  overflow: hidden;
+  min-height: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
   border: 2px solid var(--badge-ink);
   border-radius: 6px;
   background: var(--badge-paper);

@@ -106,17 +106,17 @@ Because the id is derived from order-of-appearance, `selector-id` fits **fixed, 
 Pass `selector-id` straight through to the rendered element. This pattern powers the fridge-magnets demo, where each `FridgeWord` is the same component rendered many times:
 
 ```tsx
-import { TagType } from "playhtml";
-import { withSharedState } from "@playhtml/react";
+import { CanMoveElement } from "@playhtml/react";
 
-export const FridgeWord = withSharedState(
-  { tagInfo: [TagType.CanMove] },
-  (_playProps, props: { word: string }) => (
-    <div selector-id="#fridge .fridgeWordHolder" className="fridgeWordHolder">
-      <div className="fridgeWord">{props.word}</div>
-    </div>
-  ),
-);
+export function FridgeWord({ word }: { word: string }) {
+  return (
+    <CanMoveElement>
+      <div selector-id="#fridge .fridgeWordHolder" className="fridgeWordHolder">
+        <div className="fridgeWord">{word}</div>
+      </div>
+    </CanMoveElement>
+  );
+}
 ```
 
 Render a `<FridgeWord>` for each word inside `#fridge` and every one gets its own draggable, synced position, with no per-word id required.
