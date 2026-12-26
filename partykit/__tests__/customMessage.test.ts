@@ -68,6 +68,19 @@ describe("PartyServer custom messages", () => {
     expect(broadcasts).toEqual([app, "null", "42"]);
   });
 
+  it("does not relay reset notices sent by a client", async () => {
+    const { server, broadcasts } = await createHarness();
+    warnSpy = spyOn(console, "warn").mockImplementation(() => {});
+
+    await server.onCustomMessage(sender, JSON.stringify({ type: "room-reset" }));
+    await server.onCustomMessage(
+      sender,
+      JSON.stringify({ type: "reset-epoch", resetEpoch: 9e15 })
+    );
+
+    expect(broadcasts).toEqual([]);
+  });
+
   it("answers a well-formed export-permissions request only to the sender", async () => {
     const { server, broadcasts, sent } = await createHarness();
 

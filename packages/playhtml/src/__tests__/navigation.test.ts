@@ -97,6 +97,28 @@ describe("attachNavigationListeners", () => {
 
     expect(handler).not.toHaveBeenCalled();
   });
+
+  it("triggers once per URL change, with or without currententrychange", async () => {
+    const navigation = new EventTarget();
+    vi.stubGlobal("navigation", navigation);
+    const origPath = window.location.pathname + window.location.search;
+    const trigger = vi.fn(async () => {});
+    const detach = attachNavigationListeners({ trigger, destroy: () => {} });
+    try {
+      history.pushState(null, "", "/entry-change");
+      navigation.dispatchEvent(new Event("currententrychange"));
+      navigation.dispatchEvent(new Event("navigatesuccess"));
+      expect(trigger).toHaveBeenCalledTimes(1);
+
+      history.pushState(null, "", "/success-only");
+      navigation.dispatchEvent(new Event("navigatesuccess"));
+      expect(trigger).toHaveBeenCalledTimes(2);
+    } finally {
+      detach();
+      vi.unstubAllGlobals();
+      history.replaceState(null, "", origPath);
+    }
+  });
 });
 
 describe("dispatchNavigated", () => {

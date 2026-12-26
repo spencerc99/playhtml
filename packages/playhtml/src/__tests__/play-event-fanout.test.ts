@@ -93,4 +93,23 @@ describe("play event fan-out", () => {
 
     expect(calls).toEqual([{ n: 1 }]);
   });
+
+  it("drops an event dispatched while the socket is reconnecting", async () => {
+    const providers = (globalThis as any).PLAYHTML_TEST_PROVIDERS as any[];
+    playhtml.registerPlayEventListener("confetti", { onEvent: () => {} });
+    // Before init there is no connection to send on.
+    expect(() => playhtml.dispatchPlayEvent({ type: "confetti" })).not.toThrow();
+
+    await playhtml.init({ host: "http://localhost:1999" } as any);
+    const provider = providers[providers.length - 1];
+    provider.sendMessage = vi.fn(() => {
+      if (!provider.wsconnected) throw new Error("Still in CONNECTING state.");
+    });
+
+    provider.wsconnected = false;
+    expect(() => playhtml.dispatchPlayEvent({ type: "confetti" })).not.toThrow();
+    provider.wsconnected = true;
+    playhtml.dispatchPlayEvent({ type: "confetti" });
+    expect(provider.sendMessage).toHaveBeenCalledTimes(1);
+  });
 });

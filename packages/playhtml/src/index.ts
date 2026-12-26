@@ -320,6 +320,8 @@ const yObserverByKey = new Map<string, (...args: unknown[]) => void>();
 // Page data channel tracking, scoped here so init() can clear them
 const pageDataRefCounts = new Map<string, number>();
 const pageDataListeners = new Map<string, Set<(data: any) => void>>();
+const pageDataDefaults = new Map<string, unknown>();
+const pendingPageDataWrites: Array<() => void> = [];
 // Dev: track hydration of shared references for warnings
 const sharedUpdateSeen: Set<string> = new Set();
 const sharedHydrationTimers: Map<string, number> = new Map();
@@ -627,6 +629,9 @@ function getTagTypes(): (TagType | string)[] {
 }
 
 function sendPlayEvent(eventMessage: EventMessage) {
+  // Events are live-only, so one sent while disconnected is dropped. Sending
+  // on a socket that is still connecting would throw into the caller.
+  if (!yprovider?.wsconnected) return;
   yprovider.sendMessage(JSON.stringify(eventMessage));
 }
 
@@ -1092,14 +1097,23 @@ function buildMainProvider(args: {
     flushesUpdatesOnPageHide = true;
     // Send changes still waiting for the next batch before the page goes
     // away or is hidden; hidden tabs throttle the batch timer for up to a
-    // minute.
+    // minute. Firefox closes the socket before pagehide, so it needs
+    // beforeunload.
+    window.addEventListener("beforeunload", () => mainUpdateCoalescer?.flush());
     window.addEventListener("pagehide", () => mainUpdateCoalescer?.flush());
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "hidden") mainUpdateCoalescer?.flush();
     });
   }
-  yprovider.on("error", () => {
+  // Report each outage once; the provider emits an error per failed retry.
+  let outageReported = false;
+  yprovider.on("connection-error", () => {
+    if (outageReported) return;
+    outageReported = true;
     onError?.();
+  });
+  yprovider.on("status", ({ status }: { status: string }) => {
+    if (status === "connected") outageReported = false;
   });
   yprovider.on("sync", handleMainProviderSync);
 
@@ -1480,7 +1494,7 @@ async function resetCurrentRoomFromServer(): Promise<void> {
 
   markAllElementsAsLoading();
   await waitForMainProviderSync(SERVER_ROOM_RESET_SYNC_TIMEOUT_MS);
-  refreshPageDataChannels(getPageDataDeps());
+  refreshPageData();
   reinitializeElements();
   markAllElementsAsReady();
   transition({ type: "elementsReady" });
@@ -1528,6 +1542,32 @@ function setupExtensionIdentityListener(): void {
   document.dispatchEvent(new CustomEvent("playhtml:ready"));
 }
 
+// Set while a navigation waits for its room to sync.
+let abandonNavigationWait: (() => void) | null = null;
+
+// True from switching rooms until the new room's data reaches the page. It
+// outlives an abandoned wait, so a later run for the same room still finishes.
+let roomSwitchUnfinished = false;
+
+/** Resolves true once the room syncs, or false if the page left it first. */
+async function waitForNavigatedRoom(): Promise<boolean> {
+  try {
+    return await Promise.race([
+      waitForMainProviderSync().then(() => true),
+      new Promise<boolean>((resolve) => {
+        abandonNavigationWait = () => resolve(false);
+      }),
+    ]);
+  } finally {
+    abandonNavigationWait = null;
+  }
+}
+
+/** Lets a queued navigation run now if the room being waited on was left. */
+function handleQueuedNavigation(): void {
+  if (resolveCurrentRoomId() !== __currentRoomId) abandonNavigationWait?.();
+}
+
 async function runHandleNavigation(): Promise<void> {
   // Navigation only runs once the first setup created the navigation
   // controller (a delegated instance never creates one). A reset while the
@@ -1539,12 +1579,7 @@ async function runHandleNavigation(): Promise<void> {
     if ((lifecycle as Lifecycle).phase === "idle") return;
   }
 
-  const nextRoomInput =
-    resolveExplicitRoom() ??
-    getDefaultRoom(
-      configuredOptions?.defaultRoomOptions ?? { includeSearch: false },
-    );
-  const newMainRoom = normalizeRoomId(getCurrentRoomHost(), nextRoomInput);
+  const newMainRoom = resolveCurrentRoomId();
   const mainRoomChanged = newMainRoom !== __currentRoomId;
 
   const cursorOptions = configuredOptions?.cursors;
@@ -1597,6 +1632,8 @@ async function runHandleNavigation(): Promise<void> {
     disconnectUsersPresenceTransport();
     transition({ type: "connect", room: newMainRoom });
     applyElementAwareness(new Map());
+    // Writes still waiting were meant for a room the page has already left.
+    pendingPageDataWrites.length = 0;
     // Re-init the doc for the new room: page AND element data are room-scoped,
     // and the doc is reused across rooms, so a fresh doc resets both to the new
     // room (like a page reload) without syncing a delete tombstone back to the
@@ -1610,6 +1647,7 @@ async function runHandleNavigation(): Promise<void> {
       onMessage,
     });
     __currentRoomId = newMainRoom;
+    roomSwitchUnfinished = true;
     connectUsersPresenceTransport(newMainRoom);
     buildElementAwarenessClient();
     // Retained handlers (still-mounted SPA/React elements) keep their
@@ -1642,12 +1680,11 @@ async function runHandleNavigation(): Promise<void> {
 
   markAllElementsAsLoading();
 
-  if (mainRoomChanged) {
-    await waitForMainProviderSync();
-    refreshPageDataChannels(getPageDataDeps());
-  }
-
-  if (mainRoomChanged) {
+  // Also waits when the page navigates within a room that is still loading.
+  if (!hasRoomSynced(lifecycle) && !(await waitForNavigatedRoom())) return;
+  if (roomSwitchUnfinished) {
+    roomSwitchUnfinished = false;
+    refreshPageData();
     reinitializeElements();
   } else {
     setupElements();
@@ -1687,7 +1724,9 @@ function initPlayHTML(options: InitOptions = {}) {
   }
 
   const existingPlayhtml = (window as any).playhtml;
-  if (existingPlayhtml) {
+  // A page may put this same instance on window before calling init(). Handing
+  // off to itself would wait on its own ready promise forever.
+  if (existingPlayhtml && existingPlayhtml !== playhtml) {
     if (isPromiseLike(existingPlayhtml.ready)) {
       transition({ type: "delegate" });
       readyPromise = existingPlayhtml.ready;
@@ -1728,11 +1767,6 @@ async function initPlayHTMLOnce() {
   const cursors = configuredOptions?.cursors ?? {};
   // The cursor client downloads while the main socket connects.
   const cursorModuleLoading = cursors.enabled ? loadCursorModule() : null;
-  const inputRoom =
-    resolveExplicitRoom() ??
-    getDefaultRoom(
-      configuredOptions?.defaultRoomOptions ?? { includeSearch: false },
-    );
   const onError = configuredOptions?.onError;
   // @ts-ignore
   window.playhtml = playhtml;
@@ -1743,7 +1777,7 @@ async function initPlayHTMLOnce() {
 
   // TODO: change to md5 hash if room ID length becomes problem / if some other analytic for telling who is connecting
   // TODO: We want to normalize here but we can't without losing data.
-  const room = normalizeRoomId(getCurrentRoomHost(), inputRoom);
+  const room = resolveCurrentRoomId();
 
   const partykitHost = getPartykitHost(host);
   __currentRoomId = room;
@@ -1835,10 +1869,15 @@ async function initPlayHTMLOnce() {
   // Mark all discovered playhtml elements as loading before sync
   markAllElementsAsLoading();
 
+  // Before the first sync, so navigating while the page loads switches rooms.
+  startNavigationTracking();
+
   await waitForMainProviderSync();
   console.log("[PLAYHTML]: Setting up elements... Time to have some fun");
 
   setupElements();
+  // Seed handlers from any peer state that arrived before elements bound.
+  elementAwarenessClient?.refresh();
 
   // Mark all elements as ready after sync completes and elements are set up
   markAllElementsAsReady();
@@ -2355,19 +2394,28 @@ function setupElementsFromDocument(reinitializeExisting: boolean): void {
       }),
     );
   }
+}
 
-  // The rest runs once per instance: the first setup wires navigation.
-  if (navigationController) {
-    return;
-  }
+/** The room the current URL and options resolve to. */
+function resolveCurrentRoomId(): string {
+  const roomInput =
+    resolveExplicitRoom() ??
+    getDefaultRoom(
+      configuredOptions?.defaultRoomOptions ?? { includeSearch: false },
+    );
+  return normalizeRoomId(getCurrentRoomHost(), roomInput);
+}
 
-  // Seed handlers from any peer state that arrived before elements bound.
-  elementAwarenessClient?.refresh();
-
-  navigationController = createNavigationController(async () => {
-    await runHandleNavigation();
-  });
+function startNavigationTracking(): void {
+  navigationController = createNavigationController(
+    runHandleNavigation,
+    handleQueuedNavigation,
+  );
   detachNavListeners = attachNavigationListeners(navigationController);
+  // The URL may have changed while init was still loading modules.
+  if (resolveCurrentRoomId() !== __currentRoomId) {
+    void navigationController.trigger();
+  }
 }
 
 function getPageDataDeps() {
@@ -2381,7 +2429,17 @@ function getPageDataDeps() {
     yObserverByKey,
     channelRefCounts: pageDataRefCounts,
     channelListeners: pageDataListeners,
+    channelDefaults: pageDataDefaults,
+    hasRoomSynced: () => hasRoomSynced(lifecycle),
+    pendingWrites: pendingPageDataWrites,
   };
+}
+
+/** Re-attaches open page-data channels to the room that just synced. */
+function refreshPageData(): void {
+  if (pageDataListeners.size === 0) return;
+  watchPlayMapReplacement();
+  refreshPageDataChannels(getPageDataDeps());
 }
 
 function createPageData<T>(name: string, defaultValue: T): PageDataChannel<T> {
@@ -2525,6 +2583,9 @@ export async function resetPlayHTML(): Promise<void> {
   eventHandlers.clear();
   pageDataRefCounts.clear();
   pageDataListeners.clear();
+  pageDataDefaults.clear();
+  pendingPageDataWrites.length = 0;
+  roomSwitchUnfinished = false;
   mainProviderSyncWaiters.clear();
   disconnectRegisteredElementObserver();
 
@@ -2789,6 +2850,7 @@ async function setupPlayElementForTag<T extends TagType | string>(
     return;
   }
 
+  const setupDoc = doc;
   let hashed = findHashedElementId(element);
   if (!element.id) {
     // TODO: better way for unique ID here? but actually having it reversible is a nice property
@@ -2818,6 +2880,9 @@ async function setupPlayElementForTag<T extends TagType | string>(
   const previousElementIds = hashed
     ? await getPreviousIdsForNewRecord(element, tag, hashed)
     : [];
+  // The room changed while the id was hashed. Its own setup pass covers this
+  // element; seeding data before that room syncs could replace its records.
+  if (doc !== setupDoc) return;
   const elementId = getIdForElement(element);
 
   if (!elementId) {

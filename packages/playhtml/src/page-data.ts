@@ -24,6 +24,11 @@ interface PageDataDeps {
   // Per-init-cycle tracking, scoped to avoid leaking across init() calls
   channelRefCounts: Map<string, number>;
   channelListeners: Map<string, Set<(data: any) => void>>;
+  // What a channel reads as in a room that has nothing saved for it.
+  channelDefaults: Map<string, unknown>;
+  hasRoomSynced: () => boolean;
+  // Writes made while a room loads, applied by refreshPageDataChannels.
+  pendingWrites: Array<() => void>;
 }
 
 function pageDataObserverKey(name: string): string {
@@ -53,8 +58,9 @@ function notifyPageDataListeners<T>(
 ): void {
   if (listeners.size === 0) return;
   const currentProxy = deps.getStorePlay()[PAGE_TAG]?.[name];
-  if (currentProxy === undefined) return;
-  const plain = cloneStoreValue(currentProxy) as T;
+  const plain = cloneStoreValue(
+    currentProxy === undefined ? deps.channelDefaults.get(name) : currentProxy,
+  ) as T;
   for (const cb of listeners) {
     safeInvoke(() => cb(plain), `page data "${name}" subscriber`);
   }
@@ -77,6 +83,10 @@ function yObserverByKeyGet(
   return deps.yObserverByKey.get(observerKey) as PageDataObserver | undefined;
 }
 
+// Channels with a notification queued. Kept per channel, not per observer, so
+// a write that also re-attaches the observer still notifies once.
+const scheduledNotifications = new WeakSet<object>();
+
 function attachPageDataObserver<T>(
   name: string,
   deps: PageDataDeps,
@@ -87,12 +97,11 @@ function attachPageDataObserver<T>(
   if (yObserverByKey.has(observerKey)) return;
   const currentValue = getStorePlay()[PAGE_TAG]?.[name];
   const yVal = getYjsValue(currentValue);
-  let scheduled = false;
   const notify = () => {
-    if (scheduled) return;
-    scheduled = true;
+    if (scheduledNotifications.has(listeners)) return;
+    scheduledNotifications.add(listeners);
     queueMicrotask(() => {
-      scheduled = false;
+      scheduledNotifications.delete(listeners);
       notifyPageDataListeners(name, deps, listeners);
     });
   };
@@ -148,14 +157,13 @@ export function rebindPageDataChannels(deps: PageDataDeps): void {
 }
 
 export function refreshPageDataChannels(deps: PageDataDeps): void {
-  const { channelListeners, getStorePlay } = deps;
-
-  for (const [name, listeners] of channelListeners) {
-    const currentProxy = getStorePlay()[PAGE_TAG]?.[name];
-    if (currentProxy === undefined) continue;
-
+  for (const [name, listeners] of deps.channelListeners) {
     attachPageDataObserver(name, deps, listeners);
     notifyPageDataListeners(name, deps, listeners);
+  }
+
+  for (const write of deps.pendingWrites.splice(0)) {
+    safeInvoke(write, "page data write");
   }
 }
 
@@ -166,7 +174,8 @@ export function createPageDataChannel<T>(
 ): PageDataChannel<T> {
   const {
     ensureProxy, getDoc, getStorePlay, proxyByTagAndId,
-    channelRefCounts, channelListeners,
+    channelRefCounts, channelListeners, channelDefaults, hasRoomSynced,
+    pendingWrites,
   } = deps;
   // Read live each use so we follow a room-change store/doc swap.
   const storePlay = () => getStorePlay();
@@ -179,6 +188,7 @@ export function createPageDataChannel<T>(
   // Set up shared listener set for this channel if it doesn't exist
   if (!channelListeners.has(name)) {
     channelListeners.set(name, new Set());
+    channelDefaults.set(name, defaultValue);
   }
   const listeners = channelListeners.get(name)!;
 
@@ -205,7 +215,7 @@ export function createPageDataChannel<T>(
 
   let destroyed = false;
 
-  return {
+  const channel: PageDataChannel<T> = {
     getData(): T {
       if (destroyed) throw new Error(`PageDataChannel "${name}" has been destroyed`);
       const value = storePlay()[PAGE_TAG]?.[name];
@@ -214,6 +224,14 @@ export function createPageDataChannel<T>(
 
     setData(data: PageDataSetter<T>): void {
       if (destroyed) throw new Error(`PageDataChannel "${name}" has been destroyed`);
+      // A page-data map created before the room's own has arrived can win the
+      // merge and discard every channel saved there, so hold the write.
+      if (!hasRoomSynced()) {
+        pendingWrites.push(() => {
+          if (!destroyed) channel.setData(data);
+        });
+        return;
+      }
       // Read the live value, not a cached proxy: another client creating this
       // channel at the same moment can replace the value in a merge.
       // If it's gone (e.g. a room change cleared page-data out from under this
@@ -284,6 +302,7 @@ export function createPageDataChannel<T>(
       if (remaining <= 0) {
         channelRefCounts.delete(name);
         channelListeners.delete(name);
+        channelDefaults.delete(name);
 
         detachPageDataObserver(name, deps);
 
@@ -294,4 +313,5 @@ export function createPageDataChannel<T>(
       }
     },
   };
+  return channel;
 }

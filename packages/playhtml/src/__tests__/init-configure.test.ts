@@ -38,9 +38,13 @@ describe("playhtml configure() + init()", () => {
     await playhtml.init({ onError });
 
     const [provider] = (globalThis as any).PLAYHTML_TEST_PROVIDERS;
-    provider.emit("error", new Error("connection failed"));
-
+    provider.emit("connection-error", new Event("error"));
+    provider.emit("connection-error", new Event("error"));
     expect(onError).toHaveBeenCalledOnce();
+
+    provider.emit("status", { status: "connected" });
+    provider.emit("connection-error", new Event("error"));
+    expect(onError).toHaveBeenCalledTimes(2);
   });
 
   it("binds extraCapabilities through the reusable capability path", async () => {
