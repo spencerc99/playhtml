@@ -27,6 +27,7 @@ import {
 import {
   RISO_COLORS,
   TRAIL_TIME_THRESHOLD,
+  timeBoundsOf,
   getColorForParticipant,
   getColorForEvent,
   eventMatchesAnyFilter,
@@ -499,9 +500,9 @@ export function useCursorTrails(
       };
     }
 
-    const allTimes = trails.flatMap((t) => [t.startTime, t.endTime]);
-    const min = Math.min(...allTimes);
-    const max = Math.max(...allTimes);
+    const { min, max } = timeBoundsOf(
+      trails.flatMap((t) => [t.startTime, t.endTime]),
+    );
     const dataDuration = max - min;
 
     // How long each trail takes to draw: its captured duration, stretched when

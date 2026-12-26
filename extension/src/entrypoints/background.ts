@@ -1372,15 +1372,24 @@ export default defineBackground(() => {
       return true
     }
 
-    if (message.type === 'GET_ALL_EVENTS') {
-      const options = (message.options || {}) as QueryOptions
+    if (message.type === 'GET_EVENT_PAGE') {
       store
-        .getAllEvents(options)
-        .then(hydrateCursorColor)
-        .then((events) => reply({ success: true, events }))
+        .queryEventPage(
+          message.eventType as CollectionEventType,
+          message.limit,
+          message.cursor,
+          message.range,
+        )
+        .then(async ({ events, nextCursor }) =>
+          reply({
+            success: true,
+            events: await hydrateCursorColor(events),
+            nextCursor,
+          }),
+        )
         .catch((e) => {
-          console.error('[Background] GET_ALL_EVENTS error:', e)
-          reply({ success: false, events: [] })
+          console.error('[Background] GET_EVENT_PAGE error:', e)
+          reply({ success: false })
         })
       return true
     }

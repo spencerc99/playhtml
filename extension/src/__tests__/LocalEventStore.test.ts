@@ -1791,6 +1791,32 @@ describe("LocalEventStore pending uploads", () => {
     },
   );
 
+  it("ends a page early when its events are too heavy for one message", async () => {
+    const store = createStore();
+    const icon = `data:image/png;base64,${"A".repeat(3 * 1024 * 1024)}`;
+    await store.addEvents(
+      Array.from({ length: 5 }, (_, i) => ({
+        ...event(`heavy-${i}`, "navigation"),
+        ts: 1_000 + i,
+        data: { event: "focus", favicon_url: icon },
+      })) as CollectionEvent[],
+    );
+
+    const pages: string[][] = [];
+    let cursor: { ts: number; id: string } | undefined;
+    do {
+      const page = await store.queryEventPage("navigation", 1_000, cursor);
+      pages.push(page.events.map(({ id }) => id));
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor);
+
+    expect(pages).toEqual([
+      ["heavy-4", "heavy-3"],
+      ["heavy-2", "heavy-1"],
+      ["heavy-0"],
+    ]);
+  });
+
   it("pages only the events inside a time range", async () => {
     const store = createStore();
     await store.addEvents([

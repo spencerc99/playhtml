@@ -12,6 +12,7 @@ import {
 import {
   getColorForEvent,
   eventMatchesAnyFilter,
+  timeBoundsOf,
   type FilterChip,
 } from "../utils/eventUtils";
 import { groupTypingEvents } from "../utils/typingEventGroups";
@@ -186,11 +187,7 @@ export function useKeyboardTyping(
       return { min: 0, max: 0 };
     }
 
-    const timestamps = keyboardEvents.map((e) => e.ts);
-    return {
-      min: Math.min(...timestamps),
-      max: Math.max(...timestamps),
-    };
+    return timeBoundsOf(keyboardEvents.map((e) => e.ts));
   }, [keyboardEvents]);
 
   // Build the typing schedule. Mirrors the cursor-trail approach in
