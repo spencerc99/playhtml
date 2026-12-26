@@ -6,6 +6,10 @@ import { YServer } from "y-partyserver";
 import { syncedStore, getYjsValue } from "@syncedstore/core";
 import { deepReplaceIntoProxy } from "@playhtml/common";
 import { env } from "cloudflare:workers";
+import {
+  getDocumentsTableError,
+  parseDocumentsTable,
+} from "./documentsTable";
 import { Buffer } from "node:buffer";
 import * as Y from "yjs";
 import { supabase } from "./db";
@@ -157,6 +161,12 @@ type PartyServerConnectionState = Record<string, unknown> & {
   [CONNECTION_OPENED_AT_STATE_KEY]?: number;
 };
 
+// A stored document copy, with the protocol version its database row has now.
+type CopiedDocumentRow = {
+  document: string;
+  protocol_version: number | null;
+};
+
 type CompactedDocument = {
   base64: string;
   sourceBase64: string;
@@ -180,6 +190,7 @@ type PersistLiveDocumentOptions = {
 type RoomState =
   | "quarantined"
   | "loading"
+  | "migrated-read-only"
   | "transient"
   | "save-paused"
   | "ready";
@@ -288,6 +299,7 @@ export class PartyServer extends YServer {
   private realtimeSyncStarted = false;
   private broadcastCoalescer: BroadcastCoalescer | null = null;
   private documentLoadCompleted = false;
+  private migratedReadOnly = false;
 
   // Pending bridge flush timer — batches bridge fan-out across rapid updates
   private bridgeFlushTimer: ReturnType<typeof setTimeout> | null = null;
@@ -716,6 +728,7 @@ export class PartyServer extends YServer {
   private roomState(): RoomState {
     if (this.circuitBreaker.isQuarantined()) return "quarantined";
     if (!this.documentLoadCompleted) return "loading";
+    if (this.migratedReadOnly) return "migrated-read-only";
     if (!this.isPersistenceAvailable()) return "transient";
     if (this.documentMaintenanceInProgress) return "save-paused";
     return "ready";
@@ -750,6 +763,20 @@ export class PartyServer extends YServer {
   getSharedDataWriteUnavailableResponse(): Response | null {
     const state = this.roomState();
     if (state === "ready") return null;
+    if (state === "migrated-read-only") {
+      return new Response(
+        JSON.stringify({
+          error: "room_migrated_to_protocol_v2",
+          message:
+            "This room migrated to protocol v2; the v1 server is read-only and refuses admin writes.",
+          roomId: this.name,
+        }),
+        {
+          status: 409,
+          headers: { "content-type": "application/json" },
+        }
+      );
+    }
     if (this.persistenceMode.kind === "transient") {
       return createPersistenceUnavailableResponse({
         ...this.persistenceMode,
@@ -946,7 +973,7 @@ export class PartyServer extends YServer {
 
   private async getPersistedDocumentBase64(): Promise<string | null> {
     const { data, error } = await supabase
-      .from("documents")
+      .from(parseDocumentsTable(env.DOCUMENTS_TABLE))
       .select("document")
       .eq("name", this.name)
       .maybeSingle();
@@ -969,7 +996,7 @@ export class PartyServer extends YServer {
     this.assertDocumentSaveAllowed(options);
 
     const { data, error } = await supabase
-      .from("documents")
+      .from(parseDocumentsTable(env.DOCUMENTS_TABLE))
       .upsert(
         {
           name: this.name,
@@ -1008,7 +1035,7 @@ export class PartyServer extends YServer {
 
   // An error or a slow answer only means the document gets downloaded. It must
   // not use up the download's own time and retries.
-  private async findCurrentDocumentCopy(): Promise<string | null> {
+  private async findCurrentDocumentCopy(): Promise<CopiedDocumentRow | null> {
     const timeoutMs = this.getDocumentCopyLookupTimeoutMs();
     try {
       return await withTimeout(
@@ -1027,25 +1054,31 @@ export class PartyServer extends YServer {
   }
 
   // Returns the stored copy when the database still has the version it was made
-  // from, and null when the document has to be downloaded.
+  // from, and null when the document has to be downloaded. The row's protocol
+  // version comes along, because a copy says nothing about which protocol owns
+  // the room.
   private async readCurrentDocumentCopy(
     signal: AbortSignal
-  ): Promise<string | null> {
+  ): Promise<CopiedDocumentRow | null> {
     const copy = new RoomDocumentCopy(this.ctx.storage);
     const version = await copy.getVersion();
     if (version === null) return null;
 
     const [row, documentBase64] = await Promise.all([
       supabase
-        .from("documents")
-        .select(DOCUMENT_VERSION_COLUMN)
+        .from(parseDocumentsTable(env.DOCUMENTS_TABLE))
+        .select(`${DOCUMENT_VERSION_COLUMN}, protocol_version`)
         .eq("name", this.name)
         .abortSignal(signal)
         .maybeSingle(),
       copy.read(),
     ]);
     if (row.error) throw new Error(row.error.message);
-    return row.data?.version === version ? documentBase64 : null;
+    if (row.data?.version !== version || documentBase64 === null) return null;
+    return {
+      document: documentBase64,
+      protocol_version: row.data.protocol_version,
+    };
   }
 
   private assertDocumentSaveAllowed(options: SaveDocumentOptions): void {
@@ -1056,9 +1089,10 @@ export class PartyServer extends YServer {
       this.circuitBreaker.assertNotQuarantined("persist document");
     }
     const stateAllowsSave =
-      operation === "quarantine-repair" ||
-      state === "ready" ||
-      (operation === "reset" && state === "save-paused");
+      !this.migratedReadOnly &&
+      (operation === "quarantine-repair" ||
+        state === "ready" ||
+        (operation === "reset" && state === "save-paused"));
     if (!stateAllowsSave) {
       throw new Error(
         `Cannot persist document while room state is ${state} (operation=${operation})`
@@ -2377,6 +2411,7 @@ export class PartyServer extends YServer {
    */
   override async onLoad(): Promise<void> {
     this.documentLoadCompleted = false;
+    this.migratedReadOnly = false;
     await this.circuitBreaker.loadStoredQuarantine();
     if (this.circuitBreaker.isQuarantined()) {
       await this.circuitBreaker.enterQuarantineRuntimeState();
@@ -2411,8 +2446,8 @@ export class PartyServer extends YServer {
           const attemptStartedAt = Date.now();
           successfulAttempt = attempt;
           const queryResult = await supabase
-            .from("documents")
-            .select(`document, ${DOCUMENT_VERSION_COLUMN}`)
+            .from(parseDocumentsTable(env.DOCUMENTS_TABLE))
+            .select(`document, protocol_version, ${DOCUMENT_VERSION_COLUMN}`)
             .eq("name", this.name)
             .abortSignal(signal)
             .maybeSingle();
@@ -2444,7 +2479,7 @@ export class PartyServer extends YServer {
       });
     const result =
       copiedDocument !== null
-        ? { data: { document: copiedDocument } }
+        ? { data: copiedDocument }
         : await downloadDocument();
 
     if (result === null) {
@@ -2478,6 +2513,13 @@ export class PartyServer extends YServer {
     }
 
     if (result.data) {
+      if (result.data.protocol_version === 2) {
+        this.migratedReadOnly = true;
+        console.log(
+          `[PartyServer] Room migrated to protocol v2, v1 serving read-only: room=${this.name}.`
+        );
+      }
+
       // Size is reported, never enforced. Hydration is one copy of the document
       // and succeeds well past this threshold; it is compaction that multiplies
       // memory, so that is where the hard ceiling lives.
@@ -3344,7 +3386,7 @@ export class PartyServer extends YServer {
           `[Hard Reset] Live doc is empty, falling back to database...`
         );
         const { data: dbRow, error: dbError } = await supabase
-          .from("documents")
+          .from(parseDocumentsTable(env.DOCUMENTS_TABLE))
           .select("document")
           .eq("name", roomId)
           .maybeSingle();
@@ -3803,6 +3845,18 @@ export default {
         quarantineControl: workerEnv.QUARANTINE_CONTROL,
       });
       if (quarantineResponse) return quarantineResponse;
+
+      // Staging and production share one Supabase project. Refuse to serve
+      // rooms if this deployment is pointed at the wrong table. Quarantine
+      // control above stays reachable: it never touches room documents.
+      const documentsTableError = getDocumentsTableError(
+        new URL(request.url).hostname,
+        workerEnv.DOCUMENTS_TABLE
+      );
+      if (documentsTableError) {
+        console.error(`[PartyServer] ${documentsTableError}`);
+        return new Response(documentsTableError, { status: 500 });
+      }
 
       const rateLimitResponse = await checkEdgeRateLimit(
         request,

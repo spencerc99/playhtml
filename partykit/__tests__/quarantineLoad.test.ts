@@ -50,6 +50,7 @@ const ADMIN_TOKEN = "test-admin-token";
 const ADMIN_AUTH_HEADERS = { Authorization: `Bearer ${ADMIN_TOKEN}` };
 
 const workerEnv: Record<string, unknown> = {
+  DOCUMENTS_TABLE: "documents",
   QUARANTINE_CONTROL: quarantineKvStub,
   SUPABASE_LOAD_ATTEMPTS: "3",
   SUPABASE_LOAD_RETRY_DELAY_MS: "1",
@@ -66,10 +67,14 @@ mock.module("cloudflare:workers", () => ({
 
 // A single mutable row stands in for the room's `documents` record. Tests assert
 // against `persistedRow.document` to prove risky paths never overwrite real data.
-type PersistedRow = { document: string | null };
+type PersistedRow = {
+  document: string | null;
+  protocol_version: number | null;
+};
 // Like Postgres, gives the row a new version whenever anything writes it.
 let rowVersion = 1;
 let persistedDocument: string | null = null;
+let persistedProtocolVersion: number | null = null;
 const persistedRow: PersistedRow = {
   get document() {
     return persistedDocument;
@@ -77,6 +82,13 @@ const persistedRow: PersistedRow = {
   set document(document) {
     rowVersion += 1;
     persistedDocument = document;
+  },
+  get protocol_version() {
+    return persistedProtocolVersion;
+  },
+  set protocol_version(protocolVersion) {
+    rowVersion += 1;
+    persistedProtocolVersion = protocolVersion;
   },
 };
 let upsertCalls: Array<{ name: string; document: string }> = [];
@@ -106,8 +118,15 @@ function createDocumentRead(columns: string) {
         persistedRow.document === null
           ? null
           : readsDocument
-            ? { document: persistedRow.document, version: String(rowVersion) }
-            : { version: String(rowVersion) },
+            ? {
+                document: persistedRow.document,
+                protocol_version: persistedRow.protocol_version,
+                version: String(rowVersion),
+              }
+            : {
+                protocol_version: persistedRow.protocol_version,
+                version: String(rowVersion),
+              },
       error: null,
     };
   };
@@ -196,6 +215,7 @@ function buildRoom(storage: FakeStorage, name: string, doc?: Y.Doc) {
     persistenceMode: { value: { kind: "available" }, writable: true },
     realtimeSyncStarted: { value: true, writable: true },
     documentLoadCompleted: { value: false, writable: true },
+    migratedReadOnly: { value: false, writable: true },
     documentMaintenanceInProgress: { value: false, writable: true },
     committedSnapshotAwaitingLoad: { value: false, writable: true },
     documentWriteTail: { value: Promise.resolve(), writable: true },
@@ -339,6 +359,7 @@ const COMPACT_LETHAL_DOCUMENT = encodeDoc(COMPACT_LETHAL_DOC);
 
 beforeEach(() => {
   persistedRow.document = null;
+  persistedRow.protocol_version = null;
   upsertCalls = [];
   upsertError = null;
   beforeUpsert = null;
@@ -593,6 +614,113 @@ describe("admin mutations use the authoritative live document", () => {
 });
 
 describe("hydration write guards", () => {
+  test("a protocol v2 room hydrates its v1 document and serves it read-only", async () => {
+    persistedRow.document = SMALL_DOCUMENT;
+    persistedRow.protocol_version = 2;
+    const { room } = createRoom();
+    const logs: string[] = [];
+    const originalLog = console.log;
+    console.log = (message: unknown) => logs.push(String(message));
+
+    try {
+      await startRoom(room);
+    } finally {
+      console.log = originalLog;
+    }
+
+    expect(room.document.getMap("play").get("greeting")).toBe("hello");
+    expect(room.roomState()).toBe("migrated-read-only");
+    expect(room.isReadOnly({})).toBe(true);
+    expect(logs).toContain(
+      "[PartyServer] Room migrated to protocol v2, v1 serving read-only: room=example-room."
+    );
+  });
+
+  test("a protocol v2 room skips autosave and automatic compaction", async () => {
+    persistedRow.document = SMALL_DOCUMENT;
+    persistedRow.protocol_version = 2;
+    const { room } = createRoom();
+    const originalLog = console.log;
+    const originalWarn = console.warn;
+    console.log = () => {};
+    console.warn = () => {};
+
+    try {
+      await startRoom(room);
+      await room.onSave();
+    } finally {
+      console.log = originalLog;
+      console.warn = originalWarn;
+    }
+
+    let compactionCalls = 0;
+    room.runAutomaticCompaction = async () => {
+      compactionCalls += 1;
+    };
+    await room.compactEmptyRoomDocument();
+
+    expect(compactionCalls).toBe(0);
+    expect(upsertCalls).toEqual([]);
+    expect(persistedRow.document).toBe(SMALL_DOCUMENT);
+  });
+
+  test("a protocol v2 room refuses admin mutations as migrated", async () => {
+    persistedRow.document = SMALL_DOCUMENT;
+    persistedRow.protocol_version = 2;
+    const { room } = createRoom();
+    const originalLog = console.log;
+    console.log = () => {};
+
+    try {
+      await startRoom(room);
+    } finally {
+      console.log = originalLog;
+    }
+
+    const response = await room.onRequest(
+      new Request(
+        `https://example.com/parties/main/example-room/admin/force-save-live?token=${ADMIN_TOKEN}`,
+        { method: "POST" }
+      )
+    );
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error: "room_migrated_to_protocol_v2",
+      message:
+        "This room migrated to protocol v2; the v1 server is read-only and refuses admin writes.",
+      roomId: "example-room",
+    });
+    await expect(
+      room.saveDocumentBase64Now("overwrite-me", {
+        operation: "quarantine-repair",
+      })
+    ).rejects.toThrow(/room state is migrated-read-only/);
+    expect(upsertCalls).toEqual([]);
+    expect(persistedRow.document).toBe(SMALL_DOCUMENT);
+  });
+
+  test("an unstamped room hydrates and remains writable", async () => {
+    persistedRow.document = SMALL_DOCUMENT;
+    const { room } = createRoom();
+
+    await startRoom(room);
+
+    expect(room.document.getMap("play").get("greeting")).toBe("hello");
+    expect(room.roomState()).toBe("ready");
+    expect(room.isReadOnly({})).toBe(false);
+
+    const originalLog = console.log;
+    console.log = () => {};
+    try {
+      await room.onSave();
+    } finally {
+      console.log = originalLog;
+    }
+
+    expect(upsertCalls).toHaveLength(1);
+  });
+
   test("room state has one precedence order for every write guard", async () => {
     const { room } = createRoom();
 
@@ -3617,6 +3745,29 @@ describe("waking from the stored document copy", () => {
     expect(documentReadCount).toBe(0);
     expect(versionReadCount).toBe(1);
     expect(docToJson(woken.document)).toEqual(docToJson(room.document));
+  });
+
+  test("a protocol v2 room woken from its copy is still read-only", async () => {
+    const logs: string[] = [];
+    const originalLog = console.log;
+    console.log = (message: unknown) => logs.push(String(message));
+
+    try {
+      persistedRow.protocol_version = 2;
+      const { storage } = await openedRoom();
+      const woken = restartRoom(storage);
+      await startRoom(woken);
+
+      expect(documentReadCount).toBe(0);
+      expect(versionReadCount).toBe(1);
+      expect(woken.roomState()).toBe("migrated-read-only");
+    } finally {
+      console.log = originalLog;
+    }
+
+    const migratedLog =
+      "[PartyServer] Room migrated to protocol v2, v1 serving read-only: room=example-room.";
+    expect(logs).toEqual([migratedLog, migratedLog]);
   });
 
   test("a wake after a save sees the saved edit", async () => {
