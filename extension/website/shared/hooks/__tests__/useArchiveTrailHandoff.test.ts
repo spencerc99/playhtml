@@ -35,7 +35,7 @@ function trailState(id: string, startOffsetMs: number): TrailState {
 }
 
 describe("archive trail handoff", () => {
-  it("keeps the latest trails as already-dimmed completed paths", () => {
+  it("keeps the latest trails, finished as long ago as they really were", () => {
     const residue = createCompletedTrailResidue(
       [
         trailState("latest", 300),
@@ -48,7 +48,7 @@ describe("archive trail handoff", () => {
 
     expect(residue.map(({ trail }) => trail.id)).toEqual(["middle", "latest"]);
     expect(residue.map(({ startOffsetMs }) => startOffsetMs)).toEqual([
-      -3100, -3100,
+      -2800, -2700,
     ]);
   });
 

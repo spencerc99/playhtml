@@ -3,17 +3,13 @@
 
 import type { TrailState } from "../types";
 import type { TrailRenderer } from "../styles/trailRenderers";
-import {
-  COMPLETED_OPACITY,
-  RESTING_OPACITY,
-} from "../components/trailPrimitives";
+import { COMPLETED_OPACITY } from "../components/trailPrimitives";
 import { getPacedDrawDuration } from "../utils/trailAnimation";
-import type { InkCanvas, InkCursor } from "./InkCanvas";
+import type { InkCanvas, InkCursor, StrokeState } from "./InkCanvas";
 import { curvePointAt } from "./inkGeometry";
 import {
   inkRipple,
-  isNoticeableChange,
-  restingOpacityFor,
+  splitStroke,
   type InkPlaybackSettings,
 } from "./inkPlayback";
 
@@ -22,9 +18,9 @@ import {
  * keeps a solid line. */
 export const SETTLE_MS = 8000;
 const DIM_FADE_MS = 1200;
-/** A finished stroke stays half visible for a while, so the page shows who was
- * here lately, then sinks to the resting ink. On a busy page the newest ones
- * push the older ones out sooner. */
+/** When finished strokes end up fainter than COMPLETED_OPACITY, they stay at that
+ * for a while, so the page shows who was here lately, then sink the rest of the
+ * way. On a busy page the newest ones push the older ones out sooner. */
 const RECENT_MS = 60_000;
 const MAX_RECENT = 60;
 const SINK_MS = 8000;
@@ -41,12 +37,14 @@ const TAPER_MS = 400;
 /** One stretch of a person's trail. Coming back after a rest starts another. */
 interface Segment {
   slot: number;
+  /** Place among all strokes, by when each started. */
+  order: number;
   /** Varied points of the trail this stretch covers. */
   from: number;
   to: number;
   settledAt: number | null;
   sinksAt: number;
-  /** How far it has sunk toward the resting ink, 0 to 1. */
+  /** How far it has sunk to its lasting opacity, 0 to 1. */
   sunk: number;
 }
 
@@ -88,11 +86,12 @@ interface LiveFrameOptions {
 export function settledOpacity(
   sinceSettled: number,
   sunk: number,
-  resting: number,
+  lasting: number,
 ): number {
   const dimmed = Math.min(1, Math.max(0, sinceSettled / DIM_FADE_MS));
-  const recent = 1 - (1 - COMPLETED_OPACITY) * dimmed;
-  return recent + (resting - recent) * sunk;
+  const recent = Math.max(COMPLETED_OPACITY, lasting);
+  const opacity = 1 - (1 - recent) * dimmed;
+  return opacity + (lasting - opacity) * sunk;
 }
 
 export class InkLivePlayback {
@@ -103,10 +102,11 @@ export class InkLivePlayback {
   private inked = new Map<string, number>();
   /** Finished stretches that haven't begun to sink, oldest first. */
   private recent: Segment[] = [];
-  private restingOpacity = RESTING_OPACITY;
-  private restedInk = 0;
-  private pageArea = 0;
+  private readonly under: { slot: number; at: number; state: StrokeState }[] = [];
+  private readonly over: { slot: number; at: number; state: StrokeState }[] = [];
   private strokesStarted = 0;
+  /** Stretches done sinking, to hand over as ink this frame. */
+  private readonly sunk: Segment[] = [];
   /** How many strokes last frame were sinking, or done and waiting for more. */
   private sinking = 0;
   private waiting = 0;
@@ -117,6 +117,8 @@ export class InkLivePlayback {
     private readonly ink: InkCanvas,
     private renderer: TrailRenderer,
     private settings: InkPlaybackSettings,
+    /** Opacity finished trails keep for good. */
+    private finishedOpacity = COMPLETED_OPACITY,
   ) {
     this.applyRippleStyle();
     this.applyStrokeStyle();
@@ -155,7 +157,6 @@ export class InkLivePlayback {
     this.settings = settings;
     this.applyRippleStyle();
     if (recolored || settings.strokeWidth !== before.strokeWidth) {
-      this.restedInk *= settings.strokeWidth / before.strokeWidth;
       this.applyStrokeStyle();
     }
     if (settings.trailOpacity !== before.trailOpacity) {
@@ -166,20 +167,22 @@ export class InkLivePlayback {
   }
 
   /** The page changed size, and the ink left on it has to follow. */
-  stretch(scaleX: number, scaleY: number, pageArea: number): void {
+  stretch(scaleX: number, scaleY: number): void {
     this.ink.stretch(scaleX, scaleY);
-    this.restedInk *= Math.sqrt(scaleX * scaleY);
-    this.pageArea = pageArea;
   }
 
-  setPageArea(pageArea: number): void {
-    this.pageArea = pageArea;
+  setFinishedOpacity(opacity: number): void {
+    if (opacity === this.finishedOpacity) return;
+    this.ink.scaleRested(opacity / this.finishedOpacity);
+    this.finishedOpacity = opacity;
   }
 
   /** Draws one frame. Returns the trails whose data is no longer needed. */
   frame({ clockMs, showClicks, onClick }: LiveFrameOptions): string[] {
-    const { trailOpacity } = this.settings;
     const finished: string[] = [];
+    this.under.length = 0;
+    this.over.length = 0;
+    this.sunk.length = 0;
     this.heads.length = 0;
     this.cursors.length = 0;
     const sinkMs = hurried(SINK_MS, MIN_SINK_MS, this.sinking);
@@ -201,15 +204,16 @@ export class InkLivePlayback {
       }
     }
 
-    if (finished.length > 0 && this.pageArea > 0) {
-      const next = restingOpacityFor(
-        this.restedInk / this.pageArea,
-        trailOpacity,
-      );
-      if (isNoticeableChange(this.restingOpacity, next)) {
-        this.ink.scaleRested(next / this.restingOpacity);
-        this.restingOpacity = next;
-      }
+    // Finished strokes lie in the order they finished, like the ink they turn
+    // into, and the ones above them in the order they started.
+    const lasting = this.finishedOpacity * this.settings.trailOpacity;
+    this.sunk.sort((a, b) => a.settledAt! - b.settledAt!);
+    for (const { slot } of this.sunk) this.ink.rest(slot, lasting, true);
+    this.under.sort((a, b) => a.at - b.at);
+    for (const { slot, state } of this.under) this.ink.drawStroke(slot, state);
+    this.over.sort((a, b) => a.at - b.at);
+    for (const { slot, state } of this.over) {
+      this.ink.drawActiveStroke(slot, state);
     }
     return finished;
   }
@@ -238,12 +242,11 @@ export class InkLivePlayback {
 
   private addSegment(entry: LiveEntry, from: number): void {
     const { trail, variedPoints } = entry.trail;
-    const tone = {
-      color: trail.color,
-      variant: 1 + ((this.strokesStarted++ * 7 + 3) % 5),
-    };
+    const order = this.strokesStarted++;
+    const tone = { color: trail.color, variant: 1 + ((order * 7 + 3) % 5) };
     entry.segments.push({
       slot: this.ink.addStroke(variedPoints.slice(from), tone, from > 0),
+      order,
       from,
       to: variedPoints.length - 1,
       settledAt: null,
@@ -313,7 +316,9 @@ export class InkLivePlayback {
 
   private settle(segment: Segment, clockMs: number): void {
     segment.settledAt = clockMs;
-    segment.sinksAt = clockMs + RECENT_MS;
+    segment.sinksAt =
+      clockMs +
+      (this.finishedOpacity < COMPLETED_OPACITY ? RECENT_MS : DIM_FADE_MS);
     this.recent = this.recent.filter(({ sinksAt }) => sinksAt > clockMs);
     this.recent.push(segment);
     if (this.recent.length > MAX_RECENT) this.recent.shift()!.sinksAt = clockMs;
@@ -326,34 +331,47 @@ export class InkLivePlayback {
   ): void {
     const { trailOpacity } = this.settings;
     const last = entry.trail.variedPoints.length - 1;
-    const resting = this.restingOpacity;
+    const lasting = this.finishedOpacity;
     entry.segments = entry.segments.filter((segment) => {
       const { slot, from, to, settledAt } = segment;
       if (settledAt === null) {
         if (entry.progress >= 1) this.waiting++;
-        this.ink.drawActiveStroke(slot, {
-          to: Math.min(1, (entry.progress * last - from) / (to - from)),
-          opacity: trailOpacity,
-          endTaper: 0,
+        this.over.push({
+          slot,
+          at: segment.order,
+          state: {
+            to: Math.min(1, (entry.progress * last - from) / (to - from)),
+            opacity: trailOpacity,
+          },
         });
         return true;
       }
       if (clockMs > segment.sinksAt) {
-        segment.sunk += sinkStep;
+        segment.sunk += lasting < COMPLETED_OPACITY ? sinkStep : 1;
         this.sinking++;
       }
       if (segment.sunk >= 1) {
-        this.ink.rest(slot, resting * trailOpacity, true);
-        this.restedInk += this.ink.strokeArea(slot);
+        this.sunk.push(segment);
         return false;
       }
       const since = clockMs - settledAt;
-      this.ink.drawStroke(slot, {
-        to: 1,
-        opacity:
-          settledOpacity(since, segment.sunk, resting) * trailOpacity,
-        endTaper: Math.min(1, since / TAPER_MS),
+      const share = splitStroke(
+        settledOpacity(since, segment.sunk, lasting) * trailOpacity,
+        since / DIM_FADE_MS,
+      );
+      const shape = { to: 1, endTaper: Math.min(1, since / TAPER_MS) };
+      this.under.push({
+        slot,
+        at: settledAt,
+        state: { ...shape, opacity: share.under },
       });
+      if (share.over > 0) {
+        this.over.push({
+          slot,
+          at: segment.order,
+          state: { ...shape, opacity: share.over },
+        });
+      }
       return true;
     });
   }
@@ -395,7 +413,6 @@ export class InkLivePlayback {
             holdDuration: click.duration,
           },
           this.settings,
-          this.restingOpacity,
         ),
         clockMs,
       );

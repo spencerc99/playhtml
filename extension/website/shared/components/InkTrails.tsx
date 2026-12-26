@@ -14,6 +14,8 @@ import { AnimatedTrails, type AnimatedTrailsProps } from "./AnimatedTrails";
 export interface InkTrailsProps extends AnimatedTrailsProps, InkProps {
   /** Every trail is on the page from the start, and the loop plays over them. */
   startDrawn?: boolean;
+  /** Opacity finished trails keep for good. COMPLETED_OPACITY by default. */
+  finishedOpacity?: number;
 }
 
 export const InkTrails: React.FC<InkTrailsProps> = memo((props) => {
@@ -24,6 +26,7 @@ export const InkTrails: React.FC<InkTrailsProps> = memo((props) => {
       getView: _view,
       allowSoftware: _allow,
       startDrawn: _drawn,
+      finishedOpacity: _finished,
       ...rest
     } = props;
     return <AnimatedTrails {...rest} />;
@@ -36,6 +39,7 @@ function GpuTrails(props: InkTrailsProps & { onUnavailable: () => void }) {
     trailStates,
     timeRange,
     windowSize = 50,
+    finishedOpacity,
     cinematic = null,
     cinematicNextSignal = 0,
     allowSoftware = false,
@@ -75,16 +79,23 @@ function GpuTrails(props: InkTrailsProps & { onUnavailable: () => void }) {
   useEffect(() => {
     const playback = playbackRef.current;
     if (!playback || !inkRef.current) return;
-    playback.setTrails(trailStates, windowSize, timeRange.duration);
+    const startAtMs = playback.position;
+    const carriesOn = playback.setTrails(trailStates, {
+      loopMs: timeRange.duration,
+      finishedOpacity,
+      windowSize,
+    });
     if (trailStates.length === 0) {
       inkRef.current.render({ view: viewRef.current }, performance.now());
       return;
     }
-    latest.current.soundEngine?.reset();
-    latest.current.trailPositions?.clear();
+    if (!carriesOn) {
+      latest.current.soundEngine?.reset();
+      latest.current.trailPositions?.clear();
+    }
 
-    if (latest.current.startDrawn) playback.showAll();
-    let played = false;
+    if (latest.current.startDrawn) playback.showAll(carriesOn);
+    let played = carriesOn;
     let frozenAt = 0;
     const soundFrames: TrailSoundFrame[] = [];
 
@@ -168,6 +179,7 @@ function GpuTrails(props: InkTrailsProps & { onUnavailable: () => void }) {
 
     return startPlaybackLoop({
       loopMs: timeRange.duration,
+      startAtMs: carriesOn ? startAtMs : 0,
       // Frozen holds the page exactly as it stands, still following scroll.
       getSpeed: () =>
         latest.current.frozen ? 0 : latest.current.settings.animationSpeed,
@@ -182,7 +194,7 @@ function GpuTrails(props: InkTrailsProps & { onUnavailable: () => void }) {
       },
       onFrame: draw,
     });
-  }, [trailStates, timeRange.duration, windowSize]);
+  }, [trailStates, timeRange.duration, windowSize, finishedOpacity]);
 
   return (
     <div

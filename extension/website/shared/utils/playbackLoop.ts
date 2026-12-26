@@ -21,6 +21,8 @@ export interface PlaybackFrame {
 
 export interface PlaybackLoopOptions {
   loopMs: number;
+  /** Where in the loop to start. */
+  startAtMs?: number;
   /** Read every frame, so speed can change mid-playback without a jump. */
   getSpeed: () => number;
   /**
@@ -32,9 +34,10 @@ export interface PlaybackLoopOptions {
   onFrame: (frame: PlaybackFrame) => void;
 }
 
-/** Starts playback from the top. Returns a function that stops it. */
+/** Starts playback. Returns a function that stops it. */
 export function startPlaybackLoop({
   loopMs,
+  startAtMs = 0,
   getSpeed,
   getSharedElapsedMs,
   onFrame,
@@ -42,8 +45,8 @@ export function startPlaybackLoop({
   let frame: number | undefined;
   let timer: number | undefined;
   let lastTimestamp: number | null = null;
-  let localElapsedMs = 0;
-  let previousLoopedMs = 0;
+  let localElapsedMs = startAtMs;
+  let previousLoopedMs = startAtMs;
 
   const cancel = () => {
     if (frame !== undefined) cancelAnimationFrame(frame);

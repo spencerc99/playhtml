@@ -135,7 +135,6 @@ interface Slot {
   tone: InkTone;
   style: InkStyle;
   bluntStart: boolean;
-  length: number;
   bounds: Rect;
 }
 
@@ -386,12 +385,6 @@ export class InkCanvas {
     return slot;
   }
 
-  /** Page px a stroke covers with ink. */
-  strokeArea(slot: number): number {
-    const stroke = this.slots[slot];
-    return stroke ? stroke.length * stroke.style.width : 0;
-  }
-
   /** Swaps in new geometry, for a live trail that gained points. */
   updateStroke(slot: number, points: readonly Point[]): void {
     const existing = this.slots[slot];
@@ -450,7 +443,7 @@ export class InkCanvas {
     this.spareSurfaces = [];
   }
 
-  /** Makes all finished ink fainter or stronger. The page keeps its old look
+  /** Makes all finished strokes fainter or stronger. The page keeps its old look
    * until each tile is redrawn. */
   scaleRested(factor: number): void {
     let faintest = Infinity;
@@ -461,9 +454,6 @@ export class InkCanvas {
       this.markSlotDirty(slot);
     }
     this.noteFaintInk(faintest);
-    for (let i = 0; i < this.restedRippleTotal; i++) {
-      this.restedRipples[i * FLOATS_PER_RIPPLE + 7] *= factor;
-    }
     this.epoch++;
     this.lastFrameKey = "";
   }
@@ -804,7 +794,6 @@ export class InkCanvas {
       tone,
       style,
       bluntStart,
-      length: geometry.length,
       bounds: boundsOf(geometry.chunkBounds, reachOf(style)),
     };
     this.table.set([first, geometry.count], slot * FLOATS_PER_SLOT);

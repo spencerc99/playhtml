@@ -14,6 +14,11 @@ import { useCursorTrails } from "@movement/hooks/useCursorTrails";
 import type { InkTrailsHandle } from "@movement/hooks/useInkCanvas";
 import { DEFAULT_CINEMATIC_CONFIG } from "@movement/utils/cinematicCamera";
 import type { TrailState } from "@movement/types";
+import {
+  EMPTY_PLAYLIST,
+  appendTrails,
+  type Playlist,
+} from "./growingPlaylist";
 import { BATCH_MS, LiveCrowd } from "./liveCrowd";
 import { makeTrails } from "./makeTrails";
 import { usePanZoom } from "./usePanZoom";
@@ -42,6 +47,8 @@ interface Controls {
   moving: number;
   speed: number;
   stroke: number;
+  /** Opacity finished trails keep, in percent. */
+  finished: number;
   /** Canvas size, in screens across. */
   screens: number;
   follow: boolean;
@@ -56,6 +63,7 @@ const DEFAULTS: Controls = {
   moving: 60,
   speed: 1,
   stroke: DEFAULT_SETTINGS.strokeWidth,
+  finished: 100,
   screens: 1,
   follow: false,
 };
@@ -84,6 +92,7 @@ function readControls(): Controls {
     moving: number("moving", 1, 5000),
     speed: number("speed", 0, 20),
     stroke: number("stroke", 1, 12),
+    finished: number("finished", 5, 100),
     screens: number("screens", 1, 8),
     follow: params.get("follow") === "1",
   };
@@ -110,12 +119,8 @@ function useSettled<T>(value: T, delayMs = 250): T {
   return settled;
 }
 
-interface Playlist {
-  trails: TrailState[];
-  loopMs: number;
-}
-
-/** Recent real trails, spread over the canvas as they were over their pages. */
+/** Recent real trails, spread over the canvas as they were over their pages.
+ * They load a page at a time, and each page joins the end of the loop. */
 function useRealTrails(
   wanted: boolean,
   world: { width: number; height: number },
@@ -138,14 +143,32 @@ function useRealTrails(
     }),
     [moving],
   );
-  const { trailStates, cycleDuration } = useCursorTrails(
-    pool.events,
-    world,
-    settings,
+  // A canvas of another size, or another pace, places every trail afresh.
+  const layout = `${world.width}x${world.height}:${moving}`;
+  const [placed, setPlaced] = useState({
+    layout,
+    events: 0,
+    playlist: EMPTY_PLAYLIST,
+  });
+  const alreadyPlaced = placed.layout === layout ? placed.events : 0;
+  const loaded = useMemo(
+    () => pool.events.slice(alreadyPlaced),
+    [pool.events, alreadyPlaced],
   );
+  const { trailStates } = useCursorTrails(loaded, world, settings);
+  useEffect(() => {
+    if (trailStates.length === 0) return;
+    setPlaced((before) => ({
+      layout,
+      events: pool.events.length,
+      playlist: appendTrails(
+        before.layout === layout ? before.playlist : EMPTY_PLAYLIST,
+        trailStates,
+      ),
+    }));
+  }, [trailStates]);
   return {
-    trails: trailStates,
-    loopMs: Math.max(1000, cycleDuration),
+    ...placed.playlist,
     status: pool.loading ? "loading..." : pool.error,
   };
 }
@@ -242,6 +265,7 @@ function EveryTrail() {
   const count = useSettled(controls.trails);
   const moving = useSettled(controls.moving);
   const screens = useSettled(controls.screens);
+  const finished = useSettled(controls.finished);
   const world = useMemo(
     () => ({
       width: window.innerWidth * screens,
@@ -304,7 +328,12 @@ function EveryTrail() {
     showClickRipples: true,
   };
   const startDrawn = controls.start === "full";
-  const ink = { handleRef, getView, allowSoftware };
+  const ink = {
+    handleRef,
+    getView,
+    allowSoftware,
+    finishedOpacity: finished / 100,
+  };
   const loop = {
     ...shared,
     trailStates: playlist.trails,
@@ -388,6 +417,16 @@ function EveryTrail() {
                 value={controls.stroke}
                 onChange={(stroke) => change({ stroke })}
               />
+              {usesGpu && (
+                <Slider
+                  label="finished %"
+                  min={5}
+                  max={100}
+                  step={5}
+                  value={controls.finished}
+                  onChange={(finished) => change({ finished })}
+                />
+              )}
               <Slider
                 label="screens wide"
                 min={1}

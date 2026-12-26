@@ -81,7 +81,6 @@ import {
 } from "../utils/cinematicCamera";
 import { formatWordmarkTimestamp } from "./WordmarkClock";
 import { useArchiveTrailHandoff } from "../hooks/useArchiveTrailHandoff";
-import { COMPLETION_FADE_MS } from "./trailPrimitives";
 
 export { CLICK_DEFAULTS } from "./clickDefaults";
 
@@ -1278,14 +1277,6 @@ export const MovementCanvas: React.FC<MovementCanvasProps> = ({
     viewportSize,
     archiveFallbackSettings,
   );
-  const renderedArchiveFallbackTrailStates = useArchiveTrailHandoff(
-    archiveFallbackTrailStates,
-    archiveFallback?.playbackKey ?? "archive-fallback",
-    playbackContextKey,
-    archiveFallback !== undefined,
-    settings.maxConcurrentTrails * 2,
-    COMPLETION_FADE_MS,
-  );
   const archiveFallbackTimeRange = useMemo(
     () => ({
       min: archiveFallbackTimeBounds.min,
@@ -1305,14 +1296,6 @@ export const MovementCanvas: React.FC<MovementCanvasProps> = ({
       }
     },
     [activeTrailIds],
-  );
-  const renderedTrailStates = useArchiveTrailHandoff(
-    trailStates,
-    playbackKey,
-    playbackContextKey,
-    onPlaybackCycleComplete !== undefined,
-    settings.maxConcurrentTrails * 2,
-    COMPLETION_FADE_MS,
   );
 
   // Recent activity (live mode) from the raw event stream, not the capped drawn
@@ -1540,6 +1523,23 @@ export const MovementCanvas: React.FC<MovementCanvasProps> = ({
         ? archiveFallback.onPlaybackCycleComplete()
         : false,
   });
+
+  const renderedTrailStates = useArchiveTrailHandoff(
+    trailStates,
+    playbackKey,
+    playbackContextKey,
+    onPlaybackCycleComplete !== undefined,
+    settings.maxConcurrentTrails * 2,
+    () => playbackClock.loopedMs,
+  );
+  const renderedArchiveFallbackTrailStates = useArchiveTrailHandoff(
+    archiveFallbackTrailStates,
+    archiveFallback?.playbackKey ?? "archive-fallback",
+    playbackContextKey,
+    archiveFallback !== undefined,
+    settings.maxConcurrentTrails * 2,
+    getArchiveFallbackElapsedMs,
+  );
 
   const getArchiveFallbackFrameMs = useCallback(
     () =>

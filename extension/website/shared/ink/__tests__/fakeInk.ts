@@ -4,6 +4,19 @@
 import type { InkCanvas, InkRipple, StrokeState } from "../InkCanvas";
 import type { Point } from "../inkGeometry";
 
+/** The biggest change in how much of any one stroke shows. */
+export function biggestJump(
+  before: Map<Point[], number>,
+  after: Map<Point[], number>,
+): number {
+  let biggest = 0;
+  for (const points of new Set([...before.keys(), ...after.keys()])) {
+    const change = (after.get(points) ?? 0) - (before.get(points) ?? 0);
+    biggest = Math.max(biggest, Math.abs(change));
+  }
+  return biggest;
+}
+
 export class FakeInk {
   strokes = new Map<number, Point[]>();
   rested = new Map<number, number>();
@@ -16,7 +29,6 @@ export class FakeInk {
   setStyle() {}
   setRippleStyle() {}
   reserve() {}
-  strokeArea = (slot: number) => (this.strokes.get(slot)?.length ?? 0) * 100;
 
   addStroke(points: Point[]) {
     this.strokes.set(this.next, points);
@@ -68,6 +80,30 @@ export class FakeInk {
         (under, { state }) => under + state.opacity * (1 - under),
         this.rested.get(slot) ?? 0,
       );
+  }
+
+  /**
+   * How much of each stroke shows where all of them cross, given what is
+   * painted over it. A stroke that changes depth or opacity in one step shows
+   * up here as a jump.
+   */
+  weightsWhereAllCross(): Map<Point[], number> {
+    const under = this.drawn.filter(({ active }) => !active);
+    const over = this.drawn.filter(({ active }) => active);
+    const layers: [slot: number, opacity: number][] = [
+      ...this.rested,
+      ...[...under, ...over].map(
+        ({ slot, state }): [number, number] => [slot, state.opacity],
+      ),
+    ];
+    const weights = new Map<Point[], number>();
+    let uncovered = 1;
+    for (const [slot, opacity] of layers.reverse()) {
+      const points = this.strokes.get(slot)!;
+      weights.set(points, (weights.get(points) ?? 0) + opacity * uncovered);
+      uncovered *= 1 - opacity;
+    }
+    return weights;
   }
 
   asCanvas(): InkCanvas {

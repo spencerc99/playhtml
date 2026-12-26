@@ -8,6 +8,7 @@ import { useCinematicCamera } from "../hooks/useCinematicCamera";
 import { useInkCanvas, type InkProps } from "../hooks/useInkCanvas";
 import type { TrailSoundFrame } from "../sound/types";
 import { getTrailRenderer } from "../styles/trailRenderers";
+import { COMPLETED_OPACITY } from "./trailPrimitives";
 import {
   LiveTrails,
   createLiveSoundFrame,
@@ -21,7 +22,10 @@ export type InkLiveTrailsProps = Omit<
   LiveTrailsProps,
   "keepSettled" | "startDrawn"
 > &
-  InkProps;
+  InkProps & {
+    /** Opacity finished trails keep for good. COMPLETED_OPACITY by default. */
+    finishedOpacity?: number;
+  };
 
 /** How many people's trails to keep growing at once. On the GPU, one past the
  * cap stays on the page as ink; as SVG it goes, because each one that stays
@@ -33,8 +37,13 @@ export function maxGrowingTrails(): number {
 export const InkLiveTrails: React.FC<InkLiveTrailsProps> = memo((props) => {
   const [unavailable, setUnavailable] = useState(false);
   if (unavailable) {
-    const { handleRef: _handle, getView: _view, allowSoftware: _, ...rest } =
-      props;
+    const {
+      handleRef: _handle,
+      getView: _view,
+      allowSoftware: _allow,
+      finishedOpacity: _finished,
+      ...rest
+    } = props;
     return <LiveTrails {...rest} />;
   }
   return <GpuLiveTrails {...props} onUnavailable={() => setUnavailable(true)} />;
@@ -74,6 +83,7 @@ function GpuLiveTrails(
     cinematic = null,
     cinematicNextSignal = 0,
     allowSoftware = false,
+    finishedOpacity = COMPLETED_OPACITY,
     settings,
   } = props;
   // The frame loop reads everything through this, so a changed prop never
@@ -83,8 +93,6 @@ function GpuLiveTrails(
 
   const hostRef = useRef<HTMLDivElement>(null);
   const playbackRef = useRef<InkLivePlayback | null>(null);
-  const pageArea = () =>
-    (hostRef.current?.clientWidth ?? 0) * (hostRef.current?.clientHeight ?? 0);
   const { inkRef, viewRef } = useInkCanvas({
     hostRef,
     allowSoftware,
@@ -95,11 +103,11 @@ function GpuLiveTrails(
         ink,
         getTrailRenderer(settings.trailVisualStyle ?? "color"),
         settings,
+        latest.current.finishedOpacity,
       );
-      playbackRef.current.setPageArea(pageArea());
     },
     onResize: (_ink, scaleX, scaleY) =>
-      playbackRef.current?.stretch(scaleX, scaleY, pageArea()),
+      playbackRef.current?.stretch(scaleX, scaleY),
     onUnavailable: props.onUnavailable,
   });
   const cameraRef = useCinematicCamera(cinematic, cinematicNextSignal);
@@ -116,6 +124,10 @@ function GpuLiveTrails(
       settings,
     );
   }, [settings]);
+
+  useEffect(() => {
+    playbackRef.current?.setFinishedOpacity(finishedOpacity);
+  }, [finishedOpacity]);
 
   useEffect(() => {
     playbackRef.current?.setTrails(trailStates, clock(performance.now()));

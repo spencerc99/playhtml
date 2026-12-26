@@ -33,8 +33,6 @@ export interface InkGeometry {
   count: number;
   /** minX, minY, maxX, maxY per chunk of CHUNK_SEGMENTS segments. */
   chunkBounds: Float32Array;
-  /** Stroke length in px. */
-  length: number;
 }
 
 const easeTaperStart = (t: number) => t * (2 - t);
@@ -173,7 +171,7 @@ export function buildInkGeometry(
     chunkBounds.set([minX, minY, maxX, maxY], chunk * 4);
   }
 
-  return { words, count, chunkBounds, length: total };
+  return { words, count, chunkBounds };
 }
 
 /** The points a stroke can't do without: every quad saved is one the GPU

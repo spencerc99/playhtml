@@ -7,7 +7,7 @@ import { DEFAULT_SETTINGS } from "../../components/settingsDefaults";
 import { RESTING_OPACITY } from "../../components/trailPrimitives";
 import { getTrailRenderer } from "../../styles/trailRenderers";
 import { InkLivePlayback, SETTLE_MS } from "../inkLivePlayback";
-import { FakeInk } from "./fakeInk";
+import { FakeInk, biggestJump } from "./fakeInk";
 
 const SETTINGS = { ...DEFAULT_SETTINGS, trailOpacity: 0.8 };
 const RESTING = RESTING_OPACITY * SETTINGS.trailOpacity;
@@ -52,8 +52,8 @@ beforeEach(() => {
     ink.asCanvas(),
     getTrailRenderer("color"),
     SETTINGS,
+    RESTING_OPACITY,
   );
-  playback.setPageArea(1_000_000);
 });
 
 describe("InkLivePlayback", () => {
@@ -146,4 +146,27 @@ describe("InkLivePlayback", () => {
     expect(ink.rested.size).toBeGreaterThan(900);
     expect(ink.drawn.length).toBeLessThan(100);
   });
+
+  it.each([RESTING_OPACITY, 0.5, 1])(
+    "never changes a stroke in one step once it is drawn (finished at %s)",
+    (finishedOpacity) => {
+      playback.setFinishedOpacity(finishedOpacity);
+      const people = Array.from({ length: 6 }, (_, i) =>
+        makeTrail(`p${i}`, 20 + i * 30),
+      );
+      playback.setTrails(people, 0);
+      play(0, 100);
+      let before = ink.weightsWhereAllCross();
+      for (let clockMs = 200; clockMs < LONG_AFTER; clockMs += 100) {
+        play(clockMs, clockMs);
+        const after = ink.weightsWhereAllCross();
+        expect(biggestJump(before, after)).toBeLessThan(0.1);
+        before = after;
+      }
+      expect(ink.rested.size).toBe(6);
+      expect(ink.rested.get(0)).toBeCloseTo(
+        finishedOpacity * SETTINGS.trailOpacity,
+      );
+    },
+  );
 });

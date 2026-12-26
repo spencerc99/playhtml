@@ -75,8 +75,8 @@ describe("buildInkGeometry", () => {
     const straight = Array.from({ length: 500 }, (_, i) => ({ x: i * 2, y: 0 }));
     const geometry = buildInkGeometry(straight);
     expect(geometry.count).toBeLessThan(80);
-    expect(geometry.length).toBeCloseTo(998);
     const points = unpack(geometry);
+    expect(points[points.length - 1].x).toBeCloseTo(998);
     expect(points.filter(({ x }) => x < 20).length).toBeGreaterThan(8);
   });
 

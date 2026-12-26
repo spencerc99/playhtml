@@ -30,6 +30,7 @@ import { usePhoneLayout } from "../entrypoints/scraps/phoneLayout";
 
 // Import visualization components from movement
 import { InkTrails } from "@movement/components/InkTrails";
+import { RESTING_OPACITY } from "@movement/components/trailPrimitives";
 import type { InkTrailsHandle } from "@movement/hooks/useInkCanvas";
 import {
   AnimatedClicks,
@@ -1171,6 +1172,8 @@ export function HistoricalOverlay({
                 showClickRipples={!settings.showCursorClicks}
                 windowSize={settings.maxConcurrentTrails * 3}
                 keepFinishedTrails
+                // Faint, so the page underneath stays readable.
+                finishedOpacity={RESTING_OPACITY}
                 documentSpace={settings.documentSpace}
                 soundEngine={soundEnabled ? soundEngine : null}
                 settings={{

@@ -1,196 +1,223 @@
-// ABOUTME: Works out which trails are moving and which are finished for good as a loop plays.
-// ABOUTME: Finished trails leave the per-frame list, so its size doesn't grow with the history.
+// ABOUTME: Works out which trails are drawing and which have just finished as a loop plays.
+// ABOUTME: Finished trails settle and leave the per-frame list, so its size doesn't grow with the history.
 
 import type { TrailState } from "../types";
 import {
+  COMPLETED_OPACITY,
+  COMPLETION_FADE_MS,
   EVICTION_FADE_MS,
-  RESTING_OPACITY,
-  computeTrailFade,
 } from "../components/trailPrimitives";
-import type { FinishedTrailOrderEntry } from "../utils/trailAnimation";
 
-/** A trail that has to be drawn this frame. */
-export interface MovingTrail {
+/** A trail being drawn. Times are on a clock that never restarts. */
+export interface DrawingTrail {
   index: number;
-  /** 0 to 1 along the trail for its newest stroke; null while it only waits
-   * for its turn to be drawn again. */
-  progress: number | null;
-  /** Opacity the newest stroke should read as. */
-  fade: number;
-  /** Opacity of a line it left on an earlier pass, still under the new stroke. */
-  heldFade: number;
+  startedAt: number;
+  /** 0 to 1 along the trail. */
+  progress: number;
+}
+
+/** A trail that finished drawing and is easing into the page. */
+export interface SettlingTrail {
+  /** -1 once the trail has left the data; it goes on settling by its slot. */
+  index: number;
+  slot: number;
+  startedAt: number;
+  finishedAt: number;
+  /** Its line was already on the page from an earlier pass. */
+  redraw: boolean;
 }
 
 export interface LedgerFrame {
-  moving: readonly MovingTrail[];
-  /** Trails that reached their resting opacity since the last frame. */
-  rested: readonly number[];
+  /** In the order they started. */
+  drawing: readonly DrawingTrail[];
+  /** In the order they finished. */
+  settling: readonly SettlingTrail[];
+  /** Trails that finished settling since the last frame, in the same order. */
+  rested: readonly SettlingTrail[];
+  /** Trails the end of the loop cut off partway. */
+  cut: readonly DrawingTrail[];
 }
 
-/**
- * Every trail is kept: past the `windowSize` most recently finished, a trail
- * eases to RESTING_OPACITY and rests. A loop restart changes nothing on the
- * page; each trail draws again over its own line when its turn comes.
- */
+export interface SettlingPace {
+  /** Opacity a finished trail keeps for good. */
+  finishedOpacity: number;
+  /** How long a trail stays at COMPLETED_OPACITY before easing further down.
+   * Only used when `finishedOpacity` is below that. */
+  recentMs: number;
+}
+
+const easesTwice = ({ finishedOpacity }: SettlingPace) =>
+  finishedOpacity < COMPLETED_OPACITY;
+
+/** Opacity of a trail some time after it finished. Depends on nothing else, so
+ * no other trail, loop restart or data refresh can make it jump. */
+export function settlingOpacity(age: number, pace: SettlingPace): number {
+  const { finishedOpacity, recentMs } = pace;
+  const recent = Math.max(COMPLETED_OPACITY, finishedOpacity);
+  const eased = Math.min(1, Math.max(0, age / COMPLETION_FADE_MS));
+  const opacity = 1 + (recent - 1) * eased;
+  if (!easesTwice(pace) || age <= recentMs) return opacity;
+  const sunk = Math.min(1, (age - recentMs) / EVICTION_FADE_MS);
+  return recent + (finishedOpacity - recent) * sunk;
+}
+
+export function settlingMs(pace: SettlingPace): number {
+  return easesTwice(pace)
+    ? pace.recentMs + EVICTION_FADE_MS
+    : COMPLETION_FADE_MS;
+}
+
 export class TrailLedger {
   private readonly startOrder: number[];
-  private readonly finishOrder: FinishedTrailOrderEntry[];
-  /** Position in finishOrder of each trail. */
-  private readonly finishPosition: Int32Array;
-  private readonly atRest: Uint8Array;
-  private readonly heldFade: Float32Array;
-  private held: number[] = [];
-  private drawing: number[] = [];
+  /** Trails whose whole line is on the page, settling or at rest. */
+  private readonly laid: Uint8Array;
+  private readonly settleMs: number;
+  private drawing: DrawingTrail[] = [];
+  private settling: SettlingTrail[] = [];
   private nextStart = 0;
-  private finishedCount = 0;
-  /** Finished trails before this position have come to rest. */
-  private restedCount = 0;
-  private readonly moving: MovingTrail[] = [];
-  private restedNow: number[] = [];
+  private passStart = 0;
+  private loopedMs = 0;
 
   constructor(
     private readonly trails: readonly TrailState[],
-    private readonly windowSize: number,
     private readonly loopMs: number,
+    pace: SettlingPace,
   ) {
-    const indices = trails.map((_, index) => index);
-    this.startOrder = [...indices].sort(
-      (a, b) => trails[a].startOffsetMs - trails[b].startOffsetMs,
-    );
-    this.finishOrder = indices
-      .map((originalIndex) => ({
-        originalIndex,
-        finishedAtMs:
-          trails[originalIndex].startOffsetMs + trails[originalIndex].durationMs,
+    // Trails that ended before the loop began are only here to stay on the page.
+    this.startOrder = trails
+      .map((_, index) => index)
+      .filter(
+        (index) => trails[index].startOffsetMs + trails[index].durationMs > 0,
+      )
+      .sort((a, b) => trails[a].startOffsetMs - trails[b].startOffsetMs);
+    this.laid = new Uint8Array(trails.length);
+    this.settleMs = settlingMs(pace);
+  }
+
+  get now(): number {
+    return this.passStart + this.loopedMs;
+  }
+
+  isLaid(index: number): boolean {
+    return this.laid[index] === 1;
+  }
+
+  /** Marks a trail as already on the page and at rest. */
+  lay(index: number): void {
+    this.laid[index] = 1;
+  }
+
+  get inProgress(): readonly DrawingTrail[] {
+    return this.drawing;
+  }
+
+  get stillSettling(): SettlingTrail[] {
+    return this.settling;
+  }
+
+  /**
+   * Takes over from the ledger of the previous data. `indexOf` gives a trail's
+   * place in the new data, or -1. With `carryOn` the loop plays on from where
+   * it is; otherwise it starts from the top while finished trails go on
+   * settling. Trails with no place and no slot are forgotten.
+   */
+  takeOver(
+    previous: TrailLedger,
+    indexOf: (index: number) => number,
+    carryOn: boolean,
+  ): void {
+    this.settling = previous.settling
+      .map((trail) => ({
+        ...trail,
+        index: trail.index < 0 ? -1 : indexOf(trail.index),
       }))
-      .sort((a, b) => a.finishedAtMs - b.finishedAtMs);
-    this.finishPosition = new Int32Array(trails.length);
-    this.finishOrder.forEach((entry, position) => {
-      this.finishPosition[entry.originalIndex] = position;
+      .filter(({ index, slot }) => index >= 0 || slot >= 0);
+    previous.laid.forEach((laid, index) => {
+      const next = laid ? indexOf(index) : -1;
+      if (next >= 0) this.laid[next] = 1;
     });
-    this.atRest = new Uint8Array(trails.length);
-    this.heldFade = new Float32Array(trails.length);
-  }
-
-  isAtRest(index: number): boolean {
-    return this.atRest[index] === 1;
-  }
-
-  /** Marks a trail as already on the page, for trails carried over a rebuild. */
-  restore(index: number, atRest: boolean, heldFade: number): void {
-    this.atRest[index] = atRest ? 1 : 0;
-    this.heldFade[index] = heldFade;
-    if (heldFade > 0) this.held.push(index);
-  }
-
-  /** How bright a trail's line stands now, beyond its resting ink. */
-  standingFade(index: number, elapsedMs: number): number {
-    const position = this.finishPosition[index];
-    if (position < this.finishedCount) {
-      return position < this.restedCount ? 0 : this.fadeOf(index, elapsedMs);
+    if (!carryOn) {
+      this.passStart = previous.now;
+      return;
     }
-    return this.heldFade[index];
+    this.passStart = previous.passStart;
+    this.loopedMs = previous.loopedMs;
+    this.drawing = previous.drawing.map((trail) => ({
+      ...trail,
+      index: indexOf(trail.index),
+    }));
+    this.nextStart = previous.nextStart;
   }
 
-  advance(elapsedMs: number): LedgerFrame {
-    const { trails, finishOrder, startOrder, moving } = this;
-    moving.length = 0;
-    this.restedNow = [];
+  /** Takes trails straight to rest. */
+  skipSettling(indices: ReadonlySet<number>): void {
+    this.settling = this.settling.filter(({ index }) => !indices.has(index));
+  }
 
+  advance(loopedMs: number, wrapped = false): LedgerFrame {
+    const finished: SettlingTrail[] = [];
+    let cut: DrawingTrail[] = [];
+    if (wrapped) {
+      // Read from the schedule: a trail ending exactly at the loop's end may
+      // never get a frame that sees it finished. The 1ms allows for rounding
+      // in a loop sized to end with its last trail.
+      this.playTo(this.loopMs + 1, finished);
+      cut = this.drawing;
+      this.drawing = [];
+      this.nextStart = 0;
+      this.passStart += this.loopMs;
+    }
+    this.playTo(loopedMs, finished);
+    this.loopedMs = loopedMs;
+
+    finished.sort((a, b) => a.finishedAt - b.finishedAt);
+    for (const trail of finished) {
+      trail.redraw = this.laid[trail.index] === 1;
+      this.laid[trail.index] = 1;
+      this.settling.push(trail);
+    }
+    const { now } = this;
+    let resting = 0;
+    while (
+      resting < this.settling.length &&
+      now - this.settling[resting].finishedAt >= this.settleMs
+    ) {
+      resting++;
+    }
+    const rested = this.settling.splice(0, resting);
+    return { drawing: this.drawing, settling: this.settling, rested, cut };
+  }
+
+  private playTo(loopedMs: number, finished: SettlingTrail[]): void {
+    const { trails, startOrder, passStart } = this;
+    const now = passStart + loopedMs;
     while (
       this.nextStart < startOrder.length &&
-      trails[startOrder[this.nextStart]].startOffsetMs <= elapsedMs
+      trails[startOrder[this.nextStart]].startOffsetMs <= loopedMs
     ) {
-      this.drawing.push(startOrder[this.nextStart++]);
-    }
-    while (
-      this.finishedCount < finishOrder.length &&
-      finishOrder[this.finishedCount].finishedAtMs <= elapsedMs
-    ) {
-      this.finishedCount++;
-    }
-    this.drawing = this.drawing.filter(
-      (index) => this.finishPosition[index] >= this.finishedCount,
-    );
-
-    // A trail rests once the one that pushed it out of the recent window has
-    // been finished for as long as the fade takes.
-    while (
-      this.restedCount + this.windowSize < this.finishedCount &&
-      finishOrder[this.restedCount + this.windowSize].finishedAtMs +
-        EVICTION_FADE_MS <=
-        elapsedMs
-    ) {
-      const index = finishOrder[this.restedCount++].originalIndex;
-      this.heldFade[index] = 0;
-      if (this.atRest[index] === 0) {
-        this.atRest[index] = 1;
-        this.restedNow.push(index);
+      const index = startOrder[this.nextStart++];
+      const startedAt = passStart + trails[index].startOffsetMs;
+      this.drawing.push({ index, startedAt, progress: 0 });
+      // Its last redraw is replaced by this one.
+      if (this.laid[index]) {
+        this.settling = this.settling.filter(
+          (trail) => trail.index !== index || !trail.redraw,
+        );
       }
     }
-
-    this.held = this.held.filter(
-      (index) => trails[index].startOffsetMs > elapsedMs,
-    );
-    for (const index of this.held) {
-      moving.push({
+    this.drawing = this.drawing.filter((trail) => {
+      const { index, startedAt } = trail;
+      const { durationMs } = trails[index];
+      trail.progress = Math.min(1, (now - startedAt) / durationMs);
+      if (now < startedAt + durationMs) return true;
+      finished.push({
         index,
-        progress: null,
-        fade: 0,
-        heldFade: this.heldFade[index],
+        slot: -1,
+        startedAt,
+        finishedAt: startedAt + durationMs,
+        redraw: false,
       });
-    }
-    for (let p = this.restedCount; p < this.finishedCount; p++) {
-      this.pushStarted(finishOrder[p].originalIndex, elapsedMs);
-    }
-    for (const index of this.drawing) this.pushStarted(index, elapsedMs);
-    return { moving, rested: this.restedNow };
-  }
-
-  /** Starts the next pass. Lines that hadn't come to rest hold as they stand.
-   * Returns the trails that came to rest between the last frame and the end. */
-  wrap(): readonly number[] {
-    // Finishing is read from the schedule: a trail ending exactly at the loop's
-    // end may never have had a frame that saw it finished. The 1ms allows for
-    // rounding in a loop sized to end with its last trail.
-    const { rested } = this.advance(this.loopMs + 1);
-    const held: number[] = [];
-    for (let p = this.restedCount; p < this.finishedCount; p++) {
-      const index = this.finishOrder[p].originalIndex;
-      this.heldFade[index] = this.fadeOf(index, this.loopMs);
-      held.push(index);
-    }
-    // A trail cut off by the restart leaves only what it had before.
-    for (const index of this.drawing) {
-      if (this.heldFade[index] > 0) held.push(index);
-    }
-    this.held = held;
-    this.drawing = [];
-    this.nextStart = 0;
-    this.finishedCount = 0;
-    this.restedCount = 0;
-    return rested;
-  }
-
-  private pushStarted(index: number, elapsedMs: number): void {
-    const { startOffsetMs, durationMs } = this.trails[index];
-    this.moving.push({
-      index,
-      progress: Math.min(1, (elapsedMs - startOffsetMs) / durationMs),
-      fade: this.fadeOf(index, elapsedMs),
-      heldFade: this.heldFade[index],
+      return false;
     });
-  }
-
-  private fadeOf(index: number, elapsedMs: number): number {
-    return computeTrailFade(
-      this.trails[index],
-      this.finishPosition[index],
-      this.finishOrder,
-      elapsedMs,
-      this.windowSize,
-      this.finishedCount,
-      RESTING_OPACITY,
-    );
   }
 }

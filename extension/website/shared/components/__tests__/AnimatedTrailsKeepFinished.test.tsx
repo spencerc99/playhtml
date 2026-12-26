@@ -92,6 +92,8 @@ async function playFrames(
     opacity: number[];
     drawn: boolean[];
     d: string[];
+    /** Trails from the bottom of the drawing to the top. */
+    stacking: number[];
   }> = [];
   for (let atMs = 0; atMs <= untilMs; atMs += 50) {
     if (atMs === rebuildAtMs) {
@@ -138,7 +140,11 @@ async function playFrames(
           (path as SVGPathElement).style.display !== "none",
       );
     }
-    frames.push({ atMs, opacity, drawn, d });
+    const stacking = Array.from(
+      container.querySelectorAll("path[fill]"),
+      (path) => COLORS.indexOf(path.getAttribute("fill") ?? ""),
+    ).filter((trail, index, all) => trail >= 0 && all.indexOf(trail) === index);
+    frames.push({ atMs, opacity, drawn, d, stacking });
   }
 
   await act(async () => root.unmount());
@@ -292,5 +298,40 @@ describe("AnimatedTrails keepFinishedTrails", () => {
     const frames = await playFrames(false, CYCLE_MS - 100);
     const last = frames[frames.length - 1];
     expect(last.opacity[0]).toBe(0);
+  });
+
+  it("without keeping, nothing leaves the screen in one step", async () => {
+    // Each trail is pushed out soon after it finishes, and the last is still
+    // on screen when the loop restarts.
+    const cycleMs = 2500;
+    const frames = await playFrames(
+      false,
+      cycleMs * 2,
+      [0, 1, 2].map(trailState),
+      cycleMs,
+    );
+    for (let trail = 0; trail < COLORS.length; trail++) {
+      for (let index = 1; index < frames.length; index++) {
+        const drop =
+          frames[index - 1].opacity[trail] - frames[index].opacity[trail];
+        expect(drop, `trail ${trail} at ${frames[index].atMs}ms`).toBeLessThan(
+          0.05,
+        );
+      }
+    }
+  });
+
+  it("never changes which trail is on top as others start and finish", async () => {
+    // Trail 0 is still drawing when 1 and 2 have come and gone.
+    const trails = [2, 0, 1].map((index) => ({
+      ...trailState(index),
+      durationMs: index === 0 ? 5000 : 500,
+    }));
+    for (const keep of [true, false]) {
+      const frames = await playFrames(keep, CYCLE_MS + 3000, trails);
+      for (const frame of frames) {
+        expect(frame.stacking, `at ${frame.atMs}ms`).toEqual([0, 1, 2]);
+      }
+    }
   });
 });
