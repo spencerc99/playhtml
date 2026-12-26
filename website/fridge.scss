@@ -154,6 +154,6 @@ body,
 // it. 767px matches the toolbox's own breakpoint in fridge.tsx.
 @media screen and (max-width: 767px) {
   aside.playhtml-experiment-badge {
-    bottom: 152px;
+    --badge-bottom: 152px;
   }
 }
