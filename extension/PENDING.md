@@ -21,4 +21,3 @@ extension/website/public/changelog/media/ and reference them here:
 
 - Following someone on Wikipedia now scrolls all the way to where they are, keeps up with them when they click ahead, search, go back, or open an article in a new tab, and no longer drops them while their page is loading. Pressing F next to someone now works every time.
 - The new tab history page, popup, settings, portrait, scraps, and collage studio now have a dark mode. It follows your system setting, or you can choose light or dark in settings
-- Importing your data is now more than twice as fast, so moving a long history to a new browser takes much less time.
