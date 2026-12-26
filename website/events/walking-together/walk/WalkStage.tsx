@@ -171,6 +171,9 @@ export function WalkStage({ active }: { active: boolean }) {
   );
 
   const joined = !!pid && !!sharing[pid];
+  // A trail kept from before the walk ended is still theirs to remove, without
+  // having to share again first.
+  const ownKeptTrail = !!pid && !!frozen?.[pid]?.length && (ended || !joined);
 
   // Changing your name or color mid-walk updates your trail too. Reads the
   // walkers through a ref so other people's writes never re-run this.
@@ -294,6 +297,13 @@ export function WalkStage({ active }: { active: boolean }) {
     });
   };
 
+  const removeTrail = () => {
+    if (
+      window.confirm("Remove your trail from this walk? You can't undo this.")
+    )
+      leave();
+  };
+
   if (!active) return null;
 
   return (
@@ -388,6 +398,11 @@ export function WalkStage({ active }: { active: boolean }) {
           </button>
         )}
         {!hasSynced && <span className="walk-pill">loading the walk…</span>}
+        {hasSynced && ownKeptTrail && (
+          <button className="walk-pill walk-pill--button" onClick={removeTrail}>
+            remove my trail
+          </button>
+        )}
         {!hasSynced || ended ? null : joined ? (
           <button className="walk-pill walk-pill--button" onClick={leave}>
             leave the walk
