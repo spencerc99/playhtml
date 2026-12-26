@@ -519,6 +519,15 @@ export const TrailCursor = React.forwardRef<
   );
 });
 
+/** 1 to 5, always the same for a trail. The ink style draws in five widths. */
+export function strokeVariant(trailId: string): number {
+  let hash = 0;
+  for (let i = 0; i < trailId.length; i++) {
+    hash = (hash * 31 + trailId.charCodeAt(i)) | 0;
+  }
+  return 1 + (Math.abs(hash) % 5);
+}
+
 export function computeTrailFade(
   trailState: TrailState,
   finishPosition: number,
@@ -574,27 +583,22 @@ export function computeTrailFade(
         ? sortedFinishOrder[displacerIndex].finishedAtMs
         : elapsedTimeMs;
     const timeSinceEvicted = elapsedTimeMs - evictedAtMs;
-    if (restingOpacity !== undefined) {
-      // Ease from wherever the completion dim had reached, so a trail pushed
-      // out soon after it finished doesn't drop a step first.
-      const finishedAtMs = trailState.startOffsetMs + trailState.durationMs;
-      const dimmedAtEviction =
-        1 -
-        Math.min(
-          1,
-          Math.max(0, evictedAtMs - finishedAtMs) / COMPLETION_FADE_MS,
-        ) *
-          (1 - COMPLETED_OPACITY);
-      const settle = Math.min(
+    // Ease from wherever the completion dim had reached, so a trail pushed out
+    // soon after it finished doesn't drop a step first.
+    const finishedAtMs = trailState.startOffsetMs + trailState.durationMs;
+    const dimmedAtEviction =
+      1 -
+      Math.min(
         1,
-        Math.max(0, timeSinceEvicted / EVICTION_FADE_MS),
-      );
-      return dimmedAtEviction + (restingOpacity - dimmedAtEviction) * settle;
-    }
-    return Math.max(
-      0,
-      COMPLETED_OPACITY * (1 - timeSinceEvicted / EVICTION_FADE_MS),
+        Math.max(0, evictedAtMs - finishedAtMs) / COMPLETION_FADE_MS,
+      ) *
+        (1 - COMPLETED_OPACITY);
+    const settle = Math.min(
+      1,
+      Math.max(0, timeSinceEvicted / EVICTION_FADE_MS),
     );
+    const settledOpacity = restingOpacity ?? 0;
+    return dimmedAtEviction + (settledOpacity - dimmedAtEviction) * settle;
   }
 
   const finishedAtMs = trailState.startOffsetMs + trailState.durationMs;

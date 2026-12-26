@@ -11,11 +11,17 @@ import {
   useCallback,
   type ReactNode,
 } from "react";
-import { LiveTrails } from "@movement/components/LiveTrails";
+import {
+  InkLiveTrails,
+  maxGrowingTrails,
+} from "@movement/components/InkLiveTrails";
 import { LiveIndicator } from "@movement/components/LiveIndicator";
 import { WordmarkClock } from "@movement/components/WordmarkClock";
 import { LIVE_CURSOR_CLICK_SETTINGS } from "@movement/components/clickDefaults";
-import { useCursorTrails } from "@movement/hooks/useCursorTrails";
+import {
+  getAccumulationEvictions,
+  useCursorTrails,
+} from "@movement/hooks/useCursorTrails";
 import { summarizeActiveLocations } from "@movement/utils/eventUtils";
 import { useLiveEvents } from "@movement/hooks/useLiveEvents";
 import { useAccumulatedEvents } from "@movement/hooks/useAccumulatedEvents";
@@ -237,19 +243,26 @@ export default function App() {
   // Keep each live trail's full point history as the event window slides, so
   // trails grow and persist instead of shrinking/shifting/vanishing when their
   // earliest events age off the stream cap. A group's events are freed when its
-  // trail has fully faded out on screen (LiveTrails reports the id here).
+  // trail no longer needs them (InkLiveTrails reports the id).
   const evictIdsRef = useRef<Set<string>>(new Set());
-  const handleTrailsRemoved = useCallback((ids: string[]) => {
-    for (const id of ids) evictIdsRef.current.add(id);
-  }, []);
   const accumulatedEvents = useAccumulatedEvents(events, {
-    maxGroups: 60,
+    maxGroups: maxGrowingTrails(),
     evictIdsRef,
   });
   const { trailStates } = useCursorTrails(
     accumulatedEvents,
     viewportSize,
     TRAIL_SETTINGS,
+  );
+
+  const handleTrailsRemoved = useCallback(
+    (ids: string[]) => {
+      const active = new Set(trailStates.map(({ trail }) => trail.id));
+      for (const groupId of getAccumulationEvictions(ids, active)) {
+        evictIdsRef.current.add(groupId);
+      }
+    },
+    [trailStates],
   );
 
   // Recent activity, from the raw event stream (not the capped drawn trails):
@@ -262,7 +275,7 @@ export default function App() {
     <div className={styles.page}>
       <div className={styles.trails}>
         {trailStates.length > 0 && (
-          <LiveTrails
+          <InkLiveTrails
             trailStates={trailStates}
             showClickRipples
             onTrailsRemoved={handleTrailsRemoved}

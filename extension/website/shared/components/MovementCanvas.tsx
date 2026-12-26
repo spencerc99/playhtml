@@ -10,8 +10,8 @@ import React, {
 } from "react";
 import { CollectionEvent } from "../types";
 import { Controls } from "./Controls";
-import { AnimatedTrails } from "./AnimatedTrails";
-import { LiveTrails } from "./LiveTrails";
+import { InkTrails } from "./InkTrails";
+import { InkLiveTrails, maxGrowingTrails } from "./InkLiveTrails";
 import { LiveIndicator } from "./LiveIndicator";
 import { SoundEngine } from "../sound/SoundEngine";
 import { attachSoundWakeListeners } from "../sound/soundWake";
@@ -40,6 +40,7 @@ import {
   getAccumulationEvictions,
   useCursorTrails,
 } from "../hooks/useCursorTrails";
+import { freezeInk } from "../hooks/useInkCanvas";
 import { useAccumulatedEvents } from "../hooks/useAccumulatedEvents";
 import { useKeyboardTyping } from "../hooks/useKeyboardTyping";
 import { useViewportScroll } from "../hooks/useViewportScroll";
@@ -80,7 +81,6 @@ import {
 } from "../utils/cinematicCamera";
 import { formatWordmarkTimestamp } from "./WordmarkClock";
 import { useArchiveTrailHandoff } from "../hooks/useArchiveTrailHandoff";
-import { COMPLETION_FADE_MS } from "./trailPrimitives";
 
 export { CLICK_DEFAULTS } from "./clickDefaults";
 
@@ -498,6 +498,9 @@ interface MovementCanvasProps {
     onPlaybackCycleComplete: () => boolean;
   };
 }
+
+/** Pixels in a saved picture per pixel on the page. */
+const CAPTURE_SCALE = 2;
 
 export const MovementCanvas: React.FC<MovementCanvasProps> = ({
   installationRecordings,
@@ -918,11 +921,13 @@ export const MovementCanvas: React.FC<MovementCanvasProps> = ({
     await new Promise<void>((resolve) =>
       requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
     );
+    let unfreeze: (() => void) | undefined;
     try {
       const html2canvas = (await import("html2canvas")).default;
+      unfreeze = freezeInk(containerRef.current, CAPTURE_SCALE);
       const canvas = await html2canvas(containerRef.current, {
         backgroundColor: getComputedStyle(containerRef.current).backgroundColor,
-        scale: 2,
+        scale: CAPTURE_SCALE,
       });
       const link = document.createElement("a");
       const vizLabel = formatVizLabel(activeVisualizations);
@@ -931,6 +936,7 @@ export const MovementCanvas: React.FC<MovementCanvasProps> = ({
       link.click();
       playShutterSound();
     } finally {
+      unfreeze?.();
       setCaptureCleanOverride(false);
     }
   }, [selectedDays, activeVisualizations]);
@@ -1202,11 +1208,12 @@ export const MovementCanvas: React.FC<MovementCanvasProps> = ({
   // In live mode, accumulate each trail's full point history so trails don't
   // shrink/shift/vanish as their earliest events age off the stream cap. The
   // archive's event set is fixed, so it bypasses accumulation. A group's events
-  // are freed when its trail has fully faded out (LiveTrails reports the id).
+  // are freed when its trail has finished and no longer needs them
+  // (InkLiveTrails reports the id).
   const evictIdsRef = useRef<Set<string>>(new Set());
   const trailEvents = useAccumulatedEvents(filteredEvents, {
     enabled: live,
-    maxGroups: 60,
+    maxGroups: maxGrowingTrails(),
     evictIdsRef,
   });
   const activeTrailEvents = hasCursorViz ? trailEvents : EMPTY_EVENTS;
@@ -1270,14 +1277,6 @@ export const MovementCanvas: React.FC<MovementCanvasProps> = ({
     viewportSize,
     archiveFallbackSettings,
   );
-  const renderedArchiveFallbackTrailStates = useArchiveTrailHandoff(
-    archiveFallbackTrailStates,
-    archiveFallback?.playbackKey ?? "archive-fallback",
-    playbackContextKey,
-    archiveFallback !== undefined,
-    settings.maxConcurrentTrails * 2,
-    COMPLETION_FADE_MS,
-  );
   const archiveFallbackTimeRange = useMemo(
     () => ({
       min: archiveFallbackTimeBounds.min,
@@ -1297,14 +1296,6 @@ export const MovementCanvas: React.FC<MovementCanvasProps> = ({
       }
     },
     [activeTrailIds],
-  );
-  const renderedTrailStates = useArchiveTrailHandoff(
-    trailStates,
-    playbackKey,
-    playbackContextKey,
-    onPlaybackCycleComplete !== undefined,
-    settings.maxConcurrentTrails * 2,
-    COMPLETION_FADE_MS,
   );
 
   // Recent activity (live mode) from the raw event stream, not the capped drawn
@@ -1532,6 +1523,23 @@ export const MovementCanvas: React.FC<MovementCanvasProps> = ({
         ? archiveFallback.onPlaybackCycleComplete()
         : false,
   });
+
+  const renderedTrailStates = useArchiveTrailHandoff(
+    trailStates,
+    playbackKey,
+    playbackContextKey,
+    onPlaybackCycleComplete !== undefined,
+    settings.maxConcurrentTrails * 2,
+    () => playbackClock.loopedMs,
+  );
+  const renderedArchiveFallbackTrailStates = useArchiveTrailHandoff(
+    archiveFallbackTrailStates,
+    archiveFallback?.playbackKey ?? "archive-fallback",
+    playbackContextKey,
+    archiveFallback !== undefined,
+    settings.maxConcurrentTrails * 2,
+    getArchiveFallbackElapsedMs,
+  );
 
   const getArchiveFallbackFrameMs = useCallback(
     () =>
@@ -2037,7 +2045,7 @@ export const MovementCanvas: React.FC<MovementCanvasProps> = ({
                   : `opacity ${archiveFallback.fadeMs}ms ease-in-out`,
               }}
             >
-              <AnimatedTrails
+              <InkTrails
                 cinematic={cinematicConfig}
                 cinematicNextSignal={cinematicNextSignal}
                 trailStates={renderedArchiveFallbackTrailStates}
@@ -2054,7 +2062,7 @@ export const MovementCanvas: React.FC<MovementCanvasProps> = ({
 
         {showTrails &&
           (live ? (
-            <LiveTrails
+            <InkLiveTrails
               key={`live-trails-${filtersKey((settings.filters as FilterChip[] | undefined) ?? [])}`}
               trailStates={trailStates}
               visible={!(followsCursor && archiveFallback?.visible &&
@@ -2068,7 +2076,7 @@ export const MovementCanvas: React.FC<MovementCanvasProps> = ({
               settings={trailAnimationSettings}
             />
           ) : (
-            <AnimatedTrails
+            <InkTrails
               key={`trails-${filtersKey((settings.filters as FilterChip[] | undefined) ?? [])}`}
               trailStates={renderedTrailStates}
               timeRange={timeRange}

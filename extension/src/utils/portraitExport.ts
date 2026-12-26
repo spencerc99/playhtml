@@ -35,11 +35,11 @@ export async function svgToImageBitmap(
 }
 
 /**
- * Composite page PNG data URL + trails SVG element → download as PNG.
+ * Composite page PNG data URL + trails (an SVG or a canvas) → download as PNG.
  */
 export async function compositePagePortrait(
   pagePngDataUrl: string,
-  trailsSvgEl: SVGSVGElement,
+  trails: SVGSVGElement | HTMLCanvasElement,
   filename: string,
 ): Promise<void> {
   const canvas = document.createElement("canvas");
@@ -58,13 +58,13 @@ export async function compositePagePortrait(
   ctx.drawImage(pageImg, 0, 0, canvas.width, canvas.height);
 
   // Draw trails on top
-  const trailsBitmap = await svgToImageBitmap(
-    trailsSvgEl,
-    canvas.width,
-    canvas.height,
-  );
-  ctx.drawImage(trailsBitmap, 0, 0);
-  trailsBitmap.close();
+  if (trails instanceof HTMLCanvasElement) {
+    ctx.drawImage(trails, 0, 0, canvas.width, canvas.height);
+  } else {
+    const bitmap = await svgToImageBitmap(trails, canvas.width, canvas.height);
+    ctx.drawImage(bitmap, 0, 0);
+    bitmap.close();
+  }
 
   // Download
   const blob = await new Promise<Blob>((resolve, reject) => {

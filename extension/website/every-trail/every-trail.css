@@ -1,0 +1,140 @@
+/* ABOUTME: Styles for the every trail page: a full-window canvas with a small control panel. */
+/* ABOUTME: Follows the paper, ink and type of the other trail pages. */
+
+body {
+  margin: 0;
+  background: #faf7f2;
+  color: #3d3833;
+  font: 10px/1.5 "Martian Mono", monospace;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+.stage {
+  position: fixed;
+  inset: 0;
+  cursor: grab;
+  touch-action: none;
+}
+
+.stage:active {
+  cursor: grabbing;
+}
+
+.heading {
+  position: fixed;
+  top: 16px;
+  left: 20px;
+  right: 20px;
+  pointer-events: none;
+}
+
+.heading > * {
+  width: fit-content;
+  padding: 1px 4px;
+  background: #faf7f2;
+}
+
+.heading h1 {
+  margin: 0;
+  font: italic 200 22px "Source Serif 4", Georgia, serif;
+}
+
+.heading p {
+  margin: 0;
+  white-space: pre-wrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.panel {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  box-sizing: border-box;
+  width: min(300px, calc(100vw - 32px));
+  background: #f5f0e8;
+  border: 1px solid #e0dbd4;
+}
+
+.panel:not([open]) {
+  width: fit-content;
+}
+
+.panel summary {
+  padding: 8px 16px;
+  cursor: pointer;
+}
+
+.panel form {
+  padding: 0 16px 14px;
+  display: grid;
+  gap: 8px;
+}
+
+@media (max-width: 800px) {
+  .panel {
+    top: 72px;
+  }
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 22px;
+}
+
+.row > input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  max-width: 100px;
+  margin-left: auto;
+  accent-color: #3d3833;
+}
+
+.row > input[type="checkbox"] {
+  margin: 0;
+  accent-color: #3d3833;
+}
+
+.row > output {
+  width: 40px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.choice {
+  display: flex;
+}
+
+.panel button {
+  padding: 4px 8px;
+  border: 1px solid #3d3833;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.panel button + button {
+  border-left: 0;
+}
+
+.panel button[aria-pressed="true"] {
+  background: #3d3833;
+  color: #faf7f2;
+}
+
+.panel button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.buttons {
+  gap: 0;
+}
+
+.buttons button {
+  flex: 1;
+}
