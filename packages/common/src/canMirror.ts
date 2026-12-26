@@ -507,9 +507,15 @@ function reconcileFormStateInPlace(
   }
 }
 
-/** Child indexes (among mirrored nodes) from `root` down to `target`. */
-function getMirroredPath(root: HTMLElement, target: Node): number[] | null {
-  const path: number[] = [];
+interface PathStep {
+  /** Position among the parent's mirrored nodes. */
+  index: number;
+  id: string | undefined;
+}
+
+/** The mirrored nodes from just below `root` down to `target`. */
+function getMirroredPath(root: HTMLElement, target: Node): PathStep[] | null {
+  const path: PathStep[] = [];
   let node: Node = target;
   while (node !== root) {
     const parent = node.parentNode;
@@ -519,20 +525,31 @@ function getMirroredPath(root: HTMLElement, target: Node): number[] | null {
       if (sibling === node) break;
       if (isMirroredNode(sibling)) index += 1;
     }
-    path.unshift(index);
+    const id = node instanceof HTMLElement ? node.getAttribute("id") : null;
+    path.unshift({ index, id: id ?? undefined });
     node = parent;
   }
   return path;
 }
 
+/**
+ * Follows `path` through shared state. A child with an id is found by that id,
+ * because someone else may have reordered its siblings since the path was read.
+ */
 function getStateAtPath(
   state: ElementState,
-  path: number[],
+  path: PathStep[],
 ): ElementState | undefined {
   let node: ElementState | undefined = state;
-  for (const index of path) {
+  for (const { index, id } of path) {
     if (!node || !isHTMLElementState(node)) return undefined;
-    node = node.children[index];
+    const { children }: HTMLElementState = node;
+    const atIndex: ElementState | undefined = children[index];
+    if (atIndex && getStateId(atIndex) === id) {
+      node = atIndex;
+    } else {
+      node = id ? children.find((child) => getStateId(child) === id) : undefined;
+    }
   }
   return node;
 }

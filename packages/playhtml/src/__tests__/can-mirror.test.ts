@@ -627,6 +627,29 @@ describe("can-mirror: forms filled in quickly", () => {
     expect(draft.children[1].formState.value).toBe("ada@example.com");
   });
 
+  it("writes to the field that was typed in when someone reorders the form first", () => {
+    const element = elementFromHTML(
+      `<form><input id="first" value="1"><input id="second" value="2"></form>`,
+    ) as HTMLFormElement;
+    const queued: Array<(draft: any) => void> = [];
+    canMirrorInitializer.onMount!({
+      getElement: () => element,
+      setData: (write: any) => queued.push(write),
+      setMyAwareness: () => {},
+    } as any);
+    const draft = canMirrorInitializer.defaultData!(element) as any;
+    type(element.querySelector("#first")!, "Ada");
+    draft.children.reverse();
+    queued.forEach((write) => write(draft));
+
+    expect(
+      draft.children.map((child: any) => [child.attributes.id, child.formState.value]),
+    ).toEqual([
+      ["second", "2"],
+      ["first", "Ada"],
+    ]);
+  });
+
   it("leaves file inputs alone so the rest of the form still syncs", async () => {
     const withFile = `<form id="f"><input type="file" /><input id="name" /></form>`;
     const source = mountClient(elementFromHTML(withFile));

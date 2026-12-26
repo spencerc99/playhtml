@@ -34,12 +34,22 @@ interface ElementHandlerOptions<V> {
  * Copies plain objects and arrays, keeping anything else (DOM nodes, functions,
  * class instances) by reference.
  */
-function copyLocalDefaults<U>(value: U): U {
-  if (Array.isArray(value)) return value.map(copyLocalDefaults) as U;
+function copyLocalDefaults<U>(value: U, copies = new Map<unknown, unknown>()): U {
+  if (copies.has(value)) return copies.get(value) as U;
+  if (Array.isArray(value)) {
+    const copy: unknown[] = [];
+    copies.set(value, copy);
+    for (const item of value) copy.push(copyLocalDefaults(item, copies));
+    return copy as U;
+  }
   if (!isPlainObject(value)) return value;
-  return Object.fromEntries(
-    Object.entries(value).map(([key, item]) => [key, copyLocalDefaults(item)]),
-  ) as U;
+  const copy: Record<string, unknown> = {};
+  // Recorded before its contents are copied, so an object can refer to itself.
+  copies.set(value, copy);
+  for (const [key, item] of Object.entries(value)) {
+    copy[key] = copyLocalDefaults(item, copies);
+  }
+  return copy as U;
 }
 
 /** How far (in px) a press can wander before it counts as a drag, not a click. */

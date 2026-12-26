@@ -448,6 +448,24 @@ describe("local data defaults", () => {
     expect(second.localData).toMatchObject({ open: false, ids: [] });
     expect(second.localData.canvas).toBe(onMountOnlyValue);
   });
+
+  it("copies defaults that refer to themselves", () => {
+    const defaultLocalData: any = { child: { open: false }, list: [] };
+    defaultLocalData.child.parent = defaultLocalData;
+    defaultLocalData.list.push(defaultLocalData.list);
+
+    const { localData } = new ElementHandler({
+      element: document.createElement("div"),
+      defaultData: {},
+      defaultLocalData,
+      onChange: vi.fn(),
+      onAwarenessChange: vi.fn(),
+    } as unknown as ElementData) as any;
+
+    expect(localData).not.toBe(defaultLocalData);
+    expect(localData.child.parent).toBe(localData);
+    expect(localData.list[0]).toBe(localData.list);
+  });
 });
 
 describe("drags, clicks and taps", () => {
