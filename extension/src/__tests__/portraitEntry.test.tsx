@@ -58,7 +58,7 @@ describe("portrait page", () => {
       durationMs: 60_000,
     });
     mocks.sendMessage.mockImplementation(({ type }: { type: string }) => {
-      if (type === "GET_ALL_EVENTS") return events();
+      if (type === "GET_EVENT_PAGE") return events();
       if (type === "GET_SCREEN_TIME") {
         return Promise.resolve({
           success: true,
@@ -82,20 +82,47 @@ describe("portrait page", () => {
     await open(async () => ({
       success: true,
       events: [cursor("https://a.example/", at(9))],
+      nextCursor: null,
     }));
     expect(root.textContent).toContain("3 min");
     expect(root.textContent).toContain("3pages");
   });
 
-  it("says a range is too big instead of keeping the last trails", async () => {
-    await open(() =>
-      Promise.reject(
-        new Error("Message exceeded maximum allowed size of 64MiB."),
-      ),
-    );
+  it("says so when trails can't load, instead of keeping the last ones", async () => {
+    await open(async () => ({ success: false }));
     expect(root.querySelector('[role="alert"]')?.textContent).toContain(
-      "pick fewer days",
+      "couldn't load your trails",
     );
     expect(root.querySelector("[data-canvas]")?.textContent).toBe("0");
+  });
+
+  it("shows how far a slow load is, then every page's events", async () => {
+    let sendSecondPage = (_page: unknown) => {};
+    const pages = [
+      Promise.resolve({
+        success: true,
+        events: [cursor("https://a.example/", at(12))],
+        nextCursor: { ts: at(12), id: "c" },
+      }),
+      new Promise((resolve) => (sendSecondPage = resolve)),
+    ];
+    await open(() => pages.shift()!);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 850)));
+    expect(root.querySelector('[role="status"]')?.textContent).toBe(
+      "loading trails 49%",
+    );
+    // The card waits too: its distance and pages come from the same events.
+    expect(root.textContent).not.toContain("3 min");
+
+    await act(async () =>
+      sendSecondPage({
+        success: true,
+        events: [cursor("https://a.example/", at(9))],
+        nextCursor: null,
+      }),
+    );
+    expect(root.querySelector('[role="status"]')).toBeNull();
+    expect(root.querySelector("[data-canvas]")?.textContent).toBe("2");
+    expect(root.textContent).toContain("3 min");
   });
 });

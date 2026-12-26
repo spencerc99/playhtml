@@ -9,6 +9,7 @@ import {
   getColorForEvent,
   getColorForParticipant,
   oldestTs,
+  timeBoundsOf,
   parseColorToHsl,
 } from "../eventUtils";
 
@@ -81,6 +82,13 @@ describe("extractDomain", () => {
 
   it("accepts bare hostnames", () => {
     expect(extractDomain("www.example.com")).toBe("example.com");
+  });
+});
+
+describe("timeBoundsOf", () => {
+  it("handles more times than a function call can take arguments", () => {
+    const times = Array.from({ length: 300_000 }, (_, i) => 10 + i);
+    expect(timeBoundsOf(times)).toEqual({ min: 10, max: 300_009 });
   });
 });
 
