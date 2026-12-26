@@ -64,6 +64,11 @@ const CONTROL_LOG_WINDOW_MS = 5_000;
 export const RECONNECT_DELAY_MIN_MS = 500;
 export const RECONNECT_DELAY_JITTER_MS = 2_500;
 
+// The server drops joins past a small budget per fixed 1,000ms window, so after
+// a burst of identity changes (dragging a color input) the latest one is sent
+// again once a fresh window has started.
+const REJOIN_DELAY_MS = 1_100;
+
 export function pickReconnectionDelay(random: () => number = Math.random): number {
   return RECONNECT_DELAY_MIN_MS + random() * RECONNECT_DELAY_JITTER_MS;
 }
@@ -73,6 +78,8 @@ export class RealtimePresenceTransport {
   private room: string;
   private listeners = new Set<PresenceTransportListener>();
   private latestJoin: PresenceJoinInput | null = null;
+  private lastJoinAt = -Infinity;
+  private rejoinTimer: ReturnType<typeof setTimeout> | null = null;
   private channelValues = new Map<string, unknown>();
   // One peer-folding layer per socket, shared by every consumer (cursors,
   // element awareness, page presence). It subscribes to this transport's raw
@@ -216,8 +223,31 @@ export class RealtimePresenceTransport {
     // navigations, so join() may not be called again and latestJoin.page can go
     // stale server-side until the next explicit join. Page-scoped rooms don't
     // hit this (a new room rebuilds the socket, which re-joins with the new page).
+    const changed =
+      JSON.stringify(this.latestJoin) !== JSON.stringify(snapshot);
     this.latestJoin = snapshot;
     this.sendIfOpen(message);
+    const now = Date.now();
+    if (changed && now - this.lastJoinAt < REJOIN_DELAY_MS) {
+      this.scheduleRejoin();
+    }
+    this.lastJoinAt = now;
+  }
+
+  private scheduleRejoin(): void {
+    this.clearRejoinTimer();
+    this.rejoinTimer = setTimeout(() => {
+      this.rejoinTimer = null;
+      if (this.latestJoin) {
+        this.sendIfOpen({ type: "presence-join", ...this.latestJoin });
+      }
+    }, REJOIN_DELAY_MS);
+  }
+
+  private clearRejoinTimer(): void {
+    if (this.rejoinTimer === null) return;
+    clearTimeout(this.rejoinTimer);
+    this.rejoinTimer = null;
   }
 
   update(channel: string, value: unknown): void {
@@ -252,6 +282,7 @@ export class RealtimePresenceTransport {
       clearTimeout(this.unreachableTimer);
       this.unreachableTimer = null;
     }
+    this.clearRejoinTimer();
     this.peers.destroy();
     if (
       this.usesHandlerProperties &&

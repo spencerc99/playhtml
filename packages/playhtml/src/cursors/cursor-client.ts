@@ -12,13 +12,18 @@ import {
   playerIdentityToUser,
   type User,
   toHexColor,
+  isValidPersonColor,
 } from "@playhtml/common";
 import { SpatialGrid } from "./spatial-grid";
 import { getPresencePage } from "./presence-page";
 import type { CursorOptions, CursorZoneOptions } from "..";
 import { selectAllColors, type UsersAPI } from "../users";
 import { CursorChat } from "./chat";
-import { resolveCursorContainer } from "./container";
+import {
+  findCursorAnchor,
+  getDrawnTransform,
+  resolveCursorContainer,
+} from "./container";
 import { getCursorNetworkIntervalMs } from "./cursor-network-pacing";
 import { CursorPresenceStore } from "./cursor-presence-store";
 import { CURSOR_STALE_MS } from "../presence-utils";
@@ -63,10 +68,14 @@ export function calculateDistance(cursor1: Cursor, cursor2: Cursor): number {
 }
 
 // Coordinate conversion utilities
-// Both modes account for browser zoom via visualViewport.scale so that
-// cursors point to the correct content position regardless of zoom level.
-function getZoomScale(): number {
-  return window.visualViewport?.scale ?? 1;
+// Client coordinates, like getBoundingClientRect and position:fixed, are
+// relative to the layout viewport, which pinch-zoom doesn't move or resize.
+function getLayoutViewportSize(): { width: number; height: number } {
+  const vp = window.visualViewport;
+  return {
+    width: vp ? vp.width * vp.scale : window.innerWidth,
+    height: vp ? vp.height * vp.scale : window.innerHeight,
+  };
 }
 
 function clientToStorageCoordinates(
@@ -74,31 +83,13 @@ function clientToStorageCoordinates(
   clientY: number,
   mode: "relative" | "absolute",
 ): { x: number; y: number } {
-  const scale = getZoomScale();
   if (mode === "relative") {
-    // Convert to viewport percentage (0-100), adjusting for zoom
-    const vp = window.visualViewport;
-    const vpWidth = vp?.width ?? window.innerWidth;
-    const vpHeight = vp?.height ?? window.innerHeight;
-    const vpOffsetLeft = vp?.offsetLeft ?? 0;
-    const vpOffsetTop = vp?.offsetTop ?? 0;
-    return {
-      x: ((clientX + vpOffsetLeft) / (vpWidth * scale)) * 100,
-      y: ((clientY + vpOffsetTop) / (vpHeight * scale)) * 100,
-    };
-  } else {
-    // absolute mode: convert client coordinates to document coordinates,
-    // accounting for both scroll and zoom
-    const vp = window.visualViewport;
-    const scrollX = vp ? vp.pageLeft : window.scrollX;
-    const scrollY = vp ? vp.pageTop : window.scrollY;
-    const offsetLeft = vp?.offsetLeft ?? 0;
-    const offsetTop = vp?.offsetTop ?? 0;
-    return {
-      x: (clientX + offsetLeft) / scale + scrollX,
-      y: (clientY + offsetTop) / scale + scrollY,
-    };
+    // Convert to viewport percentage (0-100)
+    const { width, height } = getLayoutViewportSize();
+    return { x: (clientX / width) * 100, y: (clientY / height) * 100 };
   }
+  // absolute mode: document coordinates
+  return { x: clientX + window.scrollX, y: clientY + window.scrollY };
 }
 
 function storageToClientCoordinates(
@@ -106,31 +97,11 @@ function storageToClientCoordinates(
   y: number,
   mode: "relative" | "absolute",
 ): { x: number; y: number } {
-  const scale = getZoomScale();
   if (mode === "relative") {
-    // Convert from viewport percentage to pixels, adjusting for zoom
-    const vp = window.visualViewport;
-    const vpWidth = vp?.width ?? window.innerWidth;
-    const vpHeight = vp?.height ?? window.innerHeight;
-    const vpOffsetLeft = vp?.offsetLeft ?? 0;
-    const vpOffsetTop = vp?.offsetTop ?? 0;
-    return {
-      x: (x / 100) * vpWidth * scale - vpOffsetLeft,
-      y: (y / 100) * vpHeight * scale - vpOffsetTop,
-    };
-  } else {
-    // absolute mode: convert from document to viewport coordinates,
-    // accounting for both scroll and zoom
-    const vp = window.visualViewport;
-    const scrollX = vp ? vp.pageLeft : window.scrollX;
-    const scrollY = vp ? vp.pageTop : window.scrollY;
-    const offsetLeft = vp?.offsetLeft ?? 0;
-    const offsetTop = vp?.offsetTop ?? 0;
-    return {
-      x: (x - scrollX) * scale - offsetLeft,
-      y: (y - scrollY) * scale - offsetTop,
-    };
+    const { width, height } = getLayoutViewportSize();
+    return { x: (x / 100) * width, y: (y / 100) * height };
   }
+  return { x: x - window.scrollX, y: y - window.scrollY };
 }
 
 // Spring animation system for smooth cursor movement
@@ -369,17 +340,37 @@ function escapeSvgAttribute(value: string): string {
     .replace(/>/g, "&gt;");
 }
 
+// Colors come from other people's browsers, so anything that isn't a plain CSS
+// color is dropped before it reaches markup or a style string.
 function getSvgPaint(value: string): string {
   const trimmed = value.trim();
-  if (
-    /^#[0-9a-fA-F]{3,8}$/.test(trimmed) ||
-    /^rgba?\([0-9.,%\s]+\)$/.test(trimmed) ||
-    /^hsla?\([0-9.,%\s]+\)$/.test(trimmed) ||
-    /^[a-zA-Z]+$/.test(trimmed)
-  ) {
-    return trimmed;
+  return isValidPersonColor(trimmed) ? trimmed : "black";
+}
+
+const MAX_CACHED_HEX_COLORS = 200;
+const hexByColor = new Map<string, string>();
+let colorProbe: CanvasRenderingContext2D | null | undefined;
+
+/** Resolves any CSS color (like "gold" or "oklch(...)") to hex by painting it. */
+function resolveHexColor(color: string): string {
+  const hex = toHexColor(color);
+  if (hex.startsWith("#")) return hex;
+  const cached = hexByColor.get(color);
+  if (cached) return cached;
+  if (colorProbe === undefined) {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 1;
+    colorProbe = canvas.getContext("2d", { willReadFrequently: true });
   }
-  return "black";
+  if (!colorProbe) return color;
+  colorProbe.clearRect(0, 0, 1, 1);
+  colorProbe.fillStyle = color;
+  colorProbe.fillRect(0, 0, 1, 1);
+  const [r, g, b] = colorProbe.getImageData(0, 0, 1, 1).data;
+  const resolved = toHexColor(`rgb(${r}, ${g}, ${b})`);
+  if (hexByColor.size >= MAX_CACHED_HEX_COLORS) hexByColor.clear();
+  hexByColor.set(color, resolved);
+  return resolved;
 }
 
 export class CursorClientAwareness {
@@ -433,16 +424,29 @@ export class CursorClientAwareness {
   // matrix is read live from getComputedStyle so host pan/zoom updates flow
   // through automatically. Returns null for the document.body default
   // (identity, fast path) so today's behavior is preserved.
-  private getContainerMatrix(): { matrix: DOMMatrixReadOnly; rect: DOMRect; el: HTMLElement } | null {
-    const el = resolveCursorContainer(this.options.container);
-    if (!el || el === document.body) return null;
+  //
+  // `origin` is the viewport point that `left: 0; top: 0` lands on: the
+  // anchor's top-left inside its border, moved by how far it has scrolled.
+  private getContainerMatrix(): {
+    matrix: { a: number; b: number; c: number; d: number };
+    origin: { x: number; y: number };
+  } | null {
+    const container = resolveCursorContainer(this.options.container);
+    if (!container || container === document.body) return null;
     if (typeof DOMMatrixReadOnly === "undefined") return null;
-    const t = getComputedStyle(el).transform;
-    const matrix =
-      !t || t === "none"
-        ? new DOMMatrixReadOnly()
-        : new DOMMatrixReadOnly(t);
-    return { matrix, rect: el.getBoundingClientRect(), el };
+    const el = findCursorAnchor(container, this.coordinateMode);
+    if (!el) return null;
+    const matrix = getDrawnTransform(el);
+    const rect = el.getBoundingClientRect();
+    const insetX = el.clientLeft - el.scrollLeft;
+    const insetY = el.clientTop - el.scrollTop;
+    return {
+      matrix,
+      origin: {
+        x: rect.left + matrix.a * insetX + matrix.c * insetY,
+        y: rect.top + matrix.b * insetX + matrix.d * insetY,
+      },
+    };
   }
 
   private clientToStorage(clientX: number, clientY: number): { x: number; y: number } {
@@ -471,8 +475,8 @@ export class CursorClientAwareness {
       const d = m.matrix.d;
       const det = a * d - b * c;
       if (det === 0) return { x: 0, y: 0 };
-      const dx = clientX - m.rect.left;
-      const dy = clientY - m.rect.top;
+      const dx = clientX - m.origin.x;
+      const dy = clientY - m.origin.y;
       return {
         x: (d * dx - c * dy) / det,
         y: (a * dy - b * dx) / det,
@@ -493,8 +497,8 @@ export class CursorClientAwareness {
       const c = m.matrix.c;
       const d = m.matrix.d;
       return {
-        x: a * x + c * y + m.rect.left,
-        y: b * x + d * y + m.rect.top,
+        x: a * x + c * y + m.origin.x,
+        y: b * x + d * y + m.origin.y,
       };
     }
     return storageToClientCoordinates(x, y, this.coordinateMode);
@@ -511,6 +515,23 @@ export class CursorClientAwareness {
     return {
       x: rect.left + zone.relX * rect.width,
       y: rect.top + zone.relY * rect.height,
+    };
+  }
+
+  // Where to position a cursor so its center lands on a zone's viewport point,
+  // in the space cursors are drawn in: container-local, document, or viewport.
+  private zoneTargetCoords(
+    point: { x: number; y: number },
+    stableId: string,
+  ): { x: number; y: number } {
+    const { x, y } =
+      this.coordinateMode === "absolute" || this.getContainerMatrix()
+        ? this.clientToStorage(point.x, point.y)
+        : point;
+    const cursorEl = this.cursors.get(stableId);
+    return {
+      x: x - (cursorEl ? cursorEl.offsetWidth / 2 : 0),
+      y: y - (cursorEl ? cursorEl.offsetHeight / 2 : 0),
     };
   }
 
@@ -1211,22 +1232,9 @@ export class CursorClientAwareness {
     // For cursors in a zone, re-resolve from the zone element's current
     // bounding rect so the cursor tracks the element after scroll/resize.
     if (presence.zone) {
-      const zoneEntry = this.zones.get(presence.zone.zoneId);
-      if (zoneEntry && document.contains(zoneEntry.element)) {
-        const rect = zoneEntry.element.getBoundingClientRect();
-        const cursorEl = this.cursors.get(stableId);
-        const offsetX = cursorEl ? cursorEl.offsetWidth / 2 : 0;
-        const offsetY = cursorEl ? cursorEl.offsetHeight / 2 : 0;
-        const zoneViewportX = rect.left + presence.zone.relX * rect.width - offsetX;
-        const zoneViewportY = rect.top + presence.zone.relY * rect.height - offsetY;
-        if (this.coordinateMode === "absolute") {
-          animator.snapTo({
-            x: zoneViewportX + window.scrollX,
-            y: zoneViewportY + window.scrollY,
-          });
-        } else {
-          animator.snapTo({ x: zoneViewportX, y: zoneViewportY });
-        }
+      const zonePoint = this.resolveZoneClientPoint(presence.zone);
+      if (zonePoint) {
+        animator.snapTo(this.zoneTargetCoords(zonePoint, stableId));
         return;
       }
     }
@@ -1347,6 +1355,13 @@ export class CursorClientAwareness {
   }
 
   refreshContainer(): void {
+    // A navigation that swaps the head or body drops what we added to them.
+    this.chat?.reattach();
+    if (!document.getElementById("playhtml-cursor-styles")) {
+      this.isStylesAdded = false;
+      this.addCursorStyles();
+    }
+
     const next = resolveCursorContainer(this.options.container) ?? document.body;
     if (next === this.lastKnownContainer) return;
 
@@ -1367,15 +1382,24 @@ export class CursorClientAwareness {
     }
   }
 
-  // Re-invoke getCursorStyle for all currently rendered cursors. Called after
-  // SPA navigation so consumers can re-evaluate per-page visibility decisions.
+  // Re-evaluate per-page decisions after SPA navigation: tell others which page
+  // our cursor is on now, and re-run shouldRenderCursor and getCursorStyle for
+  // the cursors we already know about.
   refreshCursorStyles(): void {
+    if (this.currentCursor) this.updateCursorAwareness();
+    if (this.options.shouldRenderCursor) this.updateAllCursors();
     if (!this.options.getCursorStyle && this.zones.size === 0) return;
     for (const [stableId, cursorElement] of this.cursors.entries()) {
       const presence = this.findAwarenessByStableId(stableId);
       if (!presence) continue;
       const zoneId = this.cursorZoneState.get(stableId) ?? null;
       this.applyZoneStyling(cursorElement, presence, zoneId, stableId);
+    }
+  }
+
+  private updateAllCursors(): void {
+    for (const [stableId, presence] of this.activeCursorPresenceEntries()) {
+      this.updateCursor(stableId, presence);
     }
   }
 
@@ -1390,6 +1414,15 @@ export class CursorClientAwareness {
     stableId: string,
     cursorData: ValidCursorPresence,
   ): void {
+    // Check if this cursor should be rendered
+    if (
+      this.options.shouldRenderCursor &&
+      !this.options.shouldRenderCursor(cursorData)
+    ) {
+      this.removeCursor(stableId);
+      return;
+    }
+
     // Cancel any pending fade-out removal -- this cursor is still active
     const pendingTimeout = this.pendingRemovals.get(stableId);
     if (pendingTimeout) {
@@ -1403,15 +1436,6 @@ export class CursorClientAwareness {
     }
 
     const identity = cursorData.playerIdentity;
-
-    // Check if this cursor should be rendered
-    if (
-      this.options.shouldRenderCursor &&
-      !this.options.shouldRenderCursor(cursorData)
-    ) {
-      this.removeCursor(stableId);
-      return;
-    }
 
     let cursorElement = this.cursors.get(stableId);
     const cursor = cursorData.cursor;
@@ -1453,23 +1477,7 @@ export class CursorClientAwareness {
     const zonePoint = zone ? this.resolveZoneClientPoint(zone) : null;
     if (zone) {
       if (zonePoint) {
-        // Center the cursor element on the target point by offsetting
-        // by half its rendered dimensions.
-        const cursorEl = this.cursors.get(stableId);
-        const offsetX = cursorEl ? cursorEl.offsetWidth / 2 : 0;
-        const offsetY = cursorEl ? cursorEl.offsetHeight / 2 : 0;
-        const zoneViewportX = zonePoint.x - offsetX;
-        const zoneViewportY = zonePoint.y - offsetY;
-        if (this.coordinateMode === "absolute") {
-          // getBoundingClientRect returns viewport coords; convert to document
-          // coords since absolute-mode cursors use position:absolute.
-          targetCoords = {
-            x: zoneViewportX + window.scrollX,
-            y: zoneViewportY + window.scrollY,
-          };
-        } else {
-          targetCoords = { x: zoneViewportX, y: zoneViewportY };
-        }
+        targetCoords = this.zoneTargetCoords(zonePoint, stableId);
         inZone = true;
       } else {
         // Zone not registered locally: fall back
@@ -1491,10 +1499,11 @@ export class CursorClientAwareness {
     );
 
     // In relative (fixed) mode, clamp to viewport so cursors stay visible.
-    // In absolute mode, coords are document-space — no clamping needed.
+    // In absolute mode, coords are document-space, and in a cursor container
+    // they are container-local — no clamping needed.
     let clampedTargetX = targetCoords.x;
     let clampedTargetY = targetCoords.y;
-    if (this.coordinateMode === "relative") {
+    if (this.coordinateMode === "relative" && !this.getContainerMatrix()) {
       const cursorSize = 20;
       const margin = 2;
       const viewportWidth = window.innerWidth;
@@ -1672,14 +1681,13 @@ export class CursorClientAwareness {
   }
 
   private removeCursor(stableId: string): void {
+    // Already fading out: let that finish instead of starting the wait over.
+    if (this.pendingRemovals.has(stableId)) return;
+
     const element = this.cursors.get(stableId);
     if (element) {
       element.classList.remove("playhtml-cursor-fade-in");
       element.classList.add("playhtml-cursor-fade-out");
-
-      // Cancel any existing pending removal for this stableId
-      const existing = this.pendingRemovals.get(stableId);
-      if (existing) clearTimeout(existing);
 
       const timeout = setTimeout(() => {
         element.remove();
@@ -1812,12 +1820,15 @@ export class CursorClientAwareness {
     // Add name if present (requires identity with primary color)
     const name = playerIdentity?.name;
     if (name && playerIdentity) {
-      const color = getPrimaryColor(playerIdentity);
-      const truncatedName = name.length > 10 ? name.slice(0, 10) + ".." : name;
+      const color = getSvgPaint(getPrimaryColor(playerIdentity));
+      const chars = Array.from(name);
+      const truncatedName =
+        chars.length > 10 ? chars.slice(0, 10).join("") + ".." : name;
 
-      const borderColor = this.opacifyColor(color, 0.6);
-      const boxShadowColor = this.opacifyColor(color, 0.3);
-      const contrastColor = this.getContrastColor(color);
+      const hexColor = resolveHexColor(color);
+      const borderColor = this.opacifyColor(hexColor, 0.6);
+      const boxShadowColor = this.opacifyColor(hexColor, 0.3);
+      const contrastColor = this.getContrastColor(hexColor);
 
       const nameElement = document.createElement("div");
       nameElement.className = "playhtml-cursor-name";
@@ -1926,15 +1937,11 @@ export class CursorClientAwareness {
   }
 
   private setCursorVisibility(element: HTMLElement, visible: boolean): void {
+    // Only `display`: an inline opacity or transform here would override the
+    // page's getCursorStyle and the fade-out class.
     const { style } = element;
     const display = visible ? "block" : "none";
-    const opacity = visible ? "1" : "0";
     if (style.display !== display) style.display = display;
-    if (style.opacity !== opacity) style.opacity = opacity;
-    if (!element.dataset.animating) {
-      const transform = visible ? "scale(1)" : "scale(0.8)";
-      if (style.transform !== transform) style.transform = transform;
-    }
   }
 
   private updateAllCursorVisibility(): void {
@@ -1969,9 +1976,7 @@ export class CursorClientAwareness {
     Object.assign(this.options, options);
 
     if ("shouldRenderCursor" in options) {
-      for (const [stableId, presence] of this.activeCursorPresenceEntries()) {
-        this.updateCursor(stableId, presence);
-      }
+      this.updateAllCursors();
     }
 
     // Update visibility threshold if changed
@@ -2247,7 +2252,6 @@ export class CursorClientAwareness {
     const targetEl: HTMLElement =
       (el.querySelector("svg") as HTMLElement | null) ?? el;
 
-    el.dataset.animating = "true";
     // Force cursor visible during animation (may have been hidden by visibility threshold)
     const savedDisplay = el.style.display;
     const savedOpacity = el.style.opacity;
@@ -2262,7 +2266,6 @@ export class CursorClientAwareness {
       if (cleaned) return;
       cleaned = true;
       targetEl.classList.remove(animationClass);
-      delete el.dataset.animating;
       el.style.transition = savedTransition;
       el.style.display = savedDisplay;
       el.style.opacity = savedOpacity;

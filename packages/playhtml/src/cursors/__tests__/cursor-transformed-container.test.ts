@@ -52,6 +52,21 @@ class TestMatrix {
   }
 }
 
+function remoteCursorAt(x: number, y: number) {
+  return {
+    type: "presence-sync",
+    peers: {
+      remote: {
+        identity: {
+          publicKey: "remote",
+          playerStyle: { colorPalette: ["#00ff00"] },
+        },
+        cursor: { cursor: { x, y, pointer: "mouse" }, page: "/", at: Date.now() },
+      },
+    },
+  } as any;
+}
+
 describe("transformed cursor container", () => {
   afterEach(() => {
     vi.restoreAllMocks();
@@ -138,4 +153,168 @@ describe("transformed cursor container", () => {
     expect(stored.y).toBeCloseTo(400, 5);
     client.destroy();
   });
+
+  it("doesn't clamp container coordinates to the viewport in relative mode", () => {
+    const container = document.createElement("div");
+    container.id = "canvas";
+    container.style.position = "relative";
+    document.body.appendChild(container);
+
+    const { client, transport } = createTransportCursorClient({
+      enabled: true,
+      coordinateMode: "relative",
+      container: "#canvas",
+      playerIdentity: {
+        publicKey: "pk-test",
+        playerStyle: { colorPalette: ["#ff0000"] },
+      } as any,
+    });
+    transport.emit(remoteCursorAt(window.innerWidth + 2000, 1200));
+
+    const cursor = container.querySelector<HTMLElement>(".playhtml-cursor-other")!;
+    expect(cursor.style.left).toBe(`${window.innerWidth + 2000}px`);
+    client.destroy();
+  });
+
+  it("uses page coordinates in a static, untransformed container", () => {
+    const layer = document.createElement("div");
+    layer.id = "cursor-layer";
+    layer.style.position = "static";
+    document.body.appendChild(layer);
+    layer.getBoundingClientRect = () => new DOMRect(0, 1500, 800, 0);
+
+    const { client } = createTransportCursorClient({
+      enabled: true,
+      container: "#cursor-layer",
+      playerIdentity: {
+        publicKey: "pk-test",
+        playerStyle: { colorPalette: ["#ff0000"] },
+      } as any,
+    });
+    expect((client as any).clientToStorage(300, 200)).toEqual({ x: 300, y: 200 });
+    client.destroy();
+  });
+
+  it("measures from a positioned panel around a static container", () => {
+    const panel = document.createElement("div");
+    panel.style.position = "absolute";
+    panel.getBoundingClientRect = () => new DOMRect(200, 100, 400, 400);
+    Object.defineProperty(panel, "clientLeft", { value: 5 });
+    panel.scrollTop = 30;
+    const layer = document.createElement("div");
+    layer.id = "cursor-layer";
+    layer.style.position = "static";
+    layer.getBoundingClientRect = () => new DOMRect(205, 70, 400, 0);
+    panel.appendChild(layer);
+    document.body.appendChild(panel);
+
+    const { client } = createTransportCursorClient({
+      enabled: true,
+      coordinateMode: "absolute",
+      container: "#cursor-layer",
+      playerIdentity: {
+        publicKey: "pk-test",
+        playerStyle: { colorPalette: ["#ff0000"] },
+      } as any,
+    });
+    expect((client as any).clientToStorage(300, 200)).toEqual({ x: 95, y: 130 });
+    expect((client as any).storageToClient(95, 130)).toEqual({ x: 300, y: 200 });
+    client.destroy();
+  });
+
+  it("measures from the panel inside a zoomed canvas in relative mode", () => {
+    // Cursors here are position: absolute, so they land on the panel, drawn
+    // at the canvas's scale.
+    const canvas = document.createElement("div");
+    canvas.style.transform = "matrix(2, 0, 0, 2, 0, 0)";
+    canvas.getBoundingClientRect = () => new DOMRect(0, 0, 800, 800);
+    const panel = document.createElement("div");
+    panel.style.position = "relative";
+    panel.getBoundingClientRect = () => new DOMRect(160, 120, 400, 400);
+    const layer = document.createElement("div");
+    layer.id = "cursor-layer";
+    panel.appendChild(layer);
+    canvas.appendChild(panel);
+    document.body.appendChild(canvas);
+
+    const { client } = createTransportCursorClient({
+      enabled: true,
+      coordinateMode: "relative",
+      container: "#cursor-layer",
+      playerIdentity: {
+        publicKey: "pk-test",
+        playerStyle: { colorPalette: ["#ff0000"] },
+      } as any,
+    });
+    expect((client as any).clientToStorage(300, 200)).toEqual({ x: 70, y: 40 });
+    expect((client as any).storageToClient(70, 40)).toEqual({ x: 300, y: 200 });
+    client.destroy();
+  });
+
+  it("draws a zone cursor inside the container's own space", () => {
+    const container = document.createElement("div");
+    container.id = "canvas";
+    container.style.transform = "matrix(2, 0, 0, 2, -300, -100)";
+    container.getBoundingClientRect = () => new DOMRect(-300, -100, 0, 0);
+    const zone = document.createElement("div");
+    zone.id = "zone";
+    zone.getBoundingClientRect = () => new DOMRect(300, 300, 200, 200);
+    container.appendChild(zone);
+    document.body.appendChild(container);
+
+    const { client, transport } = createTransportCursorClient({
+      enabled: true,
+      container: "#canvas",
+      playerIdentity: {
+        publicKey: "pk-test",
+        playerStyle: { colorPalette: ["#ff0000"] },
+      } as any,
+    });
+    client.registerZone(zone);
+    const message = remoteCursorAt(0, 0);
+    message.peers.remote.cursor.zone = { zoneId: "zone", relX: 0.5, relY: 0.5 };
+    transport.emit(message);
+
+    // The zone's center is viewport (400, 400): 2 * 350 - 300, 2 * 250 - 100.
+    const cursor = container.querySelector<HTMLElement>(".playhtml-cursor-other")!;
+    expect(cursor.style.left).toBe("350px");
+    expect(cursor.style.top).toBe("250px");
+    client.destroy();
+  });
+
+  for (const [mode, stored] of [
+    ["absolute", { x: 300, y: 1500 }],
+    ["relative", { x: 75, y: 62.5 }],
+  ] as const) {
+    it(`ignores pinch-zoom in ${mode} mode`, () => {
+      // A 400x800 page zoomed in 2x and panned, scrolled down 1000px.
+      vi.stubGlobal("visualViewport", {
+        scale: 2,
+        width: 200,
+        height: 400,
+        offsetLeft: 150,
+        offsetTop: 200,
+        pageLeft: 150,
+        pageTop: 1200,
+        addEventListener() {},
+        removeEventListener() {},
+      });
+      vi.stubGlobal("scrollY", 1000);
+
+      const { client } = createTransportCursorClient({
+        enabled: true,
+        coordinateMode: mode,
+        playerIdentity: {
+          publicKey: "pk-test",
+          playerStyle: { colorPalette: ["#ff0000"] },
+        } as any,
+      });
+      expect((client as any).clientToStorage(300, 500)).toEqual(stored);
+      expect((client as any).storageToClient(stored.x, stored.y)).toEqual({
+        x: 300,
+        y: 500,
+      });
+      client.destroy();
+    });
+  }
 });
