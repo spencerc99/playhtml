@@ -3,6 +3,7 @@
 
 import { createSupabaseClient, type Env } from '../lib/supabase';
 import { readBodyTextCapped } from '../lib/requestInput';
+import { hideSecretTyping } from '../lib/secretTyping';
 import {
   getValidEventTypes,
   type CollectionEventType,
@@ -378,7 +379,10 @@ export async function handleIngest(
       }
     }
 
-    const typedEvents = events.map(toPostgresSafe) as IngestEvent[];
+    const typedEvents = (events.map(toPostgresSafe) as IngestEvent[]).map((event) => ({
+      ...event,
+      data: hideSecretTyping(event.type, event.data, event.meta.url),
+    }));
     const metadataSnapshots: PageMetadataSnapshot[] = [];
     for (const event of typedEvents) {
       const snapshot = extractPageMetadataSnapshot(event);

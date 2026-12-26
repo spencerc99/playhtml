@@ -2726,6 +2726,111 @@ describe("quarantine data safety", () => {
     );
   });
 
+  function documentUpdateMessage(key: string, value: string): Uint8Array {
+    const editor = new Y.Doc();
+    editor.getMap("play").set(key, value);
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, 0);
+    syncProtocol.writeUpdate(encoder, Y.encodeStateAsUpdate(editor));
+    editor.destroy();
+    return encoding.toUint8Array(encoder);
+  }
+
+  function plainConnection(id: string) {
+    const state: Record<string, unknown> = {};
+    return {
+      id,
+      readyState: 1,
+      send: () => {},
+      close: () => {},
+      get state() {
+        return state;
+      },
+      setState: (next: unknown) => {
+        Object.assign(
+          state,
+          typeof next === "function" ? next(state) : next
+        );
+      },
+    };
+  }
+
+  test("compaction keeps a socket edit that arrives while it reads the saved copy", async () => {
+    const { room } = createRoom();
+    room.documentLoadCompleted = true;
+    room.attachPersistenceObserver();
+    room.document.getMap("play").set("before", "present");
+    const candidate = room.buildCompactedDocument(room.document);
+    expect(candidate).not.toBeNull();
+    persistedRow.document = candidate.sourceBase64;
+
+    beforeDocumentRead = async () => {
+      beforeDocumentRead = null;
+      await room.onMessage(
+        plainConnection("editor"),
+        documentUpdateMessage("during-read", "kept")
+      );
+    };
+    const originalWarn = console.warn;
+    console.warn = () => {};
+    try {
+      expect(
+        await room.commitCompactedDocument({ compactedDocument: candidate })
+      ).toBe(false);
+    } finally {
+      console.warn = originalWarn;
+    }
+
+    expect(room.document.getMap("play").get("during-read")).toBe("kept");
+    const persistedDoc = new Y.Doc();
+    Y.applyUpdate(
+      persistedDoc,
+      new Uint8Array(Buffer.from(persistedRow.document!, "base64"))
+    );
+    expect(persistedDoc.getMap("play").get("during-read")).toBe("kept");
+  });
+
+  test("compaction logs socket edits dropped while it saves", async () => {
+    const { room } = createRoom();
+    room.documentLoadCompleted = true;
+    room.attachPersistenceObserver();
+    room.document.getMap("play").set("before", "present");
+    const candidate = room.buildCompactedDocument(room.document);
+    expect(candidate).not.toBeNull();
+
+    beforeUpsert = async () => {
+      beforeUpsert = null;
+      await room.onMessage(
+        plainConnection("editor"),
+        documentUpdateMessage("during-save", "dropped")
+      );
+    };
+    const warnings: string[] = [];
+    const originalWarn = console.warn;
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args.map(String).join(" "));
+    };
+    try {
+      expect(
+        await room.commitCompactedDocument({
+          compactedDocument: candidate,
+          validatePersistedSource: false,
+        })
+      ).toBe(true);
+    } finally {
+      console.warn = originalWarn;
+    }
+
+    expect(room.document.getMap("play").has("during-save")).toBe(false);
+    expect(
+      warnings.some((line) =>
+        line.includes(
+          "Dropped socket edits while compaction paused saves: room=example-room, messages=1"
+        )
+      )
+    ).toBe(true);
+  });
+
   test("a restart keeps the previous document when compaction did not commit", async () => {
     const { room, storage } = createRoom();
     room.documentLoadCompleted = true;
