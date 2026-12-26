@@ -35,6 +35,8 @@ const URL_TYPE_TS_INDEX = "normalizedUrlTypeTsId";
 // Not an event id: where the background fill of event_keys has reached.
 const EVENT_KEYS_BACKFILL_ID = "__event_keys_backfill__";
 const EVENT_KEYS_BACKFILL_BATCH = 250;
+// How long a large import can go quiet before it counts as abandoned.
+export const IMPORT_SILENCE_MS = 20_000;
 const AGGREGATE_URLS_STORE_NAME = "aggregate_urls";
 const AGGREGATE_DAYS_STORE_NAME = "aggregate_days";
 const STATS_BACKFILL_STATE_KEY = "__stats_backfill_state__";
@@ -480,6 +482,8 @@ export class LocalEventStore {
   // the import to end.
   private eventKeysFillPaused = false;
   private importKeysChoice: Promise<boolean> | null = null;
+  private importBatchesStoring = 0;
+  private importExpiry: ReturnType<typeof setTimeout> | null = null;
   private statsBackfillComplete = false;
   private daysBackfillPromise: Promise<void> | null = null;
   private daysBackfillComplete = false;
@@ -3183,6 +3187,40 @@ export class LocalEventStore {
     events: CollectionEvent[],
     importSize = 0,
   ): Promise<CollectionEvent[]> {
+    this.importBatchesStoring++;
+    try {
+      return await this.storeImportedEventBatch(events, importSize);
+    } finally {
+      this.importBatchesStoring--;
+      this.importStillRunning();
+    }
+  }
+
+  /**
+   * Keeps the event_keys fill waiting for a large import. The page running the
+   * import can be closed or reloaded without a word, so the fill resumes by
+   * itself once neither a batch nor this call has come for a while. If the
+   * import was only slow, its next batch pauses the fill again.
+   */
+  importStillRunning(): void {
+    this.stopImportExpiry();
+    if (!this.eventKeysFillPaused) return;
+    this.importExpiry = setTimeout(() => {
+      this.importExpiry = null;
+      // A batch still being stored starts the wait again when it is done.
+      if (this.importBatchesStoring === 0) this.resumeEventKeysFill();
+    }, IMPORT_SILENCE_MS);
+  }
+
+  private stopImportExpiry(): void {
+    if (this.importExpiry !== null) clearTimeout(this.importExpiry);
+    this.importExpiry = null;
+  }
+
+  private async storeImportedEventBatch(
+    events: CollectionEvent[],
+    importSize: number,
+  ): Promise<CollectionEvent[]> {
     // Settle both backfills first so marking them stale below cannot start a
     // second rebuild while the import is still storing batches.
     await this.ensureSessionStatsBackfilled();
@@ -3249,6 +3287,7 @@ export class LocalEventStore {
 
   /** Lets the event_keys fill run again once an import has stored its events. */
   private resumeEventKeysFill(): void {
+    this.stopImportExpiry();
     this.importKeysChoice = null;
     if (!this.eventKeysFillPaused) return;
     this.eventKeysFillPaused = false;
@@ -3262,6 +3301,7 @@ export class LocalEventStore {
    * failed, stored events they do not count yet. Returns whether it rebuilt.
    */
   async finishImport(onProgress?: StatsRebuildListener): Promise<boolean> {
+    this.stopImportExpiry();
     await this.ensureInitialized();
     const stale =
       this.importStatsStale ||

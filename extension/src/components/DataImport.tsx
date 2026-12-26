@@ -365,6 +365,10 @@ export function useDataImport({
       const group = pictures;
       pictures = [];
       if (group.length === 0) return;
+      // Pictures can take minutes, and the background hears nothing of them.
+      browser.runtime
+        .sendMessage({ type: "IMPORT_STILL_RUNNING" })
+        .catch(() => {});
       await importImages(group);
       rowsRead.images += group.length;
     };

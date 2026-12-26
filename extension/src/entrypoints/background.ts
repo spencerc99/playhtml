@@ -1415,6 +1415,12 @@ export default defineBackground(() => {
       return true
     }
 
+    if (message.type === 'IMPORT_STILL_RUNNING') {
+      store.importStillRunning()
+      reply({ success: true })
+      return true
+    }
+
     if (message.type === 'FINISH_IMPORT') {
       ;(async () => {
         try {

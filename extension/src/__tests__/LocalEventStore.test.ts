@@ -9,6 +9,7 @@ import {
 } from "fake-indexeddb";
 import {
   LocalEventStore,
+  IMPORT_SILENCE_MS,
   type DomainStatsAggregate,
 } from "../storage/LocalEventStore";
 import type { CollectionEvent } from "../collectors/types";
@@ -1965,6 +1966,75 @@ describe("LocalEventStore pending uploads", () => {
 
     expect(await fillState(restarted)).toBe("complete");
     expect(await pageCursors(restarted)).toEqual(["imported"]);
+  });
+
+  describe("when the page running a large import goes quiet", () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    const startImport = async (store: LocalEventStore) =>
+      store.addImportedEventBatch(
+        [{ ...event("b-imported", "cursor"), ts: 2_000 }],
+        50,
+      );
+
+    // The fill rests between batches, on the faked clock.
+    const fillEnded = async (store: LocalEventStore) => {
+      let ended = false;
+      const fill = store.ensureEventKeysBackfilled().then(() => {
+        ended = true;
+      });
+      while (!ended) await vi.advanceTimersByTimeAsync(10);
+      await fill;
+    };
+
+    it("fills the newest-of-type lookup without a restart", async () => {
+      const store = createStore();
+      await startImport(store);
+      await fillEnded(store);
+      expect(await fillState(store)).toBe("running");
+
+      await vi.advanceTimersByTimeAsync(IMPORT_SILENCE_MS);
+      await fillEnded(store);
+
+      expect(await fillState(store)).toBe("complete");
+      expect(await pageCursors(store)).toEqual(["b-imported"]);
+    });
+
+    it("keeps waiting while the page says the import is running", async () => {
+      const store = createStore();
+      await startImport(store);
+      for (let i = 0; i < 3; i++) {
+        await vi.advanceTimersByTimeAsync(IMPORT_SILENCE_MS - 1);
+        store.importStillRunning();
+      }
+      await fillEnded(store);
+      expect(await fillState(store)).toBe("running");
+    });
+
+    it("covers events that a slow import stores after the fill resumed", async () => {
+      const store = createStore();
+      await startImport(store);
+      await vi.advanceTimersByTimeAsync(IMPORT_SILENCE_MS);
+      await fillEnded(store);
+      expect(await fillState(store)).toBe("complete");
+
+      // Its id sorts before everything the fill already went past.
+      await store.addImportedEventBatch(
+        [{ ...event("a-late", "cursor"), ts: 1_000 }],
+        50,
+      );
+      expect(await fillState(store)).toBe("running");
+      await store.finishImport();
+      await fillEnded(store);
+
+      expect(await fillState(store)).toBe("complete");
+      expect(await pageCursors(store)).toEqual(["a-late", "b-imported"]);
+    });
   });
 
   it("leaves deleted events out of newest-of-type reads", async () => {
