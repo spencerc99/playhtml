@@ -21,6 +21,7 @@ describe('cleanPageTitle', () => {
     'Party @ 7.30pm',
     '@scope/package - npm',
     'package@1 released',
+    'react@18.2.0 - npm',
     'How to Write an Email',
   ])('leaves %j alone', (title) => {
     expect(cleanPageTitle(title)).toBe(title);
@@ -29,6 +30,7 @@ describe('cleanPageTitle', () => {
   it('stays quick on a very long title', () => {
     const start = performance.now();
     cleanPageTitle('a'.repeat(1_000_000));
+    cleanPageTitle(`a@${'a.'.repeat(500_000)}1`);
     expect(performance.now() - start).toBeLessThan(2_000);
   });
 });
