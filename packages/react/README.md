@@ -150,7 +150,7 @@ export const ReactionView = withSharedState(
           }
         }}
         className={`reaction ${hasReacted ? "reacted" : ""}`}
-        selector-id=".reactions reaction"
+        selector-id=".reactions .reaction"
       >
         {emoji} <span className="count">{data.count}</span>
       </button>

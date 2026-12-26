@@ -5,6 +5,7 @@ import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import type * as React from "react";
 import { PlayContext, PRE_SYNC_ME } from "./PlayProvider";
 import playhtml from "./playhtml-singleton";
+import { isEditingText } from "./utils";
 import {
   CursorPresenceView,
   PageDataChannel,
@@ -38,12 +39,28 @@ function usePlayhtmlSubscription<T>(
   dependencies: React.DependencyList,
 ): T {
   const [value, setValue] = useState<T>(initialValue);
+  const [retryCount, setRetryCount] = useState(0);
 
   useEffect(() => {
     setValue(initialValue());
     if (isLoading) return;
+    // A router can change the URL in the same commit that mounts the next
+    // page. playhtml is then already loading that page's room while this
+    // render still saw the previous one as ready, so wait for the new room.
+    if (playhtml.isLoading) {
+      let cancelled = false;
+      void playhtml.ready.then(
+        () => {
+          if (!cancelled) setRetryCount((count) => count + 1);
+        },
+        () => {},
+      );
+      return () => {
+        cancelled = true;
+      };
+    }
     return subscribe(setValue);
-  }, [isLoading, ...dependencies]);
+  }, [isLoading, retryCount, ...dependencies]);
 
   return value;
 }
@@ -201,10 +218,12 @@ export function usePageData<T>(
 ): [T, (data: PageDataSetter<T>) => void] {
   const { isLoading } = useContext(PlayContext);
   const channelRef = useRef<PageDataChannel<T> | null>(null);
+  const setDataStateRef = useRef<((data: T) => void) | null>(null);
   const data = usePlayhtmlSubscription(
     isLoading,
     () => defaultValue,
     (setDataState) => {
+      setDataStateRef.current = setDataState;
       const channel = playhtml.createPageData<T>(name, defaultValue);
       channelRef.current = channel;
       setDataState(channel.getData());
@@ -226,6 +245,9 @@ export function usePageData<T>(
         return;
       }
       channel.setData(next);
+      // A controlled input needs its new value before the event ends, or React
+      // puts the old one back and the caret jumps to the end.
+      if (isEditingText()) setDataStateRef.current?.(channel.getData());
     },
     [isLoading, name],
   );
