@@ -9,7 +9,9 @@ import { MAX_PRESENCE_VALUE_BYTES } from "@playhtml/common";
 import {
   checkEdgeRateLimit,
   checkMessageRate,
+  getOverloadWarning,
   isDurableObjectOverloadError,
+  type OverloadLogState,
   isPresenceMessageTooLarge,
   countOtherConnections,
   isRoomAtConnectionLimit,
@@ -315,5 +317,68 @@ describe("checkEdgeRateLimit", () => {
     expect(await checkEdgeRateLimit(roomRequest("1.2.3.4"), limiter)).toBe(
       null
     );
+  });
+});
+
+describe("getOverloadWarning", () => {
+  const error = new Error("Durable Object is overloaded. Too many requests queued.");
+  const url = "https://sync.example/parties/presence/example.com-lobby?token=secret";
+
+  it("names the room without the query string", () => {
+    const warning = getOverloadWarning(new Map(), url, error, 0);
+    expect(warning).toBe(
+      "[ServerLimits] Room too busy, returned 503: " +
+        "path=/parties/presence/example.com-lobby, skippedSinceLastLog=0, " +
+        'error="Durable Object is overloaded. Too many requests queued."'
+    );
+  });
+
+  it("logs each room at most once a minute and counts what it skipped", () => {
+    const state: OverloadLogState = new Map();
+    expect(getOverloadWarning(state, url, error, 0)).not.toBeNull();
+    expect(getOverloadWarning(state, url, error, 1_000)).toBeNull();
+    expect(getOverloadWarning(state, url, error, 59_999)).toBeNull();
+    expect(
+      getOverloadWarning(
+        state,
+        "https://sync.example/parties/main/other",
+        error,
+        1_000
+      )
+    ).not.toBeNull();
+    expect(getOverloadWarning(state, url, error, 60_000)).toContain(
+      "skippedSinceLastLog=2"
+    );
+  });
+
+  it("keeps each room's cooldown and skipped count when too many rooms are busy", () => {
+    const state: OverloadLogState = new Map();
+    const roomUrl = (room: number) =>
+      `https://sync.example/parties/main/${room}`;
+    const warnings = Array.from({ length: 1_200 }, (_, room) =>
+      getOverloadWarning(state, roomUrl(room), error, 0)
+    );
+    expect(warnings.filter((warning) => warning !== null)).toHaveLength(500);
+    expect(state.size).toBe(500);
+
+    expect(getOverloadWarning(state, roomUrl(0), error, 1_000)).toBeNull();
+    expect(getOverloadWarning(state, roomUrl(0), error, 60_000)).toContain(
+      "skippedSinceLastLog=1"
+    );
+  });
+
+  it("logs new rooms again once older ones expire", () => {
+    const state: OverloadLogState = new Map();
+    for (let room = 0; room < 500; room++) {
+      getOverloadWarning(
+        state,
+        `https://sync.example/parties/main/${room}`,
+        error,
+        room < 100 ? 0 : 30_000
+      );
+    }
+    expect(getOverloadWarning(state, url, error, 59_999)).toBeNull();
+    expect(getOverloadWarning(state, url, error, 60_000)).not.toBeNull();
+    expect(state.size).toBe(401);
   });
 });
