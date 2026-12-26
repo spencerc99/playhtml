@@ -19,7 +19,7 @@ import { getPresencePage } from "./presence-page";
 import type { CursorOptions, CursorZoneOptions } from "..";
 import { selectAllColors, type UsersAPI } from "../users";
 import { CursorChat } from "./chat";
-import { resolveCursorContainer } from "./container";
+import { findCursorAnchor, resolveCursorContainer } from "./container";
 import { getCursorNetworkIntervalMs } from "./cursor-network-pacing";
 import { CursorPresenceStore } from "./cursor-presence-store";
 import { CURSOR_STALE_MS } from "../presence-utils";
@@ -420,19 +420,33 @@ export class CursorClientAwareness {
   // matrix is read live from getComputedStyle so host pan/zoom updates flow
   // through automatically. Returns null for the document.body default
   // (identity, fast path) so today's behavior is preserved.
-  private getContainerMatrix(): { matrix: DOMMatrixReadOnly; rect: DOMRect; el: HTMLElement } | null {
-    const el = resolveCursorContainer(this.options.container);
-    if (!el || el === document.body) return null;
+  //
+  // `origin` is the viewport point that `left: 0; top: 0` lands on: the
+  // anchor's top-left inside its border, moved by how far it has scrolled.
+  private getContainerMatrix(): {
+    matrix: DOMMatrixReadOnly;
+    origin: { x: number; y: number };
+  } | null {
+    const container = resolveCursorContainer(this.options.container);
+    if (!container || container === document.body) return null;
     if (typeof DOMMatrixReadOnly === "undefined") return null;
-    const { transform: t, position } = getComputedStyle(el);
-    // A plain wrapper (static, no transform) doesn't anchor absolutely
-    // positioned children, so cursors inside it use page coordinates.
-    if ((!t || t === "none") && position === "static") return null;
+    const el = findCursorAnchor(container, this.coordinateMode);
+    if (!el) return null;
+    const t = getComputedStyle(el).transform;
     const matrix =
       !t || t === "none"
         ? new DOMMatrixReadOnly()
         : new DOMMatrixReadOnly(t);
-    return { matrix, rect: el.getBoundingClientRect(), el };
+    const rect = el.getBoundingClientRect();
+    const insetX = el.clientLeft - el.scrollLeft;
+    const insetY = el.clientTop - el.scrollTop;
+    return {
+      matrix,
+      origin: {
+        x: rect.left + matrix.a * insetX + matrix.c * insetY,
+        y: rect.top + matrix.b * insetX + matrix.d * insetY,
+      },
+    };
   }
 
   private clientToStorage(clientX: number, clientY: number): { x: number; y: number } {
@@ -461,8 +475,8 @@ export class CursorClientAwareness {
       const d = m.matrix.d;
       const det = a * d - b * c;
       if (det === 0) return { x: 0, y: 0 };
-      const dx = clientX - m.rect.left;
-      const dy = clientY - m.rect.top;
+      const dx = clientX - m.origin.x;
+      const dy = clientY - m.origin.y;
       return {
         x: (d * dx - c * dy) / det,
         y: (a * dy - b * dx) / det,
@@ -483,8 +497,8 @@ export class CursorClientAwareness {
       const c = m.matrix.c;
       const d = m.matrix.d;
       return {
-        x: a * x + c * y + m.rect.left,
-        y: b * x + d * y + m.rect.top,
+        x: a * x + c * y + m.origin.x,
+        y: b * x + d * y + m.origin.y,
       };
     }
     return storageToClientCoordinates(x, y, this.coordinateMode);

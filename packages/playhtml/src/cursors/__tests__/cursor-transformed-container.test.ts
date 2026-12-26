@@ -195,6 +195,33 @@ describe("transformed cursor container", () => {
     client.destroy();
   });
 
+  it("measures from a positioned panel around a static container", () => {
+    const panel = document.createElement("div");
+    panel.style.position = "absolute";
+    panel.getBoundingClientRect = () => new DOMRect(200, 100, 400, 400);
+    Object.defineProperty(panel, "clientLeft", { value: 5 });
+    panel.scrollTop = 30;
+    const layer = document.createElement("div");
+    layer.id = "cursor-layer";
+    layer.style.position = "static";
+    layer.getBoundingClientRect = () => new DOMRect(205, 70, 400, 0);
+    panel.appendChild(layer);
+    document.body.appendChild(panel);
+
+    const { client } = createTransportCursorClient({
+      enabled: true,
+      coordinateMode: "absolute",
+      container: "#cursor-layer",
+      playerIdentity: {
+        publicKey: "pk-test",
+        playerStyle: { colorPalette: ["#ff0000"] },
+      } as any,
+    });
+    expect((client as any).clientToStorage(300, 200)).toEqual({ x: 95, y: 130 });
+    expect((client as any).storageToClient(95, 130)).toEqual({ x: 300, y: 200 });
+    client.destroy();
+  });
+
   it("draws a zone cursor inside the container's own space", () => {
     const container = document.createElement("div");
     container.id = "canvas";
