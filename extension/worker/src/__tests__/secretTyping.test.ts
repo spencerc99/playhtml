@@ -193,6 +193,47 @@ describe("hideSecretTyping", () => {
     );
   });
 
+  it.each([
+    ["one letter long", ["j@example.com hi"], 0, "\u2588".repeat(13) + " hi"],
+    [
+      "typed after a deleted space",
+      ["to ada x", "@example.com"],
+      2,
+      `to ${"\u2588".repeat(3)} \u2588|${"\u2588".repeat(12)}`,
+    ],
+    ["with an apostrophe", ["o'neil@example.com"], 0, "\u2588".repeat(18)],
+  ])("hides an email address %s", (_, texts, deletedCount, shown) => {
+    const data = {
+      t: "textarea",
+      sequence: texts.map((text, i) =>
+        i === 0
+          ? { action: "type", text }
+          : { action: "type", text, deletedCount },
+      ),
+    };
+    const { sequence } = hideSecretTyping(
+      "keyboard",
+      data,
+      PAGE,
+    ) as typeof data;
+    expect(sequence.map((step) => step.text).join("|")).toBe(shown);
+  });
+
+  it("stays fast on very long typing", () => {
+    const started = performance.now();
+    const sequence = Array.from({ length: 200_000 }, () => ({
+      action: "type",
+      text: "ab@ c",
+    }));
+    hideSecretTyping("keyboard", { t: "textarea", sequence }, PAGE);
+    hideSecretTyping(
+      "keyboard",
+      typing("textarea", "a@".repeat(500_000)),
+      PAGE,
+    );
+    expect(performance.now() - started).toBeLessThan(4000);
+  });
+
   it.each(["thanks @ada", "see you @ 5", "a@"])(
     "leaves %j alone, which holds no email address",
     (text) => {

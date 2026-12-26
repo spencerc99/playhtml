@@ -80,17 +80,21 @@ export function hideSecretTyping(
   if (type !== "keyboard" || !isRecord(data) || !Array.isArray(data.sequence)) {
     return data;
   }
-  const texts = data.sequence.map((step: unknown) =>
-    isRecord(step) && typeof step.text === "string" ? step.text : "",
-  );
+  const steps = data.sequence.map((step: unknown) => ({
+    text: isRecord(step) && typeof step.text === "string" ? step.text : "",
+    deletedCount:
+      isRecord(step) && typeof step.deletedCount === "number"
+        ? Math.max(0, Math.trunc(step.deletedCount) || 0)
+        : 0,
+  }));
   const hidden =
     (typeof data.t === "string" &&
       (namesSecret(data.t) || namesPerson(data.t))) ||
     (typeof pageUrl === "string" && isSignInPage(pageUrl)) ||
     typesLongNumber(data.sequence)
-      ? texts.map((text) => HIDDEN_CHAR.repeat(text.length))
-      : hideEmails(texts);
-  if (hidden.every((text, step) => text === texts[step])) return data;
+      ? steps.map(({ text }) => HIDDEN_CHAR.repeat(text.length))
+      : hideEmails(steps);
+  if (hidden.every((text, index) => text === steps[index].text)) return data;
 
   return {
     ...data,

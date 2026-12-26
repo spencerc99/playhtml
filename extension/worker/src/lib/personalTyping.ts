@@ -60,21 +60,52 @@ export function namesPerson(name: string): boolean {
   );
 }
 
-/** The start of an email address. Hidden characters count, since the extension hides some at random. */
-const EMAIL_START = /[\p{L}\p{N}._%+\u2588-]{2}@/u;
+/** What a step of typing added, and how many characters it deleted before that. */
+export interface TypedText {
+  text: string;
+  deletedCount: number;
+}
+
+/** A character of the part of an address before the "@". Hidden ones count, since the extension hides some at random. */
+const MAILBOX_CHAR = /[\p{L}\p{N}._%+'\u2588-]/u;
+/** The longest that part can be. */
+const MAX_MAILBOX_LENGTH = 64;
+/** A word with an address in it. One letter before the "@" only counts with a whole domain after it. */
+const EMAIL_WORD =
+  /[\p{L}\p{N}._%+'\u2588-]{2}@|[\p{L}\p{N}\u2588]@[^\s@]+\.\p{L}/u;
 
 /**
- * The typed `texts` of one field, in order, with every word that has an email
- * address in it hidden. The words are judged across steps and with deleted
- * characters still in place, so an address that was corrected midway or left
- * unfinished counts too.
+ * The texts typed in one field, in order, with every email address hidden,
+ * including one left unfinished. Words are judged with deleted characters
+ * still in place, so an address corrected midway counts. When an "@" is typed,
+ * what the field shows before it is hidden too, in case a space came between
+ * and was deleted.
  */
-export function hideEmails(texts: readonly string[]): string[] {
-  const cleaned = texts
-    .join("")
+export function hideEmails(steps: readonly TypedText[]): string[] {
+  const typed = steps.map(({ text }) => text).join("");
+  const mailbox = new Set<number>();
+  const shown: number[] = [];
+  let at = 0;
+  for (const { text, deletedCount } of steps) {
+    shown.length = Math.max(0, shown.length - deletedCount);
+    for (const end = at + text.length; at < end; at++) {
+      if (typed[at] === "@") {
+        const before = shown.slice(-MAX_MAILBOX_LENGTH).reverse();
+        const other = before.findIndex((i) => !MAILBOX_CHAR.test(typed[i]));
+        const found = other === -1 ? before : before.slice(0, other);
+        if (found.length > 1) found.forEach((i) => mailbox.add(i));
+      }
+      shown.push(at);
+    }
+  }
+
+  const cleaned = typed
     .replace(/\S+/g, (word) =>
-      EMAIL_START.test(word) ? HIDDEN_CHAR.repeat(word.length) : word,
+      EMAIL_WORD.test(word) ? HIDDEN_CHAR.repeat(word.length) : word,
+    )
+    .replace(/[^]/g, (char, i: number) =>
+      mailbox.has(i) ? HIDDEN_CHAR : char,
     );
   let start = 0;
-  return texts.map((text) => cleaned.slice(start, (start += text.length)));
+  return steps.map(({ text }) => cleaned.slice(start, (start += text.length)));
 }
