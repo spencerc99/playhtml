@@ -146,6 +146,7 @@ async function packUp(withYou: boolean): Promise<Uint8Array> {
     collages: exportedCollages(ids),
     identity: you.public as never,
     you: withYou ? (you as never) : null,
+    experiments: { COMMUTE: false },
   });
   return new Uint8Array(await file.arrayBuffer());
 }
@@ -232,6 +233,11 @@ describe("moving collages, pictures and identity", () => {
     expect([...pictures.keys()]).toEqual([SRC]);
     expect(await pictures.get(SRC)!.text()).toBe("picture bytes");
     expect(saved).toEqual([you]);
+    // Right after the identity they belong to.
+    expect(items.slice(-2)).toEqual([
+      { section: "you", value: you },
+      { section: "experiments", value: { COMMUTE: false } },
+    ]);
   });
 
   it("keeps a collage changed here more recently, and leaves identity out unless chosen", async () => {

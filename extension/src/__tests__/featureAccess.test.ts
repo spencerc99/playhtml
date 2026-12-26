@@ -10,6 +10,7 @@ import {
   getFeatureState,
   hasExperimentAccess,
   hasPrivateExperimentAccess,
+  importFeatureOverrides,
   parseFeatureAccess,
   parseFeatureOverrides,
   refreshFeatureAccess,
@@ -180,6 +181,33 @@ describe("refreshFeatureAccess", () => {
     await expect(refreshFeatureAccess(PUBLIC_ID)).rejects.toThrow(
       "Feature access check failed with 503",
     );
+    expect(browser.storage.local.set).not.toHaveBeenCalled();
+  });
+});
+
+describe("importFeatureOverrides", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    ["file", { COMMUTE: false, BOTTLES: true, EMOTES: false }],
+    ["here", { COMMUTE: true, BOTTLES: true, EMOTES: false }],
+  ] as const)("uses the choice from %s where both have one", async (prefer, expected) => {
+    vi.mocked(browser.storage.local.set).mockClear();
+    vi.mocked(browser.storage.local.get).mockResolvedValue({
+      wwoFeatureOverrides: { COMMUTE: true, BOTTLES: true },
+    });
+    await importFeatureOverrides(
+      { COMMUTE: false, EMOTES: false, NOT_A_FEATURE: true, SCRAPS: "yes" },
+      prefer,
+    );
+    expect(browser.storage.local.set).toHaveBeenCalledWith({
+      wwoFeatureOverrides: expected,
+    });
+  });
+
+  it("writes nothing when the file holds no choices", async () => {
+    vi.mocked(browser.storage.local.set).mockClear();
+    await importFeatureOverrides("nonsense", "file");
     expect(browser.storage.local.set).not.toHaveBeenCalled();
   });
 });

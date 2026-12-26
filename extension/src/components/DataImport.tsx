@@ -3,6 +3,7 @@
 
 import React, { useRef, useState } from "react";
 import browser from "webextension-polyfill";
+import { importFeatureOverrides } from "../features/featureAccess";
 import type { StatsRebuildProgress } from "../storage/LocalEventStore";
 import { getPublicPlayerIdentity } from "../storage/playerIdentity";
 import {
@@ -15,6 +16,7 @@ import {
 import { parseExportedSetup, type ExportedSetup } from "../utils/exportedSetup";
 import {
   eventSection,
+  exportedIdentityId,
   importCollage,
   importIdentity,
   importImage,
@@ -270,6 +272,11 @@ export function useDataImport({
     let becameYou = false;
     let setup: ExportedSetup | null = null;
     let readAll = false;
+    // The person this browser is, once the file's identity has been taken on.
+    let personId = here?.id ?? null;
+    // Whether the experiment choices after an identity apply here, and whose
+    // choice is used when both browsers have one.
+    let preferExperiments: "file" | "here" | null = null;
 
     // Rows follow the file's order: events, then pictures, then collages.
     type RowKey = "events" | "images" | "collages";
@@ -392,10 +399,24 @@ export function useDataImport({
               rowsRead.collages++;
             }
           } else if (item.section === "you") {
-            if (choices.you && (await importIdentity(item.value))) {
+            const fileId = exportedIdentityId(item.value);
+            // Of several files, the preview shows the first one's identity.
+            if (
+              choices.you &&
+              !becameYou &&
+              (await importIdentity(item.value))
+            ) {
               becameYou = true;
+              personId = fileId;
               await onBecameYou?.();
             }
+            // Only this person's choices count. If they were already here, a
+            // choice made here may be newer than the file.
+            if (!fileId || fileId !== personId) preferExperiments = null;
+            else preferExperiments = fileId === here?.id ? "here" : "file";
+          } else if (item.section === "experiments") {
+            if (preferExperiments)
+              await importFeatureOverrides(item.value, preferExperiments);
           } else if (item.section === "setup" && files.length === 1) {
             // Several files could disagree, so then nothing is assumed.
             setup = parseExportedSetup(item.value);
