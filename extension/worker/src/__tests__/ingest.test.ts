@@ -2,6 +2,7 @@
 // ABOUTME: Verifies event validation, upserts that avoid returning rows, and deferred metadata history writes.
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildMetadataHash } from '@playhtml/extension-types';
 import type { Env } from '../lib/supabase';
 
 const collectionEvents = {
@@ -227,6 +228,24 @@ describe('handleIngest', () => {
       'record_page_metadata_snapshot',
       expect.objectContaining({ p_metadata_hash: 'hash-newest' }),
     );
+  });
+
+  it('stores a title without the email address in it', async () => {
+    const event = makeNavigationEvent('inbox', { title: 'Inbox - ada@example.com - Gmail' });
+
+    const res = await handleIngest(makeRequest([event]), ENV, CTX);
+
+    expect(res.status).toBe(200);
+    await flushBackgroundWork();
+    const title = 'Inbox - [email] - Gmail';
+    expect(metadataHistoryRpc).toHaveBeenCalledWith(
+      'record_page_metadata_snapshot',
+      expect.objectContaining({
+        p_title: title,
+        p_metadata_hash: buildMetadataHash(title, 'https://example.com/favicon.ico'),
+      }),
+    );
+    expect(JSON.stringify(collectionEvents.upsert.mock.calls)).not.toContain('ada@');
   });
 
   it('does not duplicate history when a navigation event id is retried', async () => {

@@ -234,6 +234,37 @@ describe('recent events with page metadata', () => {
     expect(result.events[0].meta.cursor_color).toBe('#4a9a8a');
   });
 
+  it('removes email addresses from titles', async () => {
+    fakeEventTables({
+      events: {
+        data: [
+          navigationRow(0),
+          { ...navigationRow(1), data: { page_ref: 'none', title: 'bob@example.com' } },
+        ],
+        error: null,
+      },
+      pageMeta: (refs) => ({
+        data: refs
+          .filter((ref) => ref !== 'none')
+          .map((ref) => ({
+            page_ref: ref,
+            title: 'Settings - ada@example.com',
+            favicon_url: null,
+          })),
+        error: null,
+      }),
+      participants: { data: [], error: null },
+    });
+
+    const result = await loadRecentEvents(env, ALL_NAVIGATION);
+    if (result.error) throw new Error(result.error.message);
+
+    expect(result.events.map((event) => (event.data as { title: string }).title)).toEqual([
+      'Settings - [email]',
+      '[email]',
+    ]);
+  });
+
   it('throws when a page metadata lookup fails instead of treating pages as untitled', async () => {
     fakeEventTables({
       events: { data: [navigationRow(0)], error: null },

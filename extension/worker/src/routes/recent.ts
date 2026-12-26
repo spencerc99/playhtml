@@ -7,6 +7,7 @@ import { createSupabaseClient, type Env } from '../lib/supabase';
 import { loadParticipantColors } from '../lib/participantColors';
 import { getEarlierEventFilter } from '../lib/eventCursorFilter';
 import { parseOptionalIsoDate, parseOptionalPositiveInt } from '../lib/requestInput';
+import { cleanPageTitle } from '../lib/pageTitle';
 import { hideSecretTyping } from '../lib/secretTyping';
 import { parseUrlHashes } from '../../../src/utils/pageEventUrls';
 import { sanitizePublicFaviconUrl, sanitizePublicUrl } from '../lib/publicUrl';
@@ -259,6 +260,15 @@ export type RecentEvents =
   | { events: CollectionEvent[]; error: null }
   | { events: null; error: { message: string } };
 
+/** `data` with its page title, if it has one, cleaned by cleanPageTitle. */
+function cleanTitle(data: unknown): unknown {
+  if (typeof data !== 'object' || data === null) return data;
+  const { title } = data as Record<string, unknown>;
+  return typeof title === 'string'
+    ? { ...data, title: cleanPageTitle(title) }
+    : data;
+}
+
 /**
  * Newest-first events matching `query`, with navigation titles, favicons, and
  * cursor colors re-attached. A failed collection_events page returns its
@@ -314,7 +324,7 @@ export async function loadRecentEvents(
 
   const allEvents = (await toCollectionEvents(supabase, rows)).map((event) => ({
     ...event,
-    data: hideSecretTyping(event.type, event.data, event.meta.url),
+    data: cleanTitle(hideSecretTyping(event.type, event.data, event.meta.url)),
   }));
 
   // Applied after the page_metadata_history join: drops events with no
