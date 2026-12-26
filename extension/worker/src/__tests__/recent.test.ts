@@ -13,6 +13,7 @@ vi.mock('../lib/supabase', () => ({ createSupabaseClient }));
 
 import { getEarlierEventFilter } from '../lib/eventCursorFilter';
 import { parseUrlHashes } from '../../../src/utils/pageEventUrls';
+import { buildPageRef, canonicalizeUrl } from '@playhtml/extension-types';
 import {
   getRecentEventTypeFilter,
   handleRecent,
@@ -189,6 +190,26 @@ function fakeEventTables(results: {
   };
   createSupabaseClient.mockReturnValue(client);
   return { metaCalls, maxMetaInFlight: () => maxMetaInFlight };
+}
+
+/** A client whose collection_events, participants, and page_declared_canonicals answer as given. */
+function createSupabaseClientFor(results: {
+  events: Record<string, unknown>[];
+  canonicals: (refs: string[]) => QueryResult;
+}) {
+  return {
+    from(table: string) {
+      const builder: Record<string, unknown> = {};
+      const chain = () => builder;
+      for (const method of ['select', 'eq', 'gte', 'lte', 'or', 'order']) builder[method] = chain;
+      builder.limit = async () => ({ data: results.events, error: null });
+      builder.in = async (_column: string, values: string[]) => {
+        if (table === 'page_declared_canonicals') return results.canonicals(values);
+        return { data: [], error: null };
+      };
+      return builder;
+    },
+  };
 }
 
 function navigationRow(index: number): Record<string, unknown> {
@@ -543,6 +564,52 @@ describe('public URLs in GET /events/recent', () => {
     });
     expect(youtube.meta.url).toBe('https://www.youtube.com/watch?v=dQw4w9WgXcQ');
     expect(youtube.data).toEqual({ event: 'move' });
+  });
+
+  it('keeps query parameters the page declares canonical', async () => {
+    const page = 'https://news.ycombinator.com/item?id=42&token=secret-token';
+    const pageRef = buildPageRef(canonicalizeUrl(page));
+    const canonicalLookups: string[][] = [];
+    const base = createSupabaseClientFor({
+      events: [{ ...makeRow(0), url: page }],
+      canonicals: (refs) => {
+        canonicalLookups.push(refs);
+        return {
+          data: [{ page_ref: pageRef, declared_canonical_url: 'https://news.ycombinator.com/item?id=42' }],
+          error: null,
+        };
+      },
+    });
+    createSupabaseClient.mockReturnValue(base);
+
+    const response = await handleRecent(
+      new Request('https://worker.example/events/recent?type=cursor'),
+      env,
+    );
+    const text = await response.text();
+    expect(text).not.toContain('secret');
+    expect(JSON.parse(text)[0].meta.url).toBe('https://news.ycombinator.com/item?id=42');
+    expect(canonicalLookups).toEqual([[pageRef]]);
+  });
+
+  it('falls back to dropping parameters when the canonical lookup fails', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    createSupabaseClient.mockReturnValue(
+      createSupabaseClientFor({
+        events: [{ ...makeRow(0), url: 'https://example.com/item?id=42' }],
+        canonicals: () => ({ data: null, error: { message: 'relation does not exist' } }),
+      }),
+    );
+
+    const response = await handleRecent(
+      new Request('https://worker.example/events/recent?type=cursor'),
+      env,
+    );
+    expect(response.status).toBe(200);
+    const [event] = (await response.json()) as Array<{ meta: { url: string } }>;
+    expect(event.meta.url).toBe('https://example.com/item');
+    expect(warn).toHaveBeenCalledWith('[recent] declared canonical lookup failed:', expect.any(Error));
+    warn.mockRestore();
   });
 
   it('answers 200 when a stored row has non-object data', async () => {

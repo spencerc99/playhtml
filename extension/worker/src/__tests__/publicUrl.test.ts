@@ -79,6 +79,78 @@ describe("sanitizePublicUrl", () => {
     expect(sanitizePublicUrl(input)).toBe(expected);
   });
 
+  it("keeps only the parameters the declared canonical carries with the same value", () => {
+    expect(
+      sanitizePublicUrl(
+        "https://news.ycombinator.com/item?id=42&token=secret&p=2",
+        "https://news.ycombinator.com/item?id=42",
+      ),
+    ).toBe("https://news.ycombinator.com/item?id=42");
+    expect(
+      sanitizePublicUrl(
+        "https://shop.example/product?variant=7",
+        "https://shop.example/product?variant=8",
+      ),
+    ).toBe("https://shop.example/product");
+    expect(sanitizePublicUrl("https://example.com/a?x=1", "not a url")).toBe(
+      "https://example.com/a",
+    );
+  });
+
+  it("keeps nothing from a canonical for another page", () => {
+    expect(
+      sanitizePublicUrl(
+        "https://news.ycombinator.com/user?id=42",
+        "https://news.ycombinator.com/item?id=42",
+      ),
+    ).toBe("https://news.ycombinator.com/user");
+    expect(
+      sanitizePublicUrl(
+        "https://a.example/item?id=42",
+        "https://b.example/item?id=42",
+      ),
+    ).toBe("https://a.example/item");
+    expect(
+      sanitizePublicUrl(
+        "https://www.example.com/item/?id=42",
+        "https://example.com/item?id=42",
+      ),
+    ).toBe("https://www.example.com/item/?id=42");
+  });
+
+  it("keeps search words a canonical carries", () => {
+    expect(
+      sanitizePublicUrl(
+        "https://sfbay.craigslist.org/search/sss?query=bike&cat=sss",
+        "https://sfbay.craigslist.org/search/sss?cat=sss&query=bike",
+      ),
+    ).toBe("https://sfbay.craigslist.org/search/sss?query=bike&cat=sss");
+  });
+
+  it("never keeps personal details, even when the canonical repeats them", () => {
+    expect(
+      sanitizePublicUrl(
+        "https://shop.example/s?query=bike&contact=jane%40example.com",
+        "https://shop.example/s?query=bike&contact=jane%40example.com",
+      ),
+    ).toBe("https://shop.example/s?query=bike");
+  });
+
+  it("never keeps a secret, even when the canonical repeats it", () => {
+    expect(
+      sanitizePublicUrl(
+        "https://app.example/welcome?id=5&session_id=abc&code=xyz",
+        "https://app.example/welcome?id=5&session_id=abc&code=xyz",
+      ),
+    ).toBe("https://app.example/welcome?id=5");
+    expect(
+      sanitizePublicUrl(
+        "https://site.example/go?next=https%3A%2F%2Fbank.example%2Freset%3Ftoken%3Dabc",
+        "https://site.example/go?next=https%3A%2F%2Fbank.example%2Freset%3Ftoken%3Dabc",
+      ),
+    ).toBe("https://site.example/go");
+  });
+
   it.each([
     "https://www.google.com/search?q=jane.doe%40gmail.com+password+hunter2",
     "https://www.google.com/search?q=jane.doe%40gmail.com",

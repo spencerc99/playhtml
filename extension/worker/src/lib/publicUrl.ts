@@ -1,5 +1,5 @@
 // ABOUTME: Cleans stored page and favicon URLs before a public endpoint returns them.
-// ABOUTME: Page URLs keep only known page params; favicons keep their query; secrets never pass.
+// ABOUTME: Page URLs keep params the page declares canonical or known page ids; secrets never pass.
 
 import {
   isPersonalParam,
@@ -77,6 +77,37 @@ const GOOGLE_HOST =
   /^(www\.)?google\.(com|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})$/;
 const googleSearchParam = searchParam(["/search"], "q");
 
+/** A path without its trailing slash, as canonicalizeUrl compares pages. */
+function pagePath(url: URL): string {
+  return url.pathname.length > 1
+    ? url.pathname.replace(/\/+$/, "")
+    : url.pathname;
+}
+
+/**
+ * The declared canonical's query parameters, when the canonical names the
+ * same page as `url` (same host, ignoring `www.`, and same path). A canonical
+ * stored for another page, such as one whose page reference collides, never
+ * keeps anything.
+ */
+function canonicalParams(
+  declaredCanonicalUrl: string | undefined,
+  url: URL,
+): URLSearchParams | null {
+  if (!declaredCanonicalUrl) return null;
+  try {
+    const canonical = new URL(declaredCanonicalUrl);
+    const sameHost =
+      canonical.hostname.replace(/^www\./, "") ===
+      url.hostname.replace(/^www\./, "");
+    return sameHost && pagePath(canonical) === pagePath(url)
+      ? canonical.searchParams
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 function pageParamTestFor(hostname: string): PageParamTest | undefined {
   return (
     PAGE_PARAMS_BY_HOST[hostname] ??
@@ -86,16 +117,23 @@ function pageParamTestFor(hostname: string): PageParamTest | undefined {
 
 /**
  * A stored URL as public responses may show it: no username or password, no
- * fragment, and only the query parameters that name the page
- * (PAGE_PARAMS_BY_HOST: YouTube and Apple Podcasts ids, search engines' search
- * words). Every other parameter is dropped, since query strings carry session
- * tokens, OAuth codes, and signed-link keys, and a kept one is still dropped
- * if it carries a secret itself (see isSecretParam), such as a searched-for
- * login link. Search words are also dropped when they would reveal a person
- * (see isPersonalParam), such as a searched-for email address or phone
- * number. Returns undefined for anything that is not a parseable URL.
+ * fragment, and only the query parameters that name the page. A parameter is
+ * kept when the page's own `<link rel="canonical">` (`declaredCanonicalUrl`,
+ * recorded at ingest) names the same host and path and has the same name and
+ * value, or when PAGE_PARAMS_BY_HOST
+ * names it (YouTube and Apple Podcasts ids, search engines' search words).
+ * Every other parameter is dropped, since query strings carry session tokens,
+ * OAuth codes, and signed-link keys, and a kept one is still dropped if it
+ * carries a secret itself (see isSecretParam), such as a searched-for login
+ * link or a canonical that repeats a token. Search words and canonical values
+ * are also dropped when they would reveal a person (see isPersonalParam),
+ * such as an email address or phone number. Returns undefined for anything
+ * that is not a parseable URL.
  */
-export function sanitizePublicUrl(value: unknown): string | undefined {
+export function sanitizePublicUrl(
+  value: unknown,
+  declaredCanonicalUrl?: string,
+): string | undefined {
   if (typeof value !== "string") return undefined;
 
   let url: URL;
@@ -105,11 +143,15 @@ export function sanitizePublicUrl(value: unknown): string | undefined {
     return undefined;
   }
 
+  const declared = canonicalParams(declaredCanonicalUrl, url);
   const isPageParam = pageParamTestFor(url.hostname);
   const kept = [...url.searchParams].filter(([name, paramValue]) => {
+    if (isSecretParam(name, paramValue)) return false;
     const kind = isPageParam?.(url, name, paramValue) ?? null;
-    if (kind === null || isSecretParam(name, paramValue)) return false;
-    return kind === "id" || !isPersonalParam(name, paramValue);
+    if (kind === "id") return true;
+    const declaredHere = declared?.getAll(name).includes(paramValue) ?? false;
+    if (kind === null && !declaredHere) return false;
+    return !isPersonalParam(name, paramValue);
   });
   url.username = "";
   url.password = "";
