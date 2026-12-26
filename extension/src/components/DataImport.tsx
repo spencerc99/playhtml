@@ -272,6 +272,8 @@ export function useDataImport({
     let becameYou = false;
     let setup: ExportedSetup | null = null;
     let readAll = false;
+    // The person this browser is, once the file's identity has been taken on.
+    let personId = here?.id ?? null;
     // Whether the experiment choices after an identity apply here, and whose
     // choice is used when both browsers have one.
     let preferExperiments: "file" | "here" | null = null;
@@ -397,15 +399,21 @@ export function useDataImport({
               rowsRead.collages++;
             }
           } else if (item.section === "you") {
-            preferExperiments =
-              here && exportedIdentityId(item.value) === here.id
-                ? "here"
-                : null;
-            if (choices.you && (await importIdentity(item.value))) {
+            const fileId = exportedIdentityId(item.value);
+            // Of several files, the preview shows the first one's identity.
+            if (
+              choices.you &&
+              !becameYou &&
+              (await importIdentity(item.value))
+            ) {
               becameYou = true;
-              preferExperiments = "file";
+              personId = fileId;
               await onBecameYou?.();
             }
+            // Only this person's choices count. If they were already here, a
+            // choice made here may be newer than the file.
+            if (!fileId || fileId !== personId) preferExperiments = null;
+            else preferExperiments = fileId === here?.id ? "here" : "file";
           } else if (item.section === "experiments") {
             if (preferExperiments)
               await importFeatureOverrides(item.value, preferExperiments);
