@@ -708,6 +708,20 @@ describe("can-mirror: children with ids", () => {
     expectMirrored(source.element, sink.element);
   });
 
+  it("keeps a child's own DOM node when a sibling without an id lands before it", async () => {
+    const source = mountClient(elementFromHTML(`<ul><li id="a">a</li></ul>`));
+    const sink = mountClient(elementFromHTML(`<ul><li id="a">a</li></ul>`));
+    const node = sink.element.querySelector("#a");
+
+    const added = document.createElement("li");
+    added.textContent = "new";
+    source.element.prepend(added);
+    await sync(source, sink);
+
+    expect(sink.element.querySelector("#a")).toBe(node);
+    expectMirrored(source.element, sink.element);
+  });
+
   it("does not duplicate a restyled child when two people edit the list at once", async () => {
     const { a, b } = makeRoom(
       "l",

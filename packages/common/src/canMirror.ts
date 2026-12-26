@@ -1094,7 +1094,17 @@ function updateChildrenFromState(
     }
 
     const domChild = domChildren[index];
-    if (domChild && canUpdateInPlace(domChild, childState)) {
+    // The node of a child listed further along. An entry without an id would
+    // otherwise take it over, listeners and focus included.
+    const isAnotherChild =
+      domChild instanceof HTMLElement &&
+      domChild.id !== childId &&
+      wantedIds.has(domChild.id);
+    if (
+      domChild &&
+      !isAnotherChild &&
+      canUpdateInPlace(domChild, childState)
+    ) {
       updateElementFromState(domChild, childState, true);
       return;
     }
