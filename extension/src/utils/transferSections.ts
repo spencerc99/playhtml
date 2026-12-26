@@ -171,6 +171,11 @@ export async function importIdentity(value: unknown): Promise<boolean> {
   return true;
 }
 
+/** The public ID of the identity in a file, or null if it holds none. */
+export function exportedIdentityId(value: unknown): string | null {
+  return isStoredIdentity(value) ? value.public.publicKey : null;
+}
+
 /** A short name for the browser a file is packed up in, for the import screen. */
 export function browserName(userAgent: string): string | undefined {
   if (/Edg\//.test(userAgent)) return "Edge";

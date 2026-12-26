@@ -13,6 +13,7 @@ import {
 } from "../storage/playerIdentity";
 import { gzipExport } from "../utils/dataTransfer";
 import type { ExportedSetup } from "../utils/exportedSetup";
+import type { FeatureOverrides } from "../flags";
 
 vi.mock("./Collections.scss", () => ({}));
 vi.mock("./TransferPanels.scss", () => ({}));
@@ -69,7 +70,10 @@ const carriedSetup: ExportedSetup = {
   newTab: true,
 };
 
-async function exportFile(setup?: ExportedSetup): Promise<File> {
+async function exportFile(
+  setup?: ExportedSetup,
+  experiments?: FeatureOverrides,
+): Promise<File> {
   const pages = [
     [
       { id: "one", type: "cursor" },
@@ -90,6 +94,7 @@ async function exportFile(setup?: ExportedSetup): Promise<File> {
     identity: importedPerson.public,
     you: importedPerson,
     setup,
+    experiments,
   });
   return new File([await blob.arrayBuffer()], "we-were-online.json.gz");
 }
@@ -378,6 +383,41 @@ describe("SetupPage", () => {
       await vi.waitFor(() =>
         expect(browser.tabs.remove).toHaveBeenCalledWith(1),
       );
+    } finally {
+      cleanup(root, container);
+    }
+  });
+
+  it.each([
+    ["Keep being you", { wwoFeatureOverrides: { COMMUTE: false } }],
+    ["Start fresh", undefined],
+  ])("%s decides whether experiment choices come along", async (who, saved) => {
+    vi.mocked(browser.runtime.sendMessage).mockResolvedValue({
+      success: true,
+      imported: 2,
+      alreadyHeld: 0,
+      scrapsAdded: false,
+    });
+    const { container, root } = await renderSetup();
+
+    try {
+      await pickFile(
+        container,
+        await exportFile(carriedSetup, { COMMUTE: false }),
+      );
+      await eventually(() => button(container, "Import"));
+      const option = [
+        ...container.querySelectorAll<HTMLInputElement>('input[type="radio"]'),
+      ].find((input) => input.closest("label")?.textContent?.includes(who));
+      await act(async () => option!.click());
+      await click(container, "Import");
+      await eventually(() => button(container, "Close setup"));
+
+      const written = vi
+        .mocked(browser.storage.local.set)
+        .mock.calls.map(([items]) => items)
+        .find((items) => "wwoFeatureOverrides" in items);
+      expect(written).toEqual(saved);
     } finally {
       cleanup(root, container);
     }

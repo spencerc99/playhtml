@@ -3,6 +3,7 @@
 
 import React, { useRef, useState } from "react";
 import browser from "webextension-polyfill";
+import { importFeatureOverrides } from "../features/featureAccess";
 import type { StatsRebuildProgress } from "../storage/LocalEventStore";
 import { getPublicPlayerIdentity } from "../storage/playerIdentity";
 import {
@@ -15,6 +16,7 @@ import {
 import { parseExportedSetup, type ExportedSetup } from "../utils/exportedSetup";
 import {
   eventSection,
+  exportedIdentityId,
   importCollage,
   importIdentity,
   importImage,
@@ -270,6 +272,9 @@ export function useDataImport({
     let becameYou = false;
     let setup: ExportedSetup | null = null;
     let readAll = false;
+    // Whether the experiment choices after an identity apply here, and whose
+    // choice is used when both browsers have one.
+    let preferExperiments: "file" | "here" | null = null;
 
     // Rows follow the file's order: events, then pictures, then collages.
     type RowKey = "events" | "images" | "collages";
@@ -392,10 +397,18 @@ export function useDataImport({
               rowsRead.collages++;
             }
           } else if (item.section === "you") {
+            preferExperiments =
+              here && exportedIdentityId(item.value) === here.id
+                ? "here"
+                : null;
             if (choices.you && (await importIdentity(item.value))) {
               becameYou = true;
+              preferExperiments = "file";
               await onBecameYou?.();
             }
+          } else if (item.section === "experiments") {
+            if (preferExperiments)
+              await importFeatureOverrides(item.value, preferExperiments);
           } else if (item.section === "setup" && files.length === 1) {
             // Several files could disagree, so then nothing is assumed.
             setup = parseExportedSetup(item.value);

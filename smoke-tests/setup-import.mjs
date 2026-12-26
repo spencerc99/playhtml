@@ -29,7 +29,16 @@ const server = createServer((request, response) => {
       "access-control-allow-headers": "*",
       "access-control-allow-methods": "*",
     });
-    response.end('{"inserted":0,"duplicates":0}');
+    // Everyone here gets the same experiments; which are on is their choice.
+    const policy = { stage: "beta", available: true };
+    response.end(
+      request.url.startsWith("/feature-access/")
+        ? JSON.stringify({
+            features: { COMMUTE: policy, EMOTES: policy, BOTTLES: policy },
+            internal: true,
+          })
+        : '{"inserted":0,"duplicates":0}',
+    );
   });
 });
 await new Promise((done, fail) => {
@@ -114,6 +123,15 @@ function events(count) {
   }));
 }
 
+const experiment = (page, name) =>
+  page.getByRole("checkbox", { name: `Enable ${name}` });
+/** The checkbox changes only once the choice is stored, so `check()` would fail. */
+async function setExperiment(page, name, on) {
+  await experiment(page, name).click();
+  await expect(experiment(page, name)).toBeChecked({ checked: on });
+}
+const experimentChoices = async (page) =>
+  (await stored(page, "wwoFeatureOverrides")).wwoFeatureOverrides;
 const importLink = (page) =>
   page.getByRole("button", { name: "Import your data" });
 async function chooseFile(page, file) {
@@ -162,6 +180,13 @@ try {
   }, events(3000));
   assert.equal(seeded.imported, 3000);
   await settings.reload();
+  await setExperiment(settings, "Internet Commute", false);
+  await setExperiment(settings, "Emotes", false);
+  await expect
+    .poll(() => experimentChoices(settings))
+    .toEqual({ COMMUTE: false, EMOTES: false });
+  await experiment(settings, "Emotes").scrollIntoViewIfNeeded();
+  await shot(settings, "10-experiments-old-browser");
   const { playerIdentity: oldYou } = await stored(settings, "playerIdentity");
   assert.equal(oldYou.public.playerStyle.colorPalette[0], "#aa3366");
   await settings.getByRole("button", { name: "Export data" }).click();
@@ -293,6 +318,15 @@ try {
     "#aa3366",
     "finishing setup keeps the imported color",
   );
+  assert.deepEqual(
+    await experimentChoices(inspector),
+    { COMMUTE: false, EMOTES: false },
+    "experiments turned off in the old browser stay off",
+  );
+  await expect(experiment(inspector, "Internet Commute")).not.toBeChecked();
+  await expect(experiment(inspector, "Message bottles")).toBeChecked();
+  await experiment(inspector, "Emotes").scrollIntoViewIfNeeded();
+  await shot(inspector, "11-experiments-new-browser");
   const counts = await eventCount(inspector);
   assert.equal(counts.element, 60);
   assert.ok(counts.cursor >= 2940, `cursor events arrived: ${counts.cursor}`);
@@ -323,6 +357,7 @@ try {
   const kept = await stored(fresh.setup, "playerIdentity");
   assert.equal(kept.playerIdentity.public.publicKey, freshYou.public.publicKey);
   assert.equal((await eventCount(fresh.setup)).element, 60);
+  assert.equal(await experimentChoices(fresh.setup), undefined);
   assert.deepEqual(fresh.errors, []);
 
   // ── That browser is in use now: its identity stays unless it is replaced ──
@@ -340,6 +375,11 @@ try {
   });
   const identityId = async () =>
     (await stored(inUse, "playerIdentity")).playerIdentity.public.publicKey;
+  await setExperiment(inUse, "Message bottles", false);
+  await setExperiment(inUse, "Emotes", false);
+  await setExperiment(inUse, "Emotes", true);
+  const chosenHere = { BOTTLES: false, EMOTES: true };
+  await expect.poll(() => experimentChoices(inUse)).toEqual(chosenHere);
   await importAgain();
   await expect(
     inUse.getByRole("radio", { name: /Keep being you/ }),
@@ -349,13 +389,33 @@ try {
   await importButton.click();
   await expect(inUse.getByText("Imported 0 events")).toBeVisible();
   assert.equal(await identityId(), freshYou.public.publicKey);
+  assert.deepEqual(await experimentChoices(inUse), chosenHere);
   await importAgain(/Replace identity with import/);
   await importButton.click();
   await expect(inUse.getByText("now uses the imported identity")).toBeVisible();
   assert.equal(await identityId(), oldYou.public.publicKey);
+  assert.deepEqual(await experimentChoices(inUse), {
+    BOTTLES: false,
+    COMMUTE: false,
+    EMOTES: false,
+  });
+  // The open settings page shows them without a reload.
+  await expect(experiment(inUse, "Internet Commute")).not.toBeChecked();
+  await expect(experiment(inUse, "Emotes")).not.toBeChecked();
+  await experiment(inUse, "Emotes").scrollIntoViewIfNeeded();
+  await shot(inUse, "12-experiments-after-settings-import");
+  // Importing the same person again leaves choices made here since alone.
+  await setExperiment(inUse, "Internet Commute", true);
   await importAgain();
   await expect(importButton).toBeVisible();
-  await expect(inUse.getByRole("radiogroup")).toHaveCount(0);
+  await expect(inUse.locator(".transfer-card__who")).toHaveCount(0);
+  await importButton.click();
+  await expect(inUse.getByText("Imported 0 events")).toBeVisible();
+  assert.deepEqual(await experimentChoices(inUse), {
+    BOTTLES: false,
+    COMMUTE: true,
+    EMOTES: false,
+  });
 
   // Sharing is on in this browser, but history from another one stays put.
   assert.equal(
@@ -376,6 +436,7 @@ try {
   const parsed = JSON.parse(text);
   delete parsed.setup;
   delete parsed.contents.setup;
+  delete parsed.experiments;
   const olderFile = resolve(scratch, "older.json.gz");
   await writeFile(olderFile, gzipSync(JSON.stringify(parsed)));
   const older = await freshBrowser("older");
