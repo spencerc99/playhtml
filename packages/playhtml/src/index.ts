@@ -38,7 +38,8 @@ import type {
 } from "@playhtml/common";
 import { syncedStore, getYjsDoc, getYjsValue } from "@syncedstore/core";
 import type { Map as YMap } from "yjs";
-import { ElementHandler } from "./elements";
+import { ElementHandler, type LiveGestureChannel } from "./elements";
+import { LiveGestureClient } from "./liveGestures";
 import { cloneStoreValue, warnHashedElementId } from "./utils";
 import {
   findHashedElementId,
@@ -782,6 +783,7 @@ const presenceTransportsByRoom = new Map<string, AcquiredPresenceTransport>();
 let cursorPresenceTransportRoom: string | null = null;
 let elementAwarenessClient: ElementAwarenessClient | null = null;
 let elementAwarenessRoom: string | null = null;
+let liveGestureClient: LiveGestureClient | null = null;
 let presenceClient: PresenceClient | null = null;
 let presenceClientRoom: string | null = null;
 let usersPresenceTransportRoom: string | null = null;
@@ -1093,9 +1095,13 @@ function buildMainProvider(args: {
     // Send changes still waiting for the next batch before the page goes
     // away or is hidden; hidden tabs throttle the batch timer for up to a
     // minute.
-    window.addEventListener("pagehide", () => mainUpdateCoalescer?.flush());
+    const saveNow = () => {
+      saveUnfinishedDrags();
+      mainUpdateCoalescer?.flush();
+    };
+    window.addEventListener("pagehide", saveNow);
     document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "hidden") mainUpdateCoalescer?.flush();
+      if (document.visibilityState === "hidden") saveNow();
     });
   }
   yprovider.on("error", () => {
@@ -1188,6 +1194,10 @@ function buildElementAwarenessClient(): void {
       onAwareness: applyElementAwareness,
       onAwarenessChange: applyElementAwarenessEntry,
     });
+    liveGestureClient = new LiveGestureClient({
+      transport,
+      onChange: (key, fields) => getGestureHandler(key)?.showDrag(fields),
+    });
   } catch (error) {
     elementAwarenessRoom = null;
     releasePresenceTransport(room);
@@ -1203,12 +1213,47 @@ function buildElementAwarenessClient(): void {
 function teardownElementAwarenessClient(): void {
   if (!elementAwarenessClient) return;
   try {
+    liveGestureClient?.destroy();
+  } catch {}
+  liveGestureClient = null;
+  try {
     elementAwarenessClient.destroy();
   } catch {}
   elementAwarenessClient = null;
   if (elementAwarenessRoom !== null) {
     releasePresenceTransport(elementAwarenessRoom);
     elementAwarenessRoom = null;
+  }
+}
+
+const getGestureKey = (tag: string, elementId: string) => `${tag}:${elementId}`;
+
+function getGestureHandler(key: string): ElementHandler | undefined {
+  const separator = key.indexOf(":");
+  return elementHandlers
+    .get(key.slice(0, separator))
+    ?.get(key.slice(separator + 1));
+}
+
+function getLiveGestureChannel(
+  tag: string,
+  elementId: string,
+  element: HTMLElement,
+): LiveGestureChannel {
+  const key = getGestureKey(tag, elementId);
+  return {
+    update: (current, next) =>
+      canWriteElementData(element) &&
+      (liveGestureClient?.update(key, current, next) ?? false),
+    getFields: () => liveGestureClient?.getFields(key),
+    end: () => liveGestureClient?.end(key),
+  };
+}
+
+/** Saves drags still in progress, for a page that is closing or being hidden. */
+function saveUnfinishedDrags(): void {
+  for (const handlersById of elementHandlers.values()) {
+    for (const handler of handlersById.values()) handler.saveUnsaved();
   }
 }
 
@@ -2192,6 +2237,7 @@ function getCustomElementProps(element: HTMLElement) {
     "onClick",
     "onMount",
     "resetShortcut",
+    "saveOnRelease",
     "isValidElementForTag",
   ];
   for (const key of keys) {
@@ -2872,6 +2918,7 @@ async function setupPlayElementForTag<T extends TagType | string>(
     const handler = new ElementHandler(elementData, {
       getUsers: getElementUsers,
       getMe: getElementMe,
+      liveGesture: getLiveGestureChannel(tag, elementId, element),
       onPresenceChange: () => notifyElementPresenceListeners(elementId),
       ...(tag === TagType.CanMirror
         ? { scheduleSetupDataWrite: (write) => canMirrorDataQueue.queue(write) }
@@ -2890,6 +2937,12 @@ async function setupPlayElementForTag<T extends TagType | string>(
       setupPlayElementDescendants(element);
     }
   }
+
+  // Someone may already be dragging this element when it's set up.
+  const dragFields = liveGestureClient?.getFields(
+    getGestureKey(tag, elementId),
+  );
+  if (dragFields) tagElementHandlers.get(elementId)?.showDrag(dragFields);
 
   const initialAwareness = elementAwarenessClient?.getAwareness(tag, elementId);
   if (initialAwareness) {
@@ -2915,8 +2968,7 @@ function applySharedElementDataToHandler(
   if (proxy === undefined) return false;
 
   // Push a plain snapshot into the handler for stable rendering.
-  // @ts-ignore private usage intended
-  handler.__data = cloneStoreValue(proxy);
+  handler.applySavedData(cloneStoreValue(proxy));
   if (tag === TagType.CanMirror) {
     setupPlayElementDescendants(handler.element);
   }

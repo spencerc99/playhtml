@@ -11,6 +11,7 @@ import {
   isElementChannel,
   isLiveChannel,
   isPagePresenceChannel,
+  LIVE_GESTURE_CHANNEL,
   CURSOR_STALE_MS,
   PRESENCE_STALE_MS,
   safeInvoke,
@@ -35,7 +36,12 @@ export type PeerStoreOptions = {
 /** Coarse channel groupings that consumers subscribe to. A consumer for one
  * namespace is only notified when a message actually touched that namespace, so
  * frame-rate cursor traffic never wakes element/presence subscribers. */
-export type PeerNamespace = "cursor" | "element" | "presence" | "identity";
+export type PeerNamespace =
+  | "cursor"
+  | "element"
+  | "gesture"
+  | "presence"
+  | "identity";
 
 export type PeerChannels = Record<string, unknown>;
 
@@ -51,6 +57,7 @@ type NamespaceListener = () => void;
  * on an identity change. */
 function namespaceOf(channel: string): PeerNamespace {
   if (channel === IDENTITY_CHANNEL) return "identity";
+  if (channel === LIVE_GESTURE_CHANNEL) return "gesture";
   if (isElementChannel(channel)) return "element";
   if (isPagePresenceChannel(channel)) return "presence";
   // cursor, message, page, and anything else fold into the cursor view.
@@ -84,6 +91,7 @@ export class PeerStore {
   private listeners: Record<PeerNamespace, Set<NamespaceListener>> = {
     cursor: new Set(),
     element: new Set(),
+    gesture: new Set(),
     presence: new Set(),
     identity: new Set(),
   };
@@ -160,7 +168,7 @@ export class PeerStore {
       // momentarily render a stale peer between sweep ticks.
       this.pruneExpired(Date.now());
       // A full snapshot may touch any namespace; notify all.
-      this.notify(new Set<PeerNamespace>(["cursor", "element", "presence", "identity"]));
+      this.notify(new Set<PeerNamespace>(["cursor", "element", "gesture", "presence", "identity"]));
       return;
     }
     if (message.type === "presence-changes") {
