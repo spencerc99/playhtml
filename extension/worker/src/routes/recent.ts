@@ -5,7 +5,6 @@
 
 import { createSupabaseClient, type Env } from '../lib/supabase';
 import { loadParticipantColors } from '../lib/participantColors';
-import { getEarlierEventFilter } from '../lib/eventCursorFilter';
 import { parseOptionalIsoDate, parseOptionalPositiveInt } from '../lib/requestInput';
 import { hideSecretTyping } from '../lib/secretTyping';
 import { parseUrlHashes } from '../../../src/utils/pageEventUrls';
@@ -84,12 +83,10 @@ export async function loadRecentParticipantIds(
   }
 
   const supabase = createSupabaseClient(env);
-  const { data, error } = await supabase
-    .from('collection_events')
-    .select('participant_id')
-    .gte('ts', new Date(since).toISOString())
-    .order('ts', { ascending: false })
-    .limit(limit);
+  const { data, error } = await supabase.rpc('recent_participant_ids', {
+    p_since: new Date(since).toISOString(),
+    p_limit: limit,
+  });
   if (error) {
     throw new Error(`Recent participant query failed: ${error.message}`);
   }
@@ -97,8 +94,7 @@ export async function loadRecentParticipantIds(
     throw new Error('Recent participant query returned no rows array');
   }
 
-  return data.map((row) => {
-    const participantId = (row as { participant_id?: unknown }).participant_id;
+  return data.map((participantId: unknown) => {
     if (typeof participantId !== 'string' || !participantId) {
       throw new Error('Recent participant row is missing participant_id');
     }
@@ -293,21 +289,19 @@ export async function loadRecentEvents(
       };
     }
 
-    let request = supabase
-      .from('collection_events')
-      .select('*');
-
-    if (query.type !== null) request = request.eq('type', query.type);
-    if (query.domain) request = request.eq('domain', query.domain);
-    if (query.pid) request = request.eq('participant_id', query.pid);
-    if (query.from) request = request.gte('ts', query.from);
-    if (query.to) request = request.lte('ts', query.to);
-    if (cursor) request = request.or(getEarlierEventFilter(cursor.ts, cursor.id));
-
-    return request
-      .order('ts', { ascending: false })
-      .order('id', { ascending: false })
-      .limit(pageSize);
+    const result = await supabase.rpc('recent_events_page', {
+      p_type: query.type,
+      p_domain: query.domain || null,
+      p_participant_id: query.pid || null,
+      p_from: query.from,
+      p_to: query.to,
+      ...(cursor ? { p_before_ts: cursor.ts, p_before_id: cursor.id } : {}),
+      p_limit: pageSize,
+    });
+    return {
+      data: result.data as Record<string, unknown>[] | null,
+      error: result.error,
+    };
   });
 
   if (error) return { events: null, error };

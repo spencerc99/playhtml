@@ -11,7 +11,6 @@ const { createSupabaseClient } = vi.hoisted(() => ({
 
 vi.mock('../lib/supabase', () => ({ createSupabaseClient }));
 
-import { getEarlierEventFilter } from '../lib/eventCursorFilter';
 import { parseUrlHashes } from '../../../src/utils/pageEventUrls';
 import {
   getRecentEventTypeFilter,
@@ -21,17 +20,15 @@ import {
   loadRecentParticipantIds,
 } from '../routes/recent';
 
-/** Records the PostgREST query chain and answers it with `result`. */
+/** Records recent_participant_ids calls and answers them with `result`. */
 function recordParticipantQuery(result: { data: unknown; error: { message: string } | null }) {
-  const calls: Array<[string, ...unknown[]]> = [];
-  const builder = {
-    from: (...args: unknown[]) => { calls.push(['from', ...args]); return builder; },
-    select: (...args: unknown[]) => { calls.push(['select', ...args]); return builder; },
-    gte: (...args: unknown[]) => { calls.push(['gte', ...args]); return builder; },
-    order: (...args: unknown[]) => { calls.push(['order', ...args]); return builder; },
-    limit: (...args: unknown[]) => { calls.push(['limit', ...args]); return Promise.resolve(result); },
-  };
-  createSupabaseClient.mockReturnValue(builder);
+  const calls: Array<[string, Record<string, unknown>]> = [];
+  createSupabaseClient.mockReturnValue({
+    rpc: async (name: string, args: Record<string, unknown>) => {
+      calls.push([name, args]);
+      return result;
+    },
+  });
   return calls;
 }
 
@@ -99,16 +96,6 @@ describe('recent event pagination', () => {
     expect(events.at(-1)?.id).toBe('event-1000');
   });
 
-  it('builds a stable filter for equal timestamps and quoted ids', () => {
-    expect(
-      getEarlierEventFilter(
-        '2026-01-01T23:43:21.000Z',
-        'event-"0999"',
-      ),
-    ).toBe(
-      'ts.lt."2026-01-01T23:43:21.000Z",and(ts.eq."2026-01-01T23:43:21.000Z",id.lt."event-\\"0999\\"")',
-    );
-  });
 });
 
 describe('recent participant ids', () => {
@@ -116,7 +103,7 @@ describe('recent participant ids', () => {
 
   it('selects only participant ids of the newest events in the window', async () => {
     const calls = recordParticipantQuery({
-      data: [{ participant_id: 'one' }, { participant_id: 'two' }, { participant_id: 'one' }],
+      data: ['one', 'two', 'one'],
       error: null,
     });
 
@@ -124,11 +111,7 @@ describe('recent participant ids', () => {
 
     expect(ids).toEqual(['one', 'two', 'one']);
     expect(calls).toEqual([
-      ['from', 'collection_events'],
-      ['select', 'participant_id'],
-      ['gte', 'ts', '2026-01-02T00:00:00.000Z'],
-      ['order', 'ts', { ascending: false }],
-      ['limit', 1000],
+      ['recent_participant_ids', { p_since: '2026-01-02T00:00:00.000Z', p_limit: 1000 }],
     ]);
   });
 
@@ -144,7 +127,7 @@ describe('recent participant ids', () => {
     await expect(loadRecentParticipantIds(env, 0, 10)).rejects.toThrow(
       'Recent participant query failed: timeout',
     );
-    recordParticipantQuery({ data: [{ participant_id: null }], error: null });
+    recordParticipantQuery({ data: [null], error: null });
     await expect(loadRecentParticipantIds(env, 0, 10)).rejects.toThrow(
       'Recent participant row is missing participant_id',
     );
@@ -165,12 +148,17 @@ function fakeEventTables(results: {
   const metaCalls: string[][] = [];
   let metaInFlight = 0;
   let maxMetaInFlight = 0;
+  const eventCalls: Array<Record<string, unknown>> = [];
   const client = {
+    rpc: async (name: string, args: Record<string, unknown>) => {
+      if (name !== 'recent_events_page') throw new Error(`unexpected rpc ${name}`);
+      eventCalls.push(args);
+      return results.events;
+    },
     from(table: string) {
+      if (table === 'collection_events') throw new Error('events must be read through recent_events_page');
       const builder: Record<string, unknown> = {};
-      const chain = () => builder;
-      for (const method of ['select', 'eq', 'gte', 'lte', 'or', 'order']) builder[method] = chain;
-      builder.limit = async () => results.events;
+      builder.select = () => builder;
       builder.in = (_column: string, values: string[]) => {
         if (table === 'participants') return Promise.resolve(results.participants);
         return {
@@ -188,7 +176,7 @@ function fakeEventTables(results: {
     },
   };
   createSupabaseClient.mockReturnValue(client);
-  return { metaCalls, maxMetaInFlight: () => maxMetaInFlight };
+  return { metaCalls, eventCalls, maxMetaInFlight: () => maxMetaInFlight };
 }
 
 function navigationRow(index: number): Record<string, unknown> {
@@ -232,6 +220,60 @@ describe('recent events with page metadata', () => {
     expect(result.events.some((event) => event.id === makeRow(5).id)).toBe(false);
     expect(result.events[0].data).toEqual({ page_ref: 'ref-0', title: 'Title ref-0' });
     expect(result.events[0].meta.cursor_color).toBe('#4a9a8a');
+  });
+
+  it('passes every filter to recent_events_page and pages after the last row', async () => {
+    const rows = Array.from({ length: 1000 }, (_, index) => makeRow(index));
+    const tables = fakeEventTables({
+      events: { data: rows, error: null },
+      pageMeta: () => ({ data: [], error: null }),
+      participants: { data: [], error: null },
+    });
+
+    const result = await loadRecentEvents(env, {
+      type: 'cursor',
+      limit: 1200,
+      domain: 'example.com',
+      urlHashes: null,
+      pid: 'participant',
+      from: '2026-01-01T00:00:00.000Z',
+      to: '2026-01-03T00:00:00.000Z',
+      requireTitle: false,
+    });
+    if (result.error) throw new Error(result.error.message);
+
+    expect(tables.eventCalls[0]).toEqual({
+      p_type: 'cursor',
+      p_domain: 'example.com',
+      p_participant_id: 'participant',
+      p_from: '2026-01-01T00:00:00.000Z',
+      p_to: '2026-01-03T00:00:00.000Z',
+      p_limit: 1000,
+    });
+    expect(tables.eventCalls[1]).toMatchObject({
+      p_before_ts: makeRow(999).ts,
+      p_before_id: makeRow(999).id,
+      p_limit: 200,
+    });
+  });
+
+  it('sends null for absent filters', async () => {
+    const tables = fakeEventTables({
+      events: { data: [], error: null },
+      pageMeta: () => ({ data: [], error: null }),
+      participants: { data: [], error: null },
+    });
+
+    await loadRecentEvents(env, { ...ALL_NAVIGATION, type: null, requireTitle: false });
+
+    expect(tables.eventCalls[0]).toEqual({
+      p_type: null,
+      p_domain: null,
+      p_participant_id: null,
+      p_from: null,
+      p_to: null,
+      p_limit: 1000,
+    });
   });
 
   it('throws when a page metadata lookup fails instead of treating pages as untitled', async () => {

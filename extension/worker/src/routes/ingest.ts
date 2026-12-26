@@ -406,15 +406,12 @@ export async function handleIngest(
       data: stripNavigationMetadata(event),
     }));
     
-    // Insert into Supabase
-    // Use upsert with ignoreDuplicates to handle retries gracefully
+    // Stored through a function so the table behind it can change shape without
+    // a Worker deploy. It skips ids it already has, so a retried batch is harmless.
     const supabase = createSupabaseClient(env);
-    const { error } = await supabase
-      .from('collection_events')
-      .upsert(dbEvents, {
-        onConflict: 'id',
-        ignoreDuplicates: true,
-      });
+    const { error } = await supabase.rpc('ingest_collection_events', {
+      p_events: dbEvents,
+    });
     
     if (error) {
       console.error('Supabase insert error:', error);
