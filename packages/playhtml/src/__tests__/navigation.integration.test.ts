@@ -1073,6 +1073,34 @@ describe("playhtml.handleNavigation", () => {
     }
   });
 
+  it("keeps a held page-data write when the page leaves a loading room and comes straight back", async () => {
+    const origPath = window.location.pathname + window.location.search;
+    try {
+      history.replaceState(null, "", "/bounce-a");
+      await playhtml.init({ host: "http://localhost:1999" } as any);
+      const hits = playhtml.createPageData("bounce-hits", { n: 0 });
+
+      (globalThis as any).PLAYHTML_TEST_DISABLE_AUTO_SYNC = true;
+      history.replaceState(null, "", "/bounce-b");
+      const first = playhtml.handleNavigation();
+      await new Promise((r) => setTimeout(r, 0));
+      hits.setData({ n: 5 });
+
+      history.replaceState(null, "", "/bounce-c");
+      const second = playhtml.handleNavigation();
+      history.replaceState(null, "", "/bounce-b");
+      const third = playhtml.handleNavigation();
+      await new Promise((r) => setTimeout(r, 0));
+
+      (globalThis as any).PLAYHTML_TEST_PROVIDERS.at(-1).emit("sync", true);
+      await Promise.all([first, second, third]);
+      expect(playhtml.roomId).toContain("bounce-b");
+      expect(hits.getData()).toEqual({ n: 5 });
+    } finally {
+      history.replaceState(null, "", origPath);
+    }
+  });
+
   it("tells a surviving page-data handle its default when the next room has no value", async () => {
     const origPath = window.location.pathname + window.location.search;
     try {

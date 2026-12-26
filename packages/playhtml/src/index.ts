@@ -1545,6 +1545,10 @@ function setupExtensionIdentityListener(): void {
 // Set while a navigation waits for its room to sync.
 let abandonNavigationWait: (() => void) | null = null;
 
+// True from switching rooms until the new room's data reaches the page. It
+// outlives an abandoned wait, so a later run for the same room still finishes.
+let roomSwitchUnfinished = false;
+
 /** Resolves true once the room syncs, or false if the page left it first. */
 async function waitForNavigatedRoom(): Promise<boolean> {
   try {
@@ -1643,6 +1647,7 @@ async function runHandleNavigation(): Promise<void> {
       onMessage,
     });
     __currentRoomId = newMainRoom;
+    roomSwitchUnfinished = true;
     connectUsersPresenceTransport(newMainRoom);
     buildElementAwarenessClient();
     // Retained handlers (still-mounted SPA/React elements) keep their
@@ -1677,11 +1682,9 @@ async function runHandleNavigation(): Promise<void> {
 
   // Also waits when the page navigates within a room that is still loading.
   if (!hasRoomSynced(lifecycle) && !(await waitForNavigatedRoom())) return;
-  if (mainRoomChanged) {
+  if (roomSwitchUnfinished) {
+    roomSwitchUnfinished = false;
     refreshPageData();
-  }
-
-  if (mainRoomChanged) {
     reinitializeElements();
   } else {
     setupElements();
@@ -2582,6 +2585,7 @@ export async function resetPlayHTML(): Promise<void> {
   pageDataListeners.clear();
   pageDataDefaults.clear();
   pendingPageDataWrites.length = 0;
+  roomSwitchUnfinished = false;
   mainProviderSyncWaiters.clear();
   disconnectRegisteredElementObserver();
 
