@@ -480,3 +480,105 @@ describe('recent events for one page', () => {
     expect(rpcCalls).toHaveLength(0);
   });
 });
+
+describe('public URLs in GET /events/recent', () => {
+  const env = {} as Env;
+
+  it('returns no page query strings, fragments, credentials, or popstate state', async () => {
+    fakeEventTables({
+      events: {
+        data: [
+          {
+            ...makeRow(0),
+            type: 'navigation',
+            url: 'https://user:secret-pass@example.com/account?session=secret-token#secret-hash',
+            data: {
+              event: 'popstate',
+              page_ref: 'ref-0',
+              url: 'https://example.com/callback?code=secret-oauth-code',
+              from_url: 'https://example.com/login?password=secret#secret',
+              state: { token: 'secret-state' },
+            },
+          },
+          {
+            ...makeRow(1),
+            url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42&si=secret-share-id',
+          },
+        ],
+        error: null,
+      },
+      pageMeta: () => ({
+        data: [
+          {
+            page_ref: 'ref-0',
+            title: 'Account',
+            favicon_url: 'https://cdn.example.com/favicon.ico?v=3#secret-fragment',
+          },
+        ],
+        error: null,
+      }),
+      participants: { data: [], error: null },
+    });
+
+    const response = await handleRecent(
+      new Request('https://worker.example/events/recent?type=all'),
+      env,
+    );
+    expect(response.status).toBe(200);
+    const text = await response.text();
+    expect(text).not.toContain('secret');
+
+    const [navigation, youtube] = JSON.parse(text) as Array<{
+      meta: { url: string };
+      data: Record<string, unknown>;
+    }>;
+    expect(navigation.meta.url).toBe('https://example.com/account');
+    expect(navigation.data).toEqual({
+      event: 'popstate',
+      page_ref: 'ref-0',
+      url: 'https://example.com/callback',
+      from_url: 'https://example.com/login',
+      title: 'Account',
+      favicon_url: 'https://cdn.example.com/favicon.ico?v=3',
+    });
+    expect(youtube.meta.url).toBe('https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+    expect(youtube.data).toEqual({ event: 'move' });
+  });
+
+  it('answers 200 when a stored row has non-object data', async () => {
+    fakeEventTables({
+      events: {
+        data: [
+          { ...makeRow(0), data: 'a stored string' },
+          { ...makeRow(1), data: 42 },
+          { ...makeRow(2), url: 'https://example.com/a?token=secret' },
+        ],
+        error: null,
+      },
+      pageMeta: () => ({ data: [], error: null }),
+      participants: { data: [], error: null },
+    });
+
+    const response = await handleRecent(
+      new Request('https://worker.example/events/recent?type=cursor'),
+      env,
+    );
+    expect(response.status).toBe(200);
+    const events = (await response.json()) as Array<{ data: unknown; meta: { url: string } }>;
+    expect(events.map((event) => event.data)).toEqual([{}, {}, { event: 'move' }]);
+    expect(events[2].meta.url).toBe('https://example.com/a');
+  });
+
+  it('keeps full URLs for internal callers of loadRecentEvents', async () => {
+    const stored = 'https://example.com/search?q=kept';
+    fakeEventTables({
+      events: { data: [{ ...makeRow(0), url: stored }], error: null },
+      pageMeta: () => ({ data: [], error: null }),
+      participants: { data: [], error: null },
+    });
+
+    const result = await loadRecentEvents(env, { ...ALL_NAVIGATION, type: 'cursor', requireTitle: false });
+    if (result.error) throw new Error(result.error.message);
+    expect(result.events[0].meta.url).toBe(stored);
+  });
+});

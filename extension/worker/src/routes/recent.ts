@@ -9,6 +9,7 @@ import { getEarlierEventFilter } from '../lib/eventCursorFilter';
 import { parseOptionalIsoDate, parseOptionalPositiveInt } from '../lib/requestInput';
 import { hideSecretTyping } from '../lib/secretTyping';
 import { parseUrlHashes } from '../../../src/utils/pageEventUrls';
+import { sanitizePublicFaviconUrl, sanitizePublicUrl } from '../lib/publicUrl';
 import {
   buildPageRef,
   canonicalizeUrl,
@@ -324,10 +325,53 @@ export async function loadRecentEvents(
   return { events, error: null };
 }
 
+/** Event data fields that hold a page URL. */
+const PUBLIC_URL_DATA_KEYS = ['url', 'from_url', 'canonical_url', 'favicon_url'];
+
+/**
+ * An event as GET /events/recent may show it to anyone: every page URL cleaned
+ * with sanitizePublicUrl (no query string, fragment, or credentials), favicon
+ * links with sanitizePublicFaviconUrl (query kept so icons load), and the
+ * page-controlled popstate `state` dropped. Stored rows keep the full URLs,
+ * which only the participant's own signed restore returns.
+ */
+export function toPublicEvent(event: CollectionEvent): CollectionEvent {
+  // Ingest only requires `data` to be truthy, so a stored row can hold a
+  // string or number; such data carries nothing a reader can use and is
+  // dropped rather than letting `in` throw on it.
+  const raw: unknown = event.data;
+  const source: Record<string, unknown> =
+    typeof raw === 'object' && raw !== null && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+  let data = source;
+  if (PUBLIC_URL_DATA_KEYS.some((key) => key in source) || 'state' in source) {
+    const { state, ...rest } = source;
+    void state;
+    data = rest;
+    for (const key of PUBLIC_URL_DATA_KEYS) {
+      if (!(key in rest)) continue;
+      const cleaned =
+        key === 'favicon_url'
+          ? sanitizePublicFaviconUrl(rest[key])
+          : sanitizePublicUrl(rest[key]);
+      if (cleaned) rest[key] = cleaned;
+      else delete rest[key];
+    }
+  }
+
+  return {
+    ...event,
+    data: data as CollectionEvent['data'],
+    meta: { ...event.meta, url: sanitizePublicUrl(event.meta.url) ?? '' },
+  };
+}
+
 /**
  * GET /events/recent
  * Get recent events for live artwork rendering
- * Public endpoint (no auth required)
+ * Public endpoint (no auth required). URLs in the response are cleaned with
+ * toPublicEvent: query strings, fragments, and credentials never leave.
  *
  * Query parameters:
  * - type: Event type filter (default: 'cursor'; 'all' disables the filter)
@@ -413,7 +457,10 @@ export async function handleRecent(
       );
     }
 
-    return new Response(JSON.stringify(events), { status: 200, headers });
+    return new Response(JSON.stringify(events.map(toPublicEvent)), {
+      status: 200,
+      headers,
+    });
   } catch (error) {
     console.error('Recent events error:', error);
     return new Response(
