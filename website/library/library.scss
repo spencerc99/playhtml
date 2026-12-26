@@ -1,0 +1,1309 @@
+// ABOUTME: Styles for the component library prototype: shelf, component page, make page, docs page and lamp shop.
+// ABOUTME: Loaded after homepage.scss and pages.scss, and reuses their buttons, code blocks and segments.
+
+$ink: #1c1c1c;
+$text: #3b3b3b;
+$muted: #6a6a66;
+$page: #fff9d8;
+$paper: #fffdf8;
+$box: #fffff9;
+$brick: #c0373c;
+$ultramarine: #274b9e;
+$mustard: #e8a63a;
+$sage: #5c7c54;
+$sage-light: #c3d1b7;
+$display: "Bricolage Grotesque", system-ui, sans-serif;
+$mono: "IBM Plex Mono", ui-monospace, monospace;
+$dots: radial-gradient(
+  circle at 1px 1px,
+  rgba(40, 40, 48, 0.2) 0.75px,
+  transparent 1.15px
+);
+
+@mixin phone {
+  @media (max-width: 760px) {
+    @content;
+  }
+}
+
+.lib-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 24px;
+  padding: 8px 24px;
+  background: $ink;
+  color: $page;
+  font-size: 14px;
+
+  p {
+    margin: 0;
+  }
+
+  nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 16px;
+  }
+
+  a {
+    padding: 6px 0;
+    color: $page;
+    text-underline-offset: 4px;
+
+    &[aria-current] {
+      color: $mustard;
+      text-decoration-thickness: 2px;
+    }
+  }
+}
+
+.ph-header__nav a[aria-current] {
+  color: $ink;
+}
+
+// ---------- shelf ----------
+
+.lib-finder {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 48px 24px 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+
+  input {
+    flex: 1 1 220px;
+    min-width: 0;
+    min-height: 46px;
+    padding: 0 14px;
+    border: 1.5px solid $ink;
+    border-radius: 6px;
+    background: $paper;
+    font: inherit;
+    font-size: 17px;
+    color: $ink;
+  }
+}
+
+.lib-kinds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+
+  button {
+    min-height: 44px;
+    padding: 0 14px;
+    border: 1.5px solid $ink;
+    border-radius: 999px;
+    background: $paper;
+    color: $ink;
+    font: inherit;
+    font-size: 15px;
+    cursor: pointer;
+
+    &[aria-pressed="true"] {
+      background: $mustard;
+    }
+  }
+}
+
+.lib-shelf {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 52px 24px 0;
+}
+
+.lib-shelf__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 18px;
+  margin-bottom: 20px;
+
+  h2 {
+    margin: 0;
+    font-weight: 800;
+    font-size: 40px;
+    letter-spacing: -0.02em;
+    line-height: 1.1;
+  }
+
+  p {
+    margin: 0;
+    color: $text;
+  }
+}
+
+.lib-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  // Later small cards fill the hole a wide card leaves behind.
+  grid-auto-flow: dense;
+  gap: 22px;
+}
+
+.lib-add-tile {
+  display: grid;
+  place-items: center;
+  min-height: 200px;
+  border: 2px dashed $ink;
+  border-radius: 10px;
+  color: $ink;
+  font-size: 19px;
+  font-weight: 700;
+  text-underline-offset: 4px;
+
+  &:hover {
+    background: $paper;
+  }
+}
+
+.lib-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: $paper;
+  border: 1.5px solid $ink;
+  border-radius: 10px;
+  box-shadow: 3px 3px 0 $ink;
+}
+
+.lib-card--wide {
+  grid-column: span 2;
+}
+
+.lib-shop-tile {
+  background: #82837d;
+
+  > div {
+    flex: 1;
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-evenly;
+    gap: 12px;
+    padding: 24px 16px 12px;
+  }
+
+  play-lamp {
+    width: 110px;
+    min-width: 0;
+  }
+
+  > a {
+    display: grid;
+    place-items: center;
+    min-height: 64px;
+    color: $ink;
+    font-family: "Changa", system-ui, sans-serif;
+    font-size: 19px;
+    font-weight: 700;
+    text-decoration-style: double;
+    text-underline-offset: 4px;
+  }
+}
+
+.lib-card__stage {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  min-height: 290px;
+  padding: 20px 16px;
+  background: $box $dots;
+  background-size: 18px 18px;
+  border-bottom: 1.5px solid $ink;
+  border-radius: 9px 9px 0 0;
+
+  > * {
+    max-width: 100%;
+  }
+
+  // A boxed component needs a width to fill.
+  > [style*="block"] {
+    width: 100%;
+  }
+}
+
+.lib-card__text {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+
+  h3 {
+    margin: 0;
+    font-family: inherit;
+    font-size: 17px;
+    line-height: 1.25;
+
+    a {
+      color: $ink;
+      text-decoration-thickness: 1px;
+      text-underline-offset: 3px;
+    }
+  }
+}
+
+.lib-card__by {
+  font-size: 14px;
+  color: $muted;
+}
+
+.lib-take {
+  flex: none;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1.5px solid $ink;
+  border-radius: 6px;
+  background: $page;
+  color: $ink;
+  font: inherit;
+  font-weight: 700;
+  font-size: 15px;
+  cursor: pointer;
+
+  &[aria-pressed="true"] {
+    background: $sage-light;
+  }
+}
+
+.lib-empty {
+  max-width: 1100px;
+  margin: 56px auto;
+  padding: 0 24px;
+  font-size: 19px;
+}
+
+.lib-tray {
+  position: sticky;
+  bottom: 16px;
+  z-index: 30;
+  width: min(720px, calc(100% - 32px));
+  margin: 48px auto 0;
+  background: $paper;
+  border: 1.5px solid $ink;
+  border-radius: 12px;
+  box-shadow: 5px 5px 0 $ink;
+}
+
+.lib-tray__bar {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 12px;
+
+  ul {
+    flex: 1;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  li {
+    display: inline-flex;
+    align-items: center;
+    padding-left: 12px;
+    background: $sage-light;
+    border: 1px solid $ink;
+    border-radius: 999px;
+    font-size: 15px;
+  }
+
+  li button {
+    width: 34px;
+    height: 34px;
+    border: 0;
+    background: none;
+    color: $ink;
+    font-size: 18px;
+    cursor: pointer;
+  }
+}
+
+.lib-tray__code {
+  padding: 14px 14px 4px;
+
+  p {
+    margin: 0 0 10px;
+  }
+}
+
+// ---------- code ----------
+
+.lib-code {
+  .c {
+    color: #6a737d;
+  }
+
+  .ph-code__head {
+    flex-wrap: wrap;
+    padding: 8px;
+    font-size: 13px;
+  }
+
+  .ph-code__copy {
+    min-height: 32px;
+    padding: 0 14px;
+    font-size: 12px;
+    text-transform: none;
+    letter-spacing: 0;
+  }
+
+  .lib-segments button {
+    min-height: 32px;
+    padding: 0 12px;
+    font-size: 13px;
+  }
+
+  .lib-segments {
+    box-shadow: none;
+  }
+
+  pre {
+    padding: 14px 16px;
+    font-size: 13.5px;
+  }
+}
+
+.lib-code--tall pre {
+  max-height: 560px;
+  overflow: auto;
+  white-space: pre;
+  word-break: normal;
+}
+
+// ---------- windows ----------
+
+.lib-windows {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 24px;
+}
+
+.lib-window {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  min-width: 0;
+  background: $box;
+  border: 1.5px solid $ink;
+  border-radius: 10px;
+  box-shadow: 4px 4px 0 $ink;
+  overflow: hidden;
+
+  figcaption {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 12px;
+    border-bottom: 1.5px solid $ink;
+    font-size: 14px;
+
+    i {
+      width: 10px;
+      height: 10px;
+      border: 1px solid $ink;
+      border-radius: 50%;
+      background: $brick;
+
+      &:nth-child(2) {
+        background: $mustard;
+      }
+
+      &:nth-child(3) {
+        background: $sage;
+        margin-right: 6px;
+      }
+    }
+  }
+
+  > iframe {
+    display: block;
+    width: 100%;
+    height: 360px;
+    border: 0;
+  }
+}
+
+.lib-window__body {
+  display: grid;
+  align-items: center;
+  min-height: 220px;
+  padding: 16px;
+}
+
+// ---------- component page ----------
+
+.lib-component {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 32px 24px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+
+  h2 {
+    margin: 0 0 16px;
+    font-weight: 800;
+    font-size: 30px;
+    letter-spacing: -0.02em;
+  }
+
+  > section {
+    margin-top: 20px;
+  }
+}
+
+.lib-back {
+  align-self: flex-start;
+  padding: 8px 0;
+}
+
+.lib-component__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px 32px;
+
+  h1 {
+    margin: 0 0 8px;
+    font-weight: 800;
+    font-size: 64px;
+    line-height: 0.98;
+    letter-spacing: -0.035em;
+  }
+
+  p {
+    margin: 0;
+    font-size: 19px;
+    color: $text;
+  }
+
+  p span {
+    color: $muted;
+  }
+}
+
+.lib-component__cols {
+  display: grid;
+  grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr);
+  gap: 48px;
+  margin-top: 20px;
+}
+
+.lib-knobs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  margin-bottom: 18px;
+
+  label {
+    flex: 1 1 180px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-weight: 700;
+    font-size: 15px;
+
+    i {
+      font-style: normal;
+      font-weight: 400;
+      color: $muted;
+    }
+  }
+}
+
+.lib-knobs,
+.lib-starters {
+  input,
+  select {
+    width: 100%;
+    min-height: 44px;
+    padding: 0 10px;
+    border: 1.5px solid $ink;
+    border-radius: 6px;
+    background: $paper;
+    color: $ink;
+    font: inherit;
+    font-weight: 400;
+  }
+
+  input[type="color"] {
+    padding: 4px;
+  }
+}
+
+.lib-whose {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0 0 16px;
+  padding: 0;
+  border: 0;
+
+  label {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 40px;
+    cursor: pointer;
+  }
+
+  input {
+    width: 19px;
+    height: 19px;
+    margin: 0;
+    accent-color: $ultramarine;
+  }
+}
+
+.lib-hint {
+  margin: 12px 0 0;
+  font-size: 15px;
+  color: $text;
+}
+
+.lib-facts {
+  margin: 0;
+  border-top: 1.5px solid $ink;
+
+  div {
+    display: flex;
+    justify-content: space-between;
+    gap: 20px;
+    padding: 9px 0;
+    border-bottom: 1px solid rgba(28, 28, 28, 0.22);
+  }
+
+  dt {
+    color: $text;
+  }
+
+  dd {
+    margin: 0;
+    font-weight: 700;
+    text-align: right;
+  }
+}
+
+.lib-report {
+  display: inline-block;
+  margin-top: 8px;
+  padding: 8px 0;
+  font-size: 15px;
+}
+
+// ---------- make ----------
+
+.lib-make {
+  max-width: 1400px;
+  margin: 0 auto;
+  padding: 32px 24px 0;
+
+  > header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px 32px;
+    margin-bottom: 22px;
+  }
+
+  h1 {
+    margin: 0;
+    font-weight: 800;
+    font-size: 48px;
+    line-height: 1;
+    letter-spacing: -0.03em;
+  }
+}
+
+.lib-starters {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  white-space: nowrap;
+}
+
+.lib-make__cols {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  gap: 28px;
+  align-items: start;
+}
+
+.lib-editor {
+  position: relative;
+  max-height: 760px;
+  min-height: 480px;
+  overflow: auto;
+  background: #f4efe5;
+  border: 1.5px solid $ink;
+  border-radius: 10px;
+  box-shadow: 4px 4px 0 $ink;
+
+  pre,
+  textarea {
+    margin: 0;
+    padding: 18px 20px;
+    font: 14px/1.6 $mono;
+    letter-spacing: 0;
+    white-space: pre;
+    tab-size: 2;
+  }
+
+  pre {
+    width: max-content;
+    min-width: 100%;
+    min-height: 476px;
+    color: #24292e;
+    pointer-events: none;
+  }
+
+  textarea {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    min-width: max-content;
+    border: 0;
+    outline: none;
+    resize: none;
+    overflow: hidden;
+    background: none;
+    color: transparent;
+    caret-color: $ink;
+  }
+
+  .t {
+    color: #22863a;
+  }
+  .a {
+    color: #6f42c1;
+  }
+  .s {
+    color: #032f62;
+  }
+  .c {
+    color: #6a737d;
+  }
+}
+
+.lib-make__side {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+
+  .ph-btn {
+    align-self: flex-start;
+    cursor: pointer;
+
+    &:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+      transform: none;
+      box-shadow: 2px 2px 0 $ink;
+    }
+  }
+
+  .lib-hint {
+    margin: 0;
+  }
+}
+
+.lib-windows--small {
+  gap: 16px;
+}
+
+.lib-problem {
+  margin: 0;
+  padding: 10px 14px;
+  background: #f6d5d2;
+  border: 1.5px solid $brick;
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+
+.lib-checks {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+
+  li {
+    display: flex;
+    gap: 12px;
+    padding: 8px 0;
+    border-bottom: 1px solid rgba(28, 28, 28, 0.18);
+  }
+
+  span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  i {
+    display: block;
+    font-style: normal;
+    font-size: 14px;
+    color: $muted;
+  }
+
+  svg {
+    flex: none;
+    width: 22px;
+    height: 22px;
+    margin-top: 1px;
+    fill: none;
+    stroke: $muted;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+
+    &.is-waiting circle {
+      stroke-dasharray: 3 3;
+    }
+
+    &.is-yours {
+      stroke: $mustard;
+    }
+
+    &.is-passed {
+      stroke: $sage;
+    }
+
+    &.is-failed {
+      stroke: $brick;
+    }
+  }
+}
+
+// The checks run in real boxes that have to be laid out, only out of sight.
+.lib-backstage {
+  position: fixed;
+  left: -9999px;
+  top: 0;
+  width: 320px;
+}
+
+// ---------- docs ----------
+
+.lib-docs {
+  max-width: 1160px;
+  margin: 0 auto;
+  padding: 40px 24px 0;
+  display: grid;
+  grid-template-columns: 220px minmax(0, 720px);
+  gap: 64px;
+
+  h1 {
+    margin: 0 0 16px;
+    font-weight: 800;
+    font-size: 52px;
+    letter-spacing: -0.03em;
+    line-height: 1;
+  }
+
+  h2 {
+    margin: 44px 0 10px;
+    font-weight: 700;
+    font-size: 28px;
+    letter-spacing: -0.01em;
+  }
+
+  p {
+    margin: 0 0 18px;
+    font-size: 17px;
+    line-height: 1.65;
+    color: #2b2b2b;
+  }
+
+  code {
+    padding: 1px 6px;
+    font-family: $mono;
+    font-size: 0.87em;
+    background: $paper;
+    border: 1px solid rgba(28, 28, 28, 0.2);
+    border-radius: 4px;
+  }
+}
+
+.lib-docs__side {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+
+  .lib-docs__top {
+    font-weight: 700;
+    color: $ink;
+  }
+
+  div {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  b {
+    font-family: $mono;
+    font-size: 12px;
+    font-weight: 600;
+    color: $muted;
+  }
+
+  span[aria-current] {
+    font-weight: 700;
+    text-decoration: underline;
+    text-decoration-color: $mustard;
+    text-decoration-thickness: 2px;
+    text-underline-offset: 5px;
+  }
+}
+
+.lib-demo {
+  position: relative;
+  display: grid;
+  place-items: center;
+  margin: 28px 0 40px;
+  padding: 44px 20px 48px;
+  background: $box $dots;
+  background-size: 18px 18px;
+  border: 1.5px solid $sage;
+  border-radius: 4px;
+
+  figcaption,
+  nav a {
+    padding: 0 8px;
+    background: $page;
+    font-family: $mono;
+    font-size: 13px;
+  }
+
+  figcaption {
+    position: absolute;
+    left: 14px;
+    top: -10px;
+    color: $sage;
+  }
+
+  nav {
+    position: absolute;
+    right: 14px;
+    bottom: -12px;
+    display: flex;
+    gap: 6px;
+  }
+}
+
+.lib-docs__more {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 24px;
+
+  .lib-demo {
+    margin: 14px 0;
+  }
+}
+
+// ---------- shop ----------
+
+// Keeps the first store's grey room and type.
+body.ph-home.is-shop {
+  background: #82837d;
+}
+
+.shop {
+  min-height: 100vh;
+  padding: 32px;
+  color: $ink;
+  font-family: "Changa", system-ui, sans-serif;
+
+  h1,
+  h2,
+  b {
+    font-family: inherit;
+  }
+
+  h1 {
+    margin: 0;
+    font-size: 34px;
+    line-height: 1.1;
+
+    a {
+      color: inherit;
+    }
+  }
+
+  header p {
+    max-width: 420px;
+    margin: 8px 0 0;
+    font-size: 18px;
+    line-height: 1.4;
+  }
+
+  ul {
+    max-width: 1240px;
+    margin: 72px auto;
+    padding: 0;
+    list-style: none;
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 72px 48px;
+  }
+
+  footer {
+    padding: 24px 0;
+    text-align: center;
+    font-size: 15px;
+
+    a {
+      color: inherit;
+    }
+
+    p {
+      margin: 0;
+    }
+  }
+}
+
+.shop-lamp {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 18px;
+
+  play-lamp {
+    width: 170px;
+  }
+
+  > button {
+    display: grid;
+    min-height: 48px;
+    padding: 0 12px;
+    border: 0;
+    background: none;
+    color: $ink;
+    font: inherit;
+    line-height: 1.3;
+    cursor: pointer;
+
+    b {
+      font-size: 18px;
+      font-weight: 700;
+      text-decoration: underline;
+      text-decoration-style: double;
+      text-underline-offset: 3px;
+    }
+
+    &:hover b {
+      transform: rotate(-3deg);
+    }
+  }
+}
+
+// Hung lamps line up at the ceiling, standing ones on the floor.
+.shop-lamp--jellyfish,
+.shop-lamp--cloud {
+  play-lamp {
+    margin-bottom: 34px;
+  }
+}
+
+.shop-dialog {
+  width: min(860px, calc(100% - 32px));
+  max-height: calc(100vh - 32px);
+  padding: 0;
+  border: 0;
+  border-radius: 14px;
+  background: $paper;
+  color: $ink;
+  font-family: "Changa", system-ui, sans-serif;
+  overflow: auto;
+
+  &[open] {
+    display: grid;
+    grid-template-columns: minmax(0, 0.8fr) minmax(0, 1fr);
+  }
+
+  &::backdrop {
+    background: rgba(28, 28, 28, 0.55);
+  }
+
+  h2 {
+    margin: 0;
+    font-family: inherit;
+    font-size: 34px;
+    line-height: 1.1;
+  }
+
+  p {
+    margin: 0;
+    font-size: 17px;
+    line-height: 1.45;
+  }
+
+  fieldset {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+
+    legend {
+      padding: 0 0 8px;
+      font-weight: 700;
+    }
+
+    input {
+      position: absolute;
+      opacity: 0;
+    }
+
+    span {
+      display: grid;
+      place-items: center;
+      min-width: 58px;
+      min-height: 46px;
+      border: 1.5px solid $ink;
+      border-radius: 8px;
+      font-size: 18px;
+      cursor: pointer;
+    }
+
+    input:checked + span {
+      background: #ffd873;
+    }
+
+    input:focus-visible + span {
+      outline: 3px solid $ultramarine;
+      outline-offset: 2px;
+    }
+  }
+
+  form {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+}
+
+.shop-dialog__lamp {
+  display: grid;
+  place-items: center;
+  padding: 40px 24px;
+  background: #82837d;
+
+  play-lamp {
+    width: 200px;
+  }
+}
+
+.shop-dialog__text {
+  position: relative;
+  min-width: 0;
+  padding: 36px 32px 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.shop-dialog__close {
+  position: absolute;
+  right: 10px;
+  top: 10px;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  background: none;
+  color: $ink;
+  font-size: 26px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.shop-dialog__name {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-weight: 700;
+
+  input {
+    min-height: 46px;
+    padding: 0 12px;
+    border: 1.5px solid $ink;
+    border-radius: 8px;
+    background: #fff;
+    font: inherit;
+    font-weight: 400;
+  }
+}
+
+.shop-buy {
+  align-self: flex-start;
+  min-height: 52px;
+  padding: 0 32px;
+  border: 0;
+  border-radius: 16px;
+  background: #f857ee;
+  box-shadow: 0 0 8px 4px #f857ed9c;
+  color: $ink;
+  font: inherit;
+  font-size: 18px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: box-shadow 0.25s;
+
+  &:hover {
+    box-shadow: 0 0 18px 10px #f857ed9c;
+  }
+}
+
+.shop-dialog .shop-dialog__small {
+  font-size: 15px;
+}
+
+.shop-receipt {
+  align-self: flex-start;
+  width: 270px;
+  max-width: 100%;
+  padding: 18px 18px 22px;
+  background: #fff;
+  border: 1px solid rgba(28, 28, 28, 0.25);
+  font: 14px/1.5 $mono;
+  transform: rotate(-1.5deg);
+
+  dl {
+    margin: 12px 0;
+    padding: 10px 0;
+    border: dashed rgba(28, 28, 28, 0.5);
+    border-width: 1px 0;
+  }
+
+  dl div {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  dd {
+    margin: 0;
+    text-align: right;
+    overflow-wrap: anywhere;
+  }
+
+  p {
+    font-size: 14px;
+  }
+}
+
+// ---------- smaller screens ----------
+
+@media (max-width: 1000px) {
+  .lib-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .shop ul {
+    grid-template-columns: repeat(2, 1fr);
+    gap: 56px 24px;
+  }
+
+  .lib-make__cols,
+  .lib-component__cols {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@include phone {
+  .lib-strip {
+    padding: 8px 16px;
+  }
+
+  .lib-finder,
+  .lib-shelf,
+  .lib-component,
+  .lib-make,
+  .lib-docs {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+
+  .lib-shelf__head h2 {
+    font-size: 30px;
+  }
+
+  .lib-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .lib-card--wide {
+    grid-column: auto;
+  }
+
+  .lib-card__stage {
+    min-height: 230px;
+  }
+
+  .lib-component__head h1 {
+    font-size: 44px;
+  }
+
+  .lib-windows {
+    gap: 10px;
+  }
+
+  .lib-make h1 {
+    font-size: 36px;
+  }
+
+  .lib-editor {
+    max-height: 420px;
+    min-height: 320px;
+
+    // iOS zooms into fields with smaller type.
+    pre,
+    textarea {
+      font-size: 16px;
+    }
+  }
+
+  .lib-docs {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .lib-docs__side,
+  .lib-docs__more {
+    display: none;
+  }
+
+  .shop {
+    padding: 24px 16px;
+  }
+
+  .shop-lamp play-lamp {
+    width: 120px;
+  }
+
+  .shop-dialog[open] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .shop-dialog__lamp {
+    padding: 28px 24px;
+
+    play-lamp {
+      width: 110px;
+    }
+  }
+
+  .shop-dialog__text {
+    padding: 24px 20px;
+  }
+}

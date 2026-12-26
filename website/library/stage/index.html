@@ -1,0 +1,60 @@
+<!doctype html>
+<!-- ABOUTME: A bare page holding one component, shown inside the windows on its page. -->
+<!-- ABOUTME: Swaps localStorage for memory so each window is a different person. -->
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex" />
+    <title>stage</title>
+    <link
+      href="https://fonts.googleapis.com/css2?family=Play:wght@400;700&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      html,
+      body {
+        margin: 0;
+        min-height: 100%;
+      }
+      body {
+        display: grid;
+        min-height: 100vh;
+        color: #1c1c1c;
+        font:
+          16px/1.5 "Play",
+          system-ui,
+          sans-serif;
+      }
+      #stage {
+        display: grid;
+        place-items: center;
+        padding: 20px;
+        min-width: 0;
+      }
+      #stage > * {
+        max-width: 100%;
+      }
+    </style>
+    <script>
+      window.__libraryDrafts = localStorage.getItem("playhtml-library-drafts");
+      const values = new Map();
+      Object.defineProperty(window, "localStorage", {
+        value: {
+          get length() {
+            return values.size;
+          },
+          key: (index) => [...values.keys()][index] ?? null,
+          getItem: (key) => values.get(String(key)) ?? null,
+          setItem: (key, value) => void values.set(String(key), String(value)),
+          removeItem: (key) => void values.delete(String(key)),
+          clear: () => values.clear(),
+        },
+      });
+    </script>
+  </head>
+  <body>
+    <div id="stage"></div>
+    <script type="module" src="./index.ts"></script>
+  </body>
+</html>
