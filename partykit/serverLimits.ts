@@ -134,7 +134,17 @@ export function getOverloadWarning(
     previous.skipped++;
     return null;
   }
-  if (!previous && state.size >= MAX_TRACKED_OVERLOAD_PATHS) state.clear();
+  // Re-adding keeps the map ordered by loggedAt, so expired rooms sit in front.
+  state.delete(pathname);
+  if (state.size >= MAX_TRACKED_OVERLOAD_PATHS) {
+    for (const [path, { loggedAt }] of state) {
+      if (now - loggedAt < OVERLOAD_LOG_INTERVAL_MS) break;
+      state.delete(path);
+    }
+    // Every remembered room was logged within the last minute, which is enough
+    // to show the server is in trouble. Dropping one would let it log again.
+    if (state.size >= MAX_TRACKED_OVERLOAD_PATHS) return null;
+  }
   state.set(pathname, { loggedAt: now, skipped: 0 });
 
   const message = error instanceof Error ? error.message : String(error);

@@ -351,11 +351,34 @@ describe("getOverloadWarning", () => {
     );
   });
 
-  it("keeps the number of remembered rooms bounded", () => {
+  it("keeps each room's cooldown and skipped count when too many rooms are busy", () => {
     const state: OverloadLogState = new Map();
-    for (let i = 0; i < 1_200; i++) {
-      getOverloadWarning(state, `https://sync.example/parties/main/${i}`, error, 0);
+    const roomUrl = (room: number) =>
+      `https://sync.example/parties/main/${room}`;
+    const warnings = Array.from({ length: 1_200 }, (_, room) =>
+      getOverloadWarning(state, roomUrl(room), error, 0)
+    );
+    expect(warnings.filter((warning) => warning !== null)).toHaveLength(500);
+    expect(state.size).toBe(500);
+
+    expect(getOverloadWarning(state, roomUrl(0), error, 1_000)).toBeNull();
+    expect(getOverloadWarning(state, roomUrl(0), error, 60_000)).toContain(
+      "skippedSinceLastLog=1"
+    );
+  });
+
+  it("logs new rooms again once older ones expire", () => {
+    const state: OverloadLogState = new Map();
+    for (let room = 0; room < 500; room++) {
+      getOverloadWarning(
+        state,
+        `https://sync.example/parties/main/${room}`,
+        error,
+        room < 100 ? 0 : 30_000
+      );
     }
-    expect(state.size).toBeLessThanOrEqual(500);
+    expect(getOverloadWarning(state, url, error, 59_999)).toBeNull();
+    expect(getOverloadWarning(state, url, error, 60_000)).not.toBeNull();
+    expect(state.size).toBe(401);
   });
 });
