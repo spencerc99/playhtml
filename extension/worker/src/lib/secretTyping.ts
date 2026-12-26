@@ -1,7 +1,8 @@
-// ABOUTME: Finds typing events from password, card, and one-time-code fields and hides their text.
+// ABOUTME: Finds typing events that hold a secret or say who the person is and hides their text.
 // ABOUTME: Used when events arrive and when they are read publicly; the timing of the typing is kept.
 
 import { namesSecret } from "../../../src/utils/secretNames";
+import { hideEmails, namesPerson } from "./personalTyping";
 
 const HIDDEN_CHAR = "\u2588";
 
@@ -67,8 +68,9 @@ function typesLongNumber(steps: readonly unknown[]): boolean {
 
 /**
  * `data` of an event with every typed character replaced when the event is
- * typing in a field that may hold a secret; otherwise `data` itself. Lengths,
- * timestamps, and deletions stay, so typing animations still play.
+ * typing in a field that may hold a secret or says who the person is, and with
+ * only the email addresses replaced in any other typing. Lengths, timestamps,
+ * and deletions stay, so typing animations still play.
  */
 export function hideSecretTyping(
   type: unknown,
@@ -78,17 +80,23 @@ export function hideSecretTyping(
   if (type !== "keyboard" || !isRecord(data) || !Array.isArray(data.sequence)) {
     return data;
   }
-  const isSecret =
-    (typeof data.t === "string" && namesSecret(data.t)) ||
+  const texts = data.sequence.map((step: unknown) =>
+    isRecord(step) && typeof step.text === "string" ? step.text : "",
+  );
+  const hidden =
+    (typeof data.t === "string" &&
+      (namesSecret(data.t) || namesPerson(data.t))) ||
     (typeof pageUrl === "string" && isSignInPage(pageUrl)) ||
-    typesLongNumber(data.sequence);
-  if (!isSecret) return data;
+    typesLongNumber(data.sequence)
+      ? texts.map((text) => HIDDEN_CHAR.repeat(text.length))
+      : hideEmails(texts);
+  if (hidden.every((text, step) => text === texts[step])) return data;
 
   return {
     ...data,
-    sequence: data.sequence.map((step: unknown) =>
+    sequence: data.sequence.map((step: unknown, index) =>
       isRecord(step) && typeof step.text === "string"
-        ? { ...step, text: HIDDEN_CHAR.repeat(step.text.length) }
+        ? { ...step, text: hidden[index] }
         : step,
     ),
   };
