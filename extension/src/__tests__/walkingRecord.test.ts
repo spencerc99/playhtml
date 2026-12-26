@@ -76,6 +76,8 @@ describe("walking record links", () => {
         session("http://localhost:3000/app", 3, 4_000_000),
         session("https://www.example.com/page?q=1", 5, 3_000_000),
         session("file:///home/me/book.html", 7, 2_000_000),
+        // An imported history can hold an address without its scheme.
+        session("imported.example/page", 9, 1_000_000),
       ],
       domains: [],
       range,
@@ -85,6 +87,7 @@ describe("walking record links", () => {
       ["localhost", "http://localhost:3000"],
       ["example.com", "https://www.example.com"],
       ["file", undefined],
+      ["imported.example", undefined],
     ]);
   });
 });

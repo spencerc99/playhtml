@@ -421,12 +421,17 @@ function sessionsByDomain(
 
 /**
  * Where a site's name links: the address last visited there, so a site keeps
- * its port, plain http, or "www." when it needs them.
+ * its port, plain http, or "www." when it needs them. An imported visit may
+ * hold an address that is not a full URL, which has nowhere to link.
  */
 function siteHref(sessions: ScreenTimeSession[]): string | undefined {
   const latest = sessions.reduce((a, b) => (b.focusTs > a.focusTs ? b : a));
-  const { protocol, origin } = new URL(latest.url);
-  return protocol === "https:" || protocol === "http:" ? origin : undefined;
+  try {
+    const { protocol, origin } = new URL(latest.url);
+    return protocol === "https:" || protocol === "http:" ? origin : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function faviconsByDomain(events: CollectionEvent[]): Map<string, string> {
