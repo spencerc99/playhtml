@@ -27,8 +27,10 @@ function applyDataWrite<T>(current: T, write: ElementDataWrite<T>): T {
 
 /** Shows an in-progress drag to everyone on the page without saving it. */
 export type LiveGestureChannel = {
-  /** Returns false when the data can't be shown live, such as when it's too big. */
-  update: (data: unknown) => boolean;
+  /** Returns false when the change can't be shown live, such as when it's too big. */
+  update: (current: unknown, next: unknown) => boolean;
+  /** The fields people are changing by dragging, or `undefined` when nobody is. */
+  getFields: () => Record<string, unknown> | undefined;
   end: () => void;
 };
 
@@ -96,14 +98,14 @@ export class ElementHandler<T = any, U = any, V = any> {
   private resetShortcutListener?: (e: MouseEvent) => void;
   private activeDragCleanup?: () => void;
 
-  // A drag that is shown to everyone but not saved yet. While `remoteDrag` or
-  // `unsavedWrites` is set, `_data` is ahead of `savedData`.
+  // Drags are shown to everyone but not saved yet. While `savedData` is set,
+  // someone is dragging and `_data` is ahead of it.
   private liveGesture?: LiveGestureChannel;
   private saveOnRelease = false;
   private isDragging = false;
-  private unsavedWrites?: ElementDataWrite<T>[];
+  private hasUnsavedDrag = false;
   private savedData?: T;
-  private remoteDrag?: { savedSinceLastStep: boolean };
+  private savedSinceLastStep = false;
   private releaseHoldTimer?: ReturnType<typeof setTimeout>;
 
   // event handlers
@@ -211,7 +213,7 @@ export class ElementHandler<T = any, U = any, V = any> {
       this.resetShortcutListener = undefined;
     }
     this.removeActiveDragListeners();
-    this.stopShowingRemoteDrag();
+    this.stopReleaseHold();
     this.onClick = undefined;
     this.onDrag = undefined;
     this.onDragStart = undefined;
@@ -420,35 +422,43 @@ export class ElementHandler<T = any, U = any, V = any> {
       return false;
     }
     const next = applyDataWrite(this._data, write);
-    if (!this.liveGesture.update(next)) {
+    if (!this.liveGesture.update(this._data, next)) {
       // It can't be shown live, so save what's waiting and every step after it.
       this.saveUnsaved();
+      this.liveGesture.end();
       return false;
     }
-    this.savedData ??= this._data;
-    // A whole new value replaces everything before it. Functions are kept so
-    // they run on the latest shared data and merge with other people's changes.
-    if (typeof write === "function") {
-      (this.unsavedWrites ??= []).push(write);
-    } else {
-      this.unsavedWrites = [write];
-    }
-    this.stopShowingRemoteDrag();
-    this.__data = next;
+    this.hasUnsavedDrag = true;
+    this.showStep(next);
     return true;
   }
 
-  /** Saves the drag so far. The drag itself can continue. */
+  private showStep(data: T): void {
+    this.stopReleaseHold();
+    this.savedData ??= this._data;
+    this.savedSinceLastStep = false;
+    this.__data = data;
+  }
+
+  /** Saves where a drag is now. The drag itself can continue. */
   saveUnsaved(): void {
-    const writes = this.unsavedWrites;
-    if (!writes) return;
-    // Replaying onto the latest saved data keeps other people's changes, and
-    // writing the result once leaves one step of history instead of one per move.
-    let next = clonePlain(this.savedData) as T;
-    for (const write of writes) next = applyDataWrite(next, write);
-    this.unsavedWrites = undefined;
-    this.savedData = undefined;
-    this.onChange(next);
+    if (!this.hasUnsavedDrag) return;
+    this.hasUnsavedDrag = false;
+    this.saveShown();
+  }
+
+  /** Saves what everyone's drags add up to, on top of the latest saved data. */
+  saveShown(): void {
+    const fields = this.liveGesture?.getFields();
+    if (fields) this.onChange(this.withFields(fields));
+  }
+
+  private withFields(fields: Record<string, unknown>): T {
+    const data = { ...clonePlain(this.savedData ?? this._data), ...fields };
+    for (const [field, value] of Object.entries(fields)) {
+      if (value === undefined) delete (data as Record<string, unknown>)[field];
+    }
+    return data as T;
   }
 
   private finishDrag(): void {
@@ -458,67 +468,53 @@ export class ElementHandler<T = any, U = any, V = any> {
     this.liveGesture?.end();
   }
 
-  /** Someone else grabbed this element, so this drag stops without saving. */
-  private loseDrag(): void {
-    this.isDragging = false;
-    this.unsavedWrites = undefined;
-    this.liveGesture?.end();
-    this.removeActiveDragListeners();
-  }
-
-  /** Shows someone else's drag, or `undefined` when nobody is dragging. */
-  showRemoteDrag(
-    drag: { data: T; takenFromMe: boolean } | undefined,
-  ): void {
-    if (!drag) {
-      if (!this.remoteDrag) return;
-      if (this.remoteDrag.savedSinceLastStep) {
-        this.settleRemoteDrag();
-      } else {
-        clearTimeout(this.releaseHoldTimer);
-        this.releaseHoldTimer = setTimeout(
-          () => this.settleRemoteDrag(),
-          RELEASE_HOLD_MS,
-        );
-      }
+  /**
+   * Shows the fields people are changing by dragging this element, or
+   * `undefined` when the last of them has let go.
+   */
+  showDrag(fields: Record<string, unknown> | undefined): void {
+    if (fields) {
+      this.showStep(this.withFields(fields));
       return;
     }
-    if (drag.takenFromMe) this.loseDrag();
-    else if (this.unsavedWrites) return;
-    clearTimeout(this.releaseHoldTimer);
-    this.releaseHoldTimer = undefined;
-    this.savedData ??= this._data;
-    this.remoteDrag = { savedSinceLastStep: false };
-    this.__data = drag.data;
+    if (this.savedData === undefined) return;
+    if (this.savedSinceLastStep) {
+      this.settleDrag();
+      return;
+    }
+    this.stopReleaseHold();
+    this.releaseHoldTimer = setTimeout(
+      () => this.settleDrag(),
+      RELEASE_HOLD_MS,
+    );
   }
 
-  private stopShowingRemoteDrag(): void {
+  private stopReleaseHold(): void {
     clearTimeout(this.releaseHoldTimer);
     this.releaseHoldTimer = undefined;
-    this.remoteDrag = undefined;
   }
 
-  private settleRemoteDrag(): void {
+  /** Goes back to showing what's saved. */
+  private settleDrag(): void {
     const saved = this.savedData;
-    this.stopShowingRemoteDrag();
+    this.stopReleaseHold();
     this.savedData = undefined;
     if (saved !== undefined) this.__data = saved;
   }
 
   /** Takes in saved data from the room, without interrupting a live drag. */
   applySavedData(data: T): void {
-    if (this.unsavedWrites) {
-      this.savedData = data;
+    if (this.savedData === undefined) {
+      this.__data = data;
       return;
     }
-    if (this.remoteDrag) {
-      this.savedData = data;
-      this.remoteDrag.savedSinceLastStep = true;
-      // The drag already ended and this is the save it was waiting for.
-      if (this.releaseHoldTimer !== undefined) this.settleRemoteDrag();
-      return;
-    }
-    this.__data = data;
+    this.savedData = data;
+    this.savedSinceLastStep = true;
+    const fields = this.liveGesture?.getFields();
+    // Fields nobody is dragging still follow the saved data.
+    if (fields) this.__data = this.withFields(fields);
+    // The drag already ended and this is the save it was waiting for.
+    else this.settleDrag();
   }
 
   get data(): T {

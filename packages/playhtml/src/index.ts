@@ -39,7 +39,7 @@ import type {
 import { syncedStore, getYjsDoc, getYjsValue } from "@syncedstore/core";
 import type { Map as YMap } from "yjs";
 import { ElementHandler, type LiveGestureChannel } from "./elements";
-import { LiveGestureClient, type RemoteGesture } from "./liveGestures";
+import { LiveGestureClient } from "./liveGestures";
 import { cloneStoreValue, warnHashedElementId } from "./utils";
 import {
   findHashedElementId,
@@ -1196,7 +1196,8 @@ function buildElementAwarenessClient(): void {
     });
     liveGestureClient = new LiveGestureClient({
       transport,
-      onChange: showRemoteDrag,
+      onChange: (key, fields) => getGestureHandler(key)?.showDrag(fields),
+      onLetGoTogether: (key) => getGestureHandler(key)?.saveShown(),
     });
   } catch (error) {
     elementAwarenessRoom = null;
@@ -1228,17 +1229,11 @@ function teardownElementAwarenessClient(): void {
 
 const getGestureKey = (tag: string, elementId: string) => `${tag}:${elementId}`;
 
-function showRemoteDrag(key: string, gesture: RemoteGesture | undefined): void {
+function getGestureHandler(key: string): ElementHandler | undefined {
   const separator = key.indexOf(":");
-  const handler = elementHandlers
+  return elementHandlers
     .get(key.slice(0, separator))
     ?.get(key.slice(separator + 1));
-  handler?.showRemoteDrag(
-    gesture && {
-      data: gesture.data,
-      takenFromMe: liveGestureClient?.isTakenFromMe(key) ?? false,
-    },
-  );
 }
 
 function getLiveGestureChannel(
@@ -1248,9 +1243,10 @@ function getLiveGestureChannel(
 ): LiveGestureChannel {
   const key = getGestureKey(tag, elementId);
   return {
-    update: (data) =>
+    update: (current, next) =>
       canWriteElementData(element) &&
-      (liveGestureClient?.update(key, data) ?? false),
+      (liveGestureClient?.update(key, current, next) ?? false),
+    getFields: () => liveGestureClient?.getFields(key),
     end: () => liveGestureClient?.end(key),
   };
 }
@@ -2944,9 +2940,10 @@ async function setupPlayElementForTag<T extends TagType | string>(
   }
 
   // Someone may already be dragging this element when it's set up.
-  const gestureKey = getGestureKey(tag, elementId);
-  const activeGesture = liveGestureClient?.getRemote(gestureKey);
-  if (activeGesture) showRemoteDrag(gestureKey, activeGesture);
+  const dragFields = liveGestureClient?.getFields(
+    getGestureKey(tag, elementId),
+  );
+  if (dragFields) tagElementHandlers.get(elementId)?.showDrag(dragFields);
 
   const initialAwareness = elementAwarenessClient?.getAwareness(tag, elementId);
   if (initialAwareness) {

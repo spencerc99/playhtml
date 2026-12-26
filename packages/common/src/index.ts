@@ -110,8 +110,7 @@ export interface ElementInitializer<T = any, U = any, V = any> {
   /**
    * Save a drag once, when the person lets go. While they drag, `setData`
    * still shows every step to everyone on the page; only the last one is kept.
-   * `setData` functions run again on release, so they should only change the
-   * draft they are given.
+   * When several people drag it at once, their changes to numbers add up.
    */
   saveOnRelease?: boolean;
   // Used to set up any additional event handlers. May return a cleanup
@@ -621,8 +620,8 @@ function getClientCoordinates(e: MouseEvent | TouchEvent): {
 type MoveLocalData = {
   startMouseX: number;
   startMouseY: number;
-  dragX?: number;
-  dragY?: number;
+  // The last step this drag made: the data it started from and what it set.
+  lastStep?: { from: MoveData; to: MoveData };
   boundsBaseX?: number;
   boundsBaseY?: number;
 };
@@ -664,8 +663,7 @@ export const TagTypeToElement: DefaultTagInitializers = {
       setLocalData({
         startMouseX: clientX,
         startMouseY: clientY,
-        dragX: data.x,
-        dragY: data.y,
+        lastStep: undefined,
         boundsBaseX: boundsBasePosition?.x,
         boundsBaseY: boundsBasePosition?.y,
       });
@@ -680,12 +678,12 @@ export const TagTypeToElement: DefaultTagInitializers = {
 
       const boundsRoot = getMoveBoundsRoot(element);
       if (boundsRoot) {
-        const dragData = {
-          x: localData.dragX ?? data.x,
-          y: localData.dragY ?? data.y,
-        };
-        const dragX = dragData.x + clientX - localData.startMouseX;
-        const dragY = dragData.y + clientY - localData.startMouseY;
+        // Start from the current data, so other people dragging this element
+        // count too. If my last step hasn't come back yet, start from that.
+        const { lastStep } = localData;
+        const isWaitingForLastStep =
+          lastStep?.from.x === data.x && lastStep?.from.y === data.y;
+        const dragData = isWaitingForLastStep ? lastStep.to : data;
         const boundsBasePosition =
           localData.boundsBaseX !== undefined &&
           localData.boundsBaseY !== undefined
@@ -699,8 +697,8 @@ export const TagTypeToElement: DefaultTagInitializers = {
           boundsRoot,
           dragData,
           {
-            x: dragX,
-            y: dragY,
+            x: dragData.x + clientX - localData.startMouseX,
+            y: dragData.y + clientY - localData.startMouseY,
           },
           boundsBasePosition,
         );
@@ -718,8 +716,7 @@ export const TagTypeToElement: DefaultTagInitializers = {
         setLocalData({
           startMouseX: localData.startMouseX + usedDx,
           startMouseY: localData.startMouseY + usedDy,
-          dragX: roundedData.x,
-          dragY: roundedData.y,
+          lastStep: { from: data, to: roundedData },
           boundsBaseX: boundsBasePosition.x,
           boundsBaseY: boundsBasePosition.y,
         });

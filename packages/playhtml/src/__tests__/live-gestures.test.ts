@@ -1,5 +1,5 @@
 // ABOUTME: Verifies drags are shown live but saved once, when the person lets go.
-// ABOUTME: Covers takeovers, pages closing mid-drag, and drags that end without a save.
+// ABOUTME: Covers several people dragging at once, pages closing mid-drag, and drags that end without a save.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { elementHandlers, playhtml, resetPlayHTML } from "../index";
 import { LIVE_GESTURE_INTERVAL_MS, LiveGestureClient } from "../liveGestures";
@@ -29,14 +29,27 @@ function receive(message: object) {
   socket.receive(message);
 }
 
-const showRemote = (by: string, hold: number, x: number) =>
+/** What a friend sends after pulling the plant `moved` px since they grabbed it. */
+const showRemote = (
+  by: string,
+  step: number,
+  moved: number,
+  { holding = 1, from = 0, others }: any = {},
+) =>
   receive({
     type: "presence-changes",
     updates: {
       [by]: {
         [LIVE_GESTURE_CHANNEL]: {
           at: Date.now(),
-          held: { "can-move:plant": [hold, { x, y: 0 }] },
+          held: {
+            "can-move:plant": [
+              holding,
+              { x: from },
+              [step, { x: moved }],
+              ...(others ? [others] : []),
+            ],
+          },
         },
       },
     },
@@ -90,7 +103,7 @@ describe("saving a drag on release", () => {
     const socket = getPresenceSocketForRoom(playhtml.roomId);
     expect(
       (sentChannelUpdates(socket, LIVE_GESTURE_CHANNEL).at(-1) as any).held,
-    ).toEqual({ "can-move:plant": [1, { x: 30, y: 0 }] });
+    ).toEqual({ "can-move:plant": [1, { x: 0 }, [30, { x: 30 }]] });
 
     mouse("mouseup", document, 30);
     await flush();
@@ -109,26 +122,94 @@ describe("saving a drag on release", () => {
     expect(saved()).toEqual({ x: 12, y: 0 });
   });
 
-  it("stops my drag, unsaved, when someone else takes the element", async () => {
+  it("adds up everyone's movement when several people drag it", async () => {
     mouse("mousedown", plant, 0);
     mouse("mousemove", document, 12);
-    showRemote("friend", 2, 50);
-    expect(plant.style.transform).toBe("translate(50px, 0px)");
-
-    mouse("mousemove", document, 20);
-    mouse("mouseup", document, 20);
-    await flush();
+    showRemote("friend", 1, -20);
+    expect(plant.style.transform).toBe("translate(-8px, 0px)");
+    mouse("mousemove", document, 15);
+    expect(plant.style.transform).toBe("translate(-5px, 0px)");
+    showRemote("friend", 2, -30);
+    showRemote("third", 1, 100);
+    expect(plant.style.transform).toBe("translate(85px, 0px)");
     expect(writes).toBe(0);
-    expect(plant.style.transform).toBe("translate(50px, 0px)");
   });
 
-  it("takes an element someone else is dragging by using a higher hold", () => {
-    showRemote("friend", 4, 50);
+  it("adds up movement inside can-move-bounds too", async () => {
+    const box = document.createElement("div");
+    box.id = "box";
+    const size = { clientWidth: 1000, clientHeight: 1000 };
+    for (const [name, value] of Object.entries(size)) {
+      Object.defineProperty(box, name, { value });
+    }
+    document.body.append(box);
+    plant.setAttribute("can-move-bounds", "box");
     mouse("mousedown", plant, 0);
-    mouse("mousemove", document, 5);
-    expect(plant.style.transform).toBe("translate(55px, 0px)");
-    showRemote("friend", 4, 60);
-    expect(plant.style.transform).toBe("translate(55px, 0px)");
+    mouse("mousemove", document, 100);
+    showRemote("friend", 1, 40);
+    mouse("mousemove", document, 110);
+    expect(plant.style.transform).toBe("translate(150px, 0px)");
+  });
+
+  it("keeps a pull that undoes mine exactly", () => {
+    mouse("mousedown", plant, 0);
+    showRemote("friend", 1, 5);
+    mouse("mousemove", document, 7);
+    expect(plant.style.transform).toBe("translate(12px, 0px)");
+    showRemote("friend", 2, -2);
+    expect(plant.style.transform).toBe("translate(5px, 0px)");
+  });
+
+  it("keeps my pull after I let go while a friend still drags", async () => {
+    const socket = getPresenceSocketForRoom(playhtml.roomId);
+    mouse("mousedown", plant, 0);
+    mouse("mousemove", document, 12);
+    showRemote("friend", 1, 3);
+    mouse("mouseup", document, 12);
+    await flush();
+    expect(saved()).toEqual({ x: 15, y: 0 });
+    // Still sending it, because the friend hasn't passed it on yet.
+    expect(
+      (sentChannelUpdates(socket, LIVE_GESTURE_CHANNEL).at(-1) as any).held[
+        "can-move:plant"
+      ][0],
+    ).toBe(0);
+
+    const { connectionId } = socket as any;
+    const me = String((socket as any).id ?? connectionId ?? "").slice(0, 8);
+    showRemote("friend", 2, 8, { others: { [me]: [1, { x: 12 }] } });
+    expect(sentMessages(socket).at(-1)).toMatchObject({
+      type: "presence-clear",
+    });
+    expect(plant.style.transform).toBe("translate(20px, 0px)");
+  });
+
+  it("passes on a friend's pull after they let go", async () => {
+    const socket = getPresenceSocketForRoom(playhtml.roomId);
+    mouse("mousedown", plant, 0);
+    mouse("mousemove", document, 12);
+    showRemote("friend", 4, 30, { holding: 0 });
+    await new Promise((r) => setTimeout(r, LIVE_GESTURE_INTERVAL_MS * 1.5));
+    expect(
+      (sentChannelUpdates(socket, LIVE_GESTURE_CHANNEL).at(-1) as any).held[
+        "can-move:plant"
+      ][3],
+    ).toEqual({ friend: [4, { x: 30 }] });
+    endRemote("friend");
+    expect(plant.style.transform).toBe("translate(42px, 0px)");
+    mouse("mouseup", document, 12);
+    await flush();
+    expect(saved()).toEqual({ x: 42, y: 0 });
+  });
+
+  it("saves the combined result when both let go at the same moment", async () => {
+    mouse("mousedown", plant, 0);
+    mouse("mousemove", document, 12);
+    showRemote("friend", 1, 30);
+    mouse("mouseup", document, 12);
+    showRemote("friend", 2, 40, { holding: 0 });
+    await flush();
+    expect(saved()).toEqual({ x: 52, y: 0 });
   });
 
   it("holds the released position until its save arrives", async () => {
@@ -179,32 +260,115 @@ describe("saving a drag on release", () => {
 });
 
 describe("LiveGestureClient", () => {
-  it("agrees on one holder when two people grab at the same moment", () => {
-    const changes: Array<string | undefined> = [];
-    const transport = Object.assign(createFakePresenceTransport(), {
-      connectionId: "m",
-    });
-    const client = new LiveGestureClient({
-      transport: transport as any,
-      onChange: (_key, gesture) => changes.push(gesture?.by),
-    });
-    const send = (by: string) =>
-      transport.emit({
-        type: "presence-changes",
-        updates: {
-          [by]: {
-            [LIVE_GESTURE_CHANNEL]: { at: Date.now(), held: { k: [1, {}] } },
-          },
-        },
-        removes: {},
+  /** People on one element whose messages arrive only when `sync` runs. */
+  function makePeople(ids: string[]) {
+    const people = ids.map((id) => {
+      const transport = Object.assign(createFakePresenceTransport(), {
+        connectionId: id,
       });
-    client.update("k", {});
-    send("a");
-    expect(client.isTakenFromMe("k")).toBe(false);
-    send("z");
-    expect(client.isTakenFromMe("k")).toBe(true);
-    expect(changes).toEqual(["a", "z"]);
-    client.destroy();
+      const saves: unknown[] = [];
+      const client: LiveGestureClient = new LiveGestureClient({
+        transport: transport as any,
+        onChange: () => {},
+        onLetGoTogether: (key) => saves.push(client.getFields(key)),
+      });
+      return { id, transport, client, saves };
+    });
+    const sync = () => {
+      for (const from of people) {
+        const values = from.transport.updates.splice(0);
+        const cleared = from.transport.clears.splice(0).length > 0;
+        for (const to of people) {
+          if (to === from) continue;
+          for (const { channel, value } of values) {
+            to.transport.emit({
+              type: "presence-changes",
+              updates: { [from.id]: { [channel]: value } },
+              removes: {},
+            } as any);
+          }
+          if (cleared) {
+            to.transport.emit({
+              type: "presence-changes",
+              updates: {},
+              removes: { [from.id]: [LIVE_GESTURE_CHANNEL] },
+            } as any);
+          }
+        }
+      }
+    };
+    return { people, sync };
+  }
+
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
+  it("ends up the same for everyone, whatever order people pull and let go", () => {
+    let seed = 7;
+    const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    for (let round = 0; round < 60; round += 1) {
+      const { people, sync } = makePeople(["m", "a", "z"]);
+      const total = { x: 1 };
+      people[0].client.update("k", { x: 0 }, { x: 1 });
+      sync();
+      for (let turn = 0; turn < 40; turn += 1) {
+        const person = people[Math.floor(random() * people.length)];
+        // The first person always holds on, so this stays one long tug.
+        if (random() < 0.15 && person !== people[0]) {
+          person.client.end("k");
+        } else {
+          const by = Math.round(random() * 20 - 10);
+          const now = (person.client.getFields("k") ?? { x: 0 }) as any;
+          person.client.update("k", now, { x: now.x + by });
+          total.x += by;
+        }
+        vi.advanceTimersByTime(LIVE_GESTURE_INTERVAL_MS);
+        if (random() < 0.6) sync();
+      }
+      for (let i = 0; i < 6; i += 1) {
+        vi.advanceTimersByTime(LIVE_GESTURE_INTERVAL_MS);
+        sync();
+      }
+      for (const { client } of people) {
+        expect(client.getFields("k")).toEqual(total);
+      }
+      for (const { client } of people) client.destroy();
+    }
+  });
+
+  it("saves one shared result when everyone lets go together", () => {
+    const { people, sync } = makePeople(["a", "m", "z"]);
+    people.forEach(({ client }, i) =>
+      client.update("k", { x: 0 }, { x: 10 ** i }),
+    );
+    sync();
+    people.forEach(({ client }, i) => {
+      const now = client.getFields("k") as any;
+      client.update("k", now, { x: now.x + 10 ** i });
+      client.end("k");
+    });
+    for (let i = 0; i < 6; i += 1) {
+      vi.advanceTimersByTime(LIVE_GESTURE_INTERVAL_MS);
+      sync();
+    }
+    for (const { client, saves } of people) {
+      expect(saves.at(-1)).toEqual({ x: 222 });
+      expect(client.getFields("k")).toBeUndefined();
+      client.destroy();
+    }
+  });
+
+  it("uses the latest value for fields that aren't numbers", () => {
+    const { people, sync } = makePeople(["a", "z"]);
+    const [a, z] = people;
+    a.client.update("k", { mood: "ok", x: 0 }, { mood: "glad", x: 1 });
+    sync();
+    z.client.update("k", { mood: "glad", x: 1 }, { mood: "sad", x: 3 });
+    sync();
+    for (const { client } of people) {
+      expect(client.getFields("k")).toEqual({ mood: "sad", x: 3 });
+      client.destroy();
+    }
   });
 
   it("refuses data too big to show live", () => {
@@ -214,8 +378,10 @@ describe("LiveGestureClient", () => {
     const client = new LiveGestureClient({
       transport: transport as any,
       onChange: () => {},
+      onLetGoTogether: () => {},
     });
-    expect(client.update("k", { text: "x".repeat(4_000) })).toBe(false);
+    const big = { text: "x".repeat(4_000) };
+    expect(client.update("k", { text: "" }, big)).toBe(false);
     expect(transport.updates).toEqual([]);
     client.destroy();
   });
