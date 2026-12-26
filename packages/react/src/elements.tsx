@@ -215,13 +215,32 @@ export function CanDuplicateElement({
   // (behind a loading flag, for example), or be swapped for another element.
   const reportedErrorRef = useRef<string | undefined>(undefined);
   useEffect(() => {
-    const template = elementToDuplicate.current;
-    if (template?.id) {
+    const resolveTemplate = () => {
+      const id = elementToDuplicate.current?.id;
+      if (!id) return false;
       reportedErrorRef.current = undefined;
-      setTemplateId(template.id);
+      setTemplateId(id);
       setDuplicateToId(canDuplicateTo?.current?.id);
-      return;
-    }
+      return true;
+    };
+    if (resolveTemplate()) return;
+
+    // Filling a ref doesn't re-render this trigger, so a template that mounts
+    // on its own (after a fetch or Suspense) is noticed when the page changes.
+    const observer = new MutationObserver(() => {
+      if (resolveTemplate()) observer.disconnect();
+    });
+    observer.observe(document, {
+      childList: true,
+      subtree: true,
+      attributeFilter: ["id"],
+    });
+    return () => observer.disconnect();
+  });
+
+  useEffect(() => {
+    const template = elementToDuplicate.current;
+    if (template?.id) return;
     const error = template
       ? `elementToDuplicate must have an "id" so clones can reference it.`
       : `elementToDuplicate ref is not attached to an element.`;

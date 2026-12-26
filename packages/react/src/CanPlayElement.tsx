@@ -494,7 +494,9 @@ export function CanPlayElement<T extends object, V = any>({
       const registeredBinding = registeredBindingRef.current;
       if (!element || !registeredBinding) return;
       const currentBinding = getElementBinding(element, bindingTags);
+      // A root node React just replaced still carries its old id.
       if (
+        !element.isConnected ||
         !currentBinding ||
         !isSameElementBinding(registeredBinding, currentBinding)
       ) {

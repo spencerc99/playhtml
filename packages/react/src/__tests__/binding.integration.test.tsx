@@ -284,6 +284,36 @@ describe("CanPlayElement binding lifecycle", () => {
     }
   });
 
+  it("frees the old id when a root node is replaced as a sibling takes it", async () => {
+    const Task = withSharedState(
+      ({ id }: { id: string }) => ({
+        id,
+        defaultData: { on: false },
+        standalone: true,
+      }),
+      ({ data }, { id, as: Tag }: { id: string; as: "b" | "s" }) => (
+        <Tag id={id}>{String(data.on)}</Tag>
+      ),
+    );
+    const view = render(
+      <>
+        {null}
+        <Task key="a" id="one" as="b" />
+      </>,
+    );
+    view.rerender(
+      <>
+        <Task key="b" id="one" as="b" />
+        <Task key="a" id="two" as="s" />
+      </>,
+    );
+    for (const id of ["one", "two"]) {
+      expect(elementHandlers.get(TagType.CanPlay)?.get(id)?.element).toBe(
+        document.getElementById(id),
+      );
+    }
+  });
+
   it("keeps the toggled class when the child's className changes", async () => {
     const lamp = (className: string) => (
       <CanToggleElement standalone>
@@ -392,6 +422,32 @@ describe("CanPlayElement binding lifecycle", () => {
     expect(view.getByText("stamp").getAttribute("can-duplicate")).toBe(
       "stamp-template",
     );
+    errorSpy.mockRestore();
+  });
+
+  it("shows a duplicate trigger when only the template re-renders", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const template = React.createRef<HTMLDivElement>();
+    let load = () => {};
+    function LateTemplate() {
+      const [loaded, setLoaded] = React.useState(false);
+      load = () => setLoaded(true);
+      return loaded ? <div ref={template} id="late-template" /> : null;
+    }
+    const view = render(
+      <PlayProvider>
+        <LateTemplate />
+        <CanDuplicateElement
+          elementToDuplicate={template as React.RefObject<HTMLElement>}
+        >
+          <button id="late-stamp">stamp</button>
+        </CanDuplicateElement>
+      </PlayProvider>,
+    );
+    expect(view.queryByText("stamp")).toBeNull();
+    act(() => load());
+    const trigger = await view.findByText("stamp");
+    expect(trigger.getAttribute("can-duplicate")).toBe("late-template");
     errorSpy.mockRestore();
   });
 });
