@@ -20,7 +20,8 @@ const MAX_LIVE_VALUE_BYTES = 3_500;
 
 /** The fields of an element's data that a drag is changing. */
 type Fields = Record<string, unknown>;
-type LiveGestureChannelValue = { at: number; held: Record<string, Fields> };
+/** What one person sends: their last step on each element they're dragging. */
+type LiveGestureChannelValue = Record<string, Fields>;
 
 type LiveGestureClientOptions = {
   transport: RealtimePresenceTransport;
@@ -91,7 +92,13 @@ export class LiveGestureClient {
 
   private schedule(): void {
     if (this.timer !== null) return;
-    const wait = this.lastSentAt + LIVE_GESTURE_INTERVAL_MS - Date.now();
+    // People dragging the same element share the pace, so a tug of war sends
+    // about as many messages as one person's drag.
+    const others = [...this.mine.keys()].map(
+      (key) => this.remote.get(key)?.size ?? 0,
+    );
+    const interval = LIVE_GESTURE_INTERVAL_MS * (1 + Math.max(0, ...others));
+    const wait = this.lastSentAt + interval - Date.now();
     if (wait <= 0) {
       this.send();
       return;
@@ -107,10 +114,7 @@ export class LiveGestureClient {
       this.transport.clear(LIVE_GESTURE_CHANNEL);
       return;
     }
-    const value: LiveGestureChannelValue = {
-      at: Date.now(),
-      held: Object.fromEntries(this.mine),
-    };
+    const value: LiveGestureChannelValue = Object.fromEntries(this.mine);
     publishPresenceValue(
       this.transport,
       LIVE_GESTURE_CHANNEL,
@@ -124,8 +128,8 @@ export class LiveGestureClient {
     this.remote = new Map();
     for (const [by, channels] of this.transport.peers.getPeers()) {
       const value = channels[LIVE_GESTURE_CHANNEL];
-      if (!isPresenceRecord(value) || !isPresenceRecord(value.held)) continue;
-      for (const [key, fields] of Object.entries(value.held)) {
+      if (!isPresenceRecord(value)) continue;
+      for (const [key, fields] of Object.entries(value)) {
         if (!isPresenceRecord(fields)) continue;
         const steps = this.remote.get(key) ?? new Map<string, Fields>();
         this.remote.set(key, steps.set(by, fields));

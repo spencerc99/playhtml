@@ -34,10 +34,7 @@ const showRemote = (by: string, x: number) =>
     type: "presence-changes",
     updates: {
       [by]: {
-        [LIVE_GESTURE_CHANNEL]: {
-          at: Date.now(),
-          held: { "can-move:plant": { x } },
-        },
+        [LIVE_GESTURE_CHANNEL]: { "can-move:plant": { x } },
       },
     },
     removes: {},
@@ -88,9 +85,9 @@ describe("saving a drag on release", () => {
 
     await new Promise((r) => setTimeout(r, LIVE_GESTURE_INTERVAL_MS * 1.5));
     const socket = getPresenceSocketForRoom(playhtml.roomId);
-    expect(
-      (sentChannelUpdates(socket, LIVE_GESTURE_CHANNEL).at(-1) as any).held,
-    ).toEqual({ "can-move:plant": { x: 30 } });
+    expect(sentChannelUpdates(socket, LIVE_GESTURE_CHANNEL).at(-1)).toEqual({
+      "can-move:plant": { x: 30 },
+    });
 
     mouse("mouseup", document, 30);
     await flush();
@@ -223,7 +220,7 @@ describe("LiveGestureClient", () => {
     });
     for (let step = 1; step <= 4; step += 1) {
       const pull = (x: number) => ({
-        [LIVE_GESTURE_CHANNEL]: { at: Date.now(), held: { k: { x } } },
+        [LIVE_GESTURE_CHANNEL]: { k: { x } },
       });
       transport.emit({
         type: "presence-changes",
@@ -233,6 +230,35 @@ describe("LiveGestureClient", () => {
     }
     expect(shown).toEqual([-1, 2, -3, 4]);
     client.destroy();
+  });
+
+  it("shares the sending pace between people dragging the same element", () => {
+    vi.useFakeTimers();
+    const transport = Object.assign(createFakePresenceTransport(), {
+      connectionId: "m",
+    });
+    const client = new LiveGestureClient({
+      transport: transport as any,
+      onChange: () => {},
+    });
+    const sentInOneSecond = () => {
+      const before = transport.updates.length;
+      for (let ms = 0; ms < 1_000; ms += 10) {
+        client.update("k", { x: 0 }, { x: ms + 1 });
+        vi.advanceTimersByTime(10);
+      }
+      return transport.updates.length - before;
+    };
+    const alone = sentInOneSecond();
+    expect(alone).toBeGreaterThanOrEqual(19);
+    transport.emit({
+      type: "presence-changes",
+      updates: { friend: { [LIVE_GESTURE_CHANNEL]: { k: { x: 5 } } } },
+      removes: {},
+    } as any);
+    expect(sentInOneSecond()).toBeLessThanOrEqual(alone / 2 + 1);
+    client.destroy();
+    vi.useRealTimers();
   });
 
   it("refuses data too big to show live", () => {
