@@ -479,7 +479,7 @@ export function DataImport({
       <input
         ref={dataImport.inputRef}
         type="file"
-        // macOS matches only the last extension, so ".json.gz" grays out every export.
+        // Not ".json.gz": macOS matches only the last extension, so Firefox grays out every export.
         accept=".gz"
         multiple
         style={{ display: "none" }}

@@ -346,7 +346,7 @@ describe("SetupPage", () => {
         .querySelector('input[type="file"]')
         ?.getAttribute("accept");
       const file = await exportFile();
-      // macOS compares only what follows the last dot, so ".json.gz" matches nothing.
+      // macOS matches only what follows the last dot. With ".json.gz", Firefox grays out every export.
       const lastExtension = file.name.slice(file.name.lastIndexOf("."));
       expect(accept?.split(",")).toContain(lastExtension);
     } finally {
