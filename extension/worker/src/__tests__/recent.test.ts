@@ -19,6 +19,7 @@ import {
   loadRecentEventRows,
   loadRecentEvents,
   loadRecentParticipantIds,
+  toCollectionEvents,
 } from '../routes/recent';
 
 /** Records the PostgREST query chain and answers it with `result`. */
@@ -232,6 +233,44 @@ describe('recent events with page metadata', () => {
     expect(result.events.some((event) => event.id === makeRow(5).id)).toBe(false);
     expect(result.events[0].data).toEqual({ page_ref: 'ref-0', title: 'Title ref-0' });
     expect(result.events[0].meta.cursor_color).toBe('#4a9a8a');
+  });
+
+  it('removes email addresses from titles, for a restore too', async () => {
+    fakeEventTables({
+      events: {
+        data: [
+          navigationRow(0),
+          { ...navigationRow(1), data: { page_ref: 'none', title: 'bob@example.com' } },
+        ],
+        error: null,
+      },
+      pageMeta: (refs) => ({
+        data: refs
+          .filter((ref) => ref !== 'none')
+          .map((ref) => ({
+            page_ref: ref,
+            title: 'Settings - ada@example.com',
+            favicon_url: null,
+          })),
+        error: null,
+      }),
+      participants: { data: [], error: null },
+    });
+
+    const result = await loadRecentEvents(env, ALL_NAVIGATION);
+    if (result.error) throw new Error(result.error.message);
+
+    const titles = ['Settings - [email]', '[email]'];
+    const titlesOf = (events: { data: unknown }[]) =>
+      events.map((event) => (event.data as { title: string }).title);
+    expect(titlesOf(result.events)).toEqual(titles);
+
+    // The signed restore attaches the shared history with toCollectionEvents alone.
+    const restored = await toCollectionEvents(createSupabaseClient(), [
+      navigationRow(0),
+      { ...navigationRow(1), data: { page_ref: 'none', title: 'bob@example.com' } },
+    ]);
+    expect(titlesOf(restored)).toEqual(titles);
   });
 
   it('throws when a page metadata lookup fails instead of treating pages as untitled', async () => {
