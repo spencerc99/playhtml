@@ -251,6 +251,39 @@ describe("KeyboardCollector", () => {
       },
     );
 
+    it("records nothing in a text area labeled as a secret", async () => {
+      vi.mocked(browser.storage.local.get).mockImplementation(async (keys) =>
+        (keys as string[]).includes("collection_keyboard_privacy_level")
+          ? { collection_keyboard_privacy_level: 100 }
+          : {},
+      );
+      document.body.innerHTML = `
+        <label for="f1">Secret</label><textarea id="f1"></textarea>
+        <label for="f2">Notes</label><textarea id="f2"></textarea>`;
+      const collector = new KeyboardCollector();
+      const emitted: KeyboardEventData[] = [];
+      collector.setEmitCallback((event) => {
+        emitted.push(event);
+      });
+      collector.enable();
+      await vi.advanceTimersByTimeAsync(0);
+      for (const area of document.querySelectorAll("textarea")) {
+        area.dispatchEvent(new FocusEvent("focus", { bubbles: true }));
+        area.value = "hello";
+        area.dispatchEvent(
+          new InputEvent("input", {
+            bubbles: true,
+            inputType: "insertText",
+            data: "hello",
+          }),
+        );
+        area.dispatchEvent(new FocusEvent("blur", { bubbles: true }));
+      }
+      await vi.advanceTimersByTimeAsync(5_000);
+      collector.disable();
+      expect(emitted.map((event) => event.t)).toEqual(["#f2"]);
+    });
+
     it("records nothing in a field drawn as dots", async () => {
       const typed = await typeInto(() => {
         vi.mocked(window.getComputedStyle).mockReturnValue({
