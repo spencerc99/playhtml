@@ -160,6 +160,8 @@ async function fetchMetaByPageRef(
 /**
  * Turns collection_events rows into extension events: re-attaches navigation
  * titles and favicons from page_metadata_history and each participant's cursor color.
+ * A page's history is shared by everyone who visited it, so its title is cleaned
+ * even for a participant's own restore.
  */
 export async function toCollectionEvents(
   supabase: ReturnType<typeof createSupabaseClient>,
@@ -211,7 +213,8 @@ export async function toCollectionEvents(
     const data = (row.data ?? {}) as Record<string, unknown>;
     const pageRef = rowRefMap.get(row.id as string);
     const pageMeta = pageRef ? metaByRef.get(pageRef) : undefined;
-    const title = pageMeta?.title;
+    const storedTitle = pageMeta?.title ?? data.title;
+    const title = typeof storedTitle === 'string' ? cleanPageTitle(storedTitle) : undefined;
     const faviconUrl = pageMeta?.favicon_url;
 
     return {
@@ -259,15 +262,6 @@ export interface RecentEventQuery {
 export type RecentEvents =
   | { events: CollectionEvent[]; error: null }
   | { events: null; error: { message: string } };
-
-/** `data` with its page title, if it has one, cleaned by cleanPageTitle. */
-function cleanTitle(data: unknown): unknown {
-  if (typeof data !== 'object' || data === null) return data;
-  const { title } = data as Record<string, unknown>;
-  return typeof title === 'string'
-    ? { ...data, title: cleanPageTitle(title) }
-    : data;
-}
 
 /**
  * Newest-first events matching `query`, with navigation titles, favicons, and
@@ -324,7 +318,7 @@ export async function loadRecentEvents(
 
   const allEvents = (await toCollectionEvents(supabase, rows)).map((event) => ({
     ...event,
-    data: cleanTitle(hideSecretTyping(event.type, event.data, event.meta.url)),
+    data: hideSecretTyping(event.type, event.data, event.meta.url),
   }));
 
   // Applied after the page_metadata_history join: drops events with no

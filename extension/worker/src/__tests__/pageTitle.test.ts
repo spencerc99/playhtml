@@ -21,6 +21,7 @@ describe('cleanPageTitle', () => {
 
   it.each([
     'Ada (@ada) on Example',
+    'Ada (@ada@mastodon.social) - Mastodon',
     'Party @ 7.30pm',
     '@scope/package - npm',
     'package@1 released',
@@ -34,6 +35,7 @@ describe('cleanPageTitle', () => {
     const start = performance.now();
     cleanPageTitle(`@${'a'.repeat(100_000)}`);
     cleanPageTitle(`a@${'a.'.repeat(50_000)}1`);
+    cleanPageTitle("a'".repeat(50_000) + '@');
     cleanPageTitle('"a'.repeat(50_000) + '@');
     expect(performance.now() - start).toBeLessThan(2_000);
   });

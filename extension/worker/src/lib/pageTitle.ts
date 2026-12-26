@@ -2,13 +2,14 @@
 // ABOUTME: Used when titles arrive and when they are read publicly.
 
 /**
- * An address, with its first part plain or in double quotes. That part is
- * capped at 64, as in mail itself, so a long title stays quick to search. The
- * last part starts with a letter, which leaves package versions such as
- * `react@18.2.0` alone.
+ * An address, with its first part plain or in double quotes. It has to start a
+ * word, and that part has a limit, so a long title stays quick to search. One
+ * right after an "@" is a public handle such as `@ada@mastodon.social`. The
+ * last part starts with a letter, unlike in a package version such as
+ * `react@18.2.0`.
  */
 const EMAIL =
-  /(?:"[^"@]{1,64}"|[\p{L}\p{N}_%+-][\p{L}\p{N}._%+'\u2019&!#$*^~-]{0,63})@(?:[\p{L}\p{N}-]+\.)+\p{L}[\p{L}\p{N}-]+/gu;
+  /(?<![@\p{L}\p{N}._%+-])(?:"[^"@]{1,200}"|[\p{L}\p{N}._%+-][\p{L}\p{N}._%+'\u2019&!#$*^~-]{0,200})@(?:[\p{L}\p{N}-]+\.)+\p{L}[\p{L}\p{N}-]+/gu;
 
 /** `title` with "[email]" in place of each email address, and the rest as it is. */
 export function cleanPageTitle(title: string): string {
