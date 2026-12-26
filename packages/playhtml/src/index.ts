@@ -2869,6 +2869,12 @@ async function setupPlayElementForTag<T extends TagType | string>(
     attachSyncedStoreObserver(tag as string, elementId);
     return;
   } else {
+    let wroteDataOnMount = false;
+    const { onChange } = elementData;
+    elementData.onChange = (newData) => {
+      wroteDataOnMount = true;
+      onChange(newData);
+    };
     const handler = new ElementHandler(elementData, {
       getUsers: getElementUsers,
       getMe: getElementMe,
@@ -2878,6 +2884,10 @@ async function setupPlayElementForTag<T extends TagType | string>(
         : {}),
     });
     tagElementHandlers.set(elementId, handler);
+    // Nothing observes the record until setup finishes, so draw what onMount wrote.
+    if (wroteDataOnMount) {
+      applySharedElementDataToHandler(tag as string, elementId, handler);
+    }
     // View handlers can emit capability descendants (mount points for
     // `define`d capabilities / `register`ed ids). Bind the current children and
     // re-bind only when the subtree's child structure changes (observer-driven,
@@ -3032,6 +3042,9 @@ function attachSyncedStoreObserver(tag: string, elementId: string) {
     scheduled = true;
     queueMicrotask(() => {
       scheduled = false;
+      // Shared data is about to be drawn over the DOM, so save this visitor's
+      // pending edits first or they'd be overwritten and lost.
+      if (tag === TagType.CanMirror) canMirrorDataQueue.flush();
       if (!applySharedElementDataToHandler(tag, elementId, handler)) return;
       // Mark that this shared reference has received data
       sharedUpdateSeen.add(key);

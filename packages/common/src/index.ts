@@ -605,7 +605,8 @@ function getClientCoordinates(e: MouseEvent | TouchEvent): {
   clientY: number;
 } {
   if ("touches" in e) {
-    const { clientX, clientY } = e.touches[0];
+    // targetTouches leaves out fingers that are resting elsewhere on the page.
+    const { clientX, clientY } = e.targetTouches?.[0] ?? e.touches[0];
     return { clientX, clientY };
   }
   return { clientX: e.clientX, clientY: e.clientY };
@@ -718,22 +719,27 @@ export const TagTypeToElement: DefaultTagInitializers = {
         return;
       }
 
+      // Each axis stops at the viewport edge on its own, so an element that
+      // hangs below the fold can still be dragged sideways.
       const { top, left, bottom, right } = element.getBoundingClientRect();
       const viewportWidth = window.visualViewport?.width ?? window.innerWidth;
       const viewportHeight =
         window.visualViewport?.height ?? window.innerHeight;
-      if (
+      const blockedX =
         (right > viewportWidth && clientX > localData.startMouseX) ||
+        (left < 0 && clientX < localData.startMouseX);
+      const blockedY =
         (bottom > viewportHeight && clientY > localData.startMouseY) ||
-        (left < 0 && clientX < localData.startMouseX) ||
-        (top < 0 && clientY < localData.startMouseY)
-      )
-        return;
+        (top < 0 && clientY < localData.startMouseY);
+      if (blockedX && blockedY) return;
       setData({
-        x: roundToFirstDecimal(newX),
-        y: roundToFirstDecimal(newY),
+        x: blockedX ? data.x : roundToFirstDecimal(newX),
+        y: blockedY ? data.y : roundToFirstDecimal(newY),
       });
-      setLocalData({ startMouseX: clientX, startMouseY: clientY });
+      setLocalData({
+        startMouseX: blockedX ? localData.startMouseX : clientX,
+        startMouseY: blockedY ? localData.startMouseY : clientY,
+      });
     },
     resetShortcut: "shiftKey",
   },
@@ -801,7 +807,7 @@ export const TagTypeToElement: DefaultTagInitializers = {
           return;
         }
 
-        scale -= 0.1;
+        scale = roundToFirstDecimal(scale - 0.1);
       } else {
         // grow
         element.style.cursor = growCursor;
@@ -809,7 +815,7 @@ export const TagTypeToElement: DefaultTagInitializers = {
           return;
         }
 
-        scale += 0.1;
+        scale = roundToFirstDecimal(scale + 0.1);
       }
       setData({ ...data, scale });
     },
@@ -861,6 +867,18 @@ export const TagTypeToElement: DefaultTagInitializers = {
     defaultData: [],
     defaultLocalData: [],
     updateElement: ({ data, localData, setLocalData, element }) => {
+      // Clones someone cleared (their ids left the shared list) go away here too.
+      const cloneIds = new Set(data);
+      for (const elementId of localData) {
+        if (cloneIds.has(elementId)) continue;
+        const clone = document.getElementById(elementId);
+        // @ts-ignore
+        window.playhtml.removePlayElement(clone);
+        clone?.remove();
+      }
+      localData = localData.filter((elementId) => cloneIds.has(elementId));
+      setLocalData(localData);
+
       const duplicateRef = element.getAttribute(TagType.CanDuplicate)!;
       const elementToDuplicate = resolveElementRef(duplicateRef);
       let lastElement: HTMLElement | null =
@@ -891,6 +909,14 @@ export const TagTypeToElement: DefaultTagInitializers = {
       const addedElements = new Set(localData);
       for (const elementId of data) {
         if (addedElements.has(elementId)) continue;
+
+        // The trigger can be set up again while its clones are still on the page.
+        const existingClone = document.getElementById(elementId);
+        if (existingClone) {
+          localData.push(elementId);
+          lastElement = existingClone;
+          continue;
+        }
 
         const newElement = elementToDuplicate.cloneNode(true) as HTMLElement;
         Object.assign(newElement, { ...elementToDuplicate });
@@ -946,8 +972,9 @@ export const TagTypeToElement: DefaultTagInitializers = {
         element.setAttribute("data-playhtml-hover", "");
       };
       const onMouseLeave = () => {
-        setMyPresence({ hover: false });
+        // Clear first: publishing re-adds the attribute if others still hover.
         element.removeAttribute("data-playhtml-hover");
+        setMyPresence({ hover: false });
       };
       element.addEventListener("mouseenter", onMouseEnter);
       element.addEventListener("mouseleave", onMouseLeave);

@@ -592,6 +592,160 @@ describe("can-mirror: form state", () => {
   });
 });
 
+describe("can-mirror: forms filled in quickly", () => {
+  const html = `<form id="f"><input id="name" /><input id="email" /></form>`;
+  const type = (input: HTMLInputElement, value: string) => {
+    input.value = value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+
+  it("keeps unsaved typing when only presence changed", () => {
+    const client = mountClient(elementFromHTML(html));
+    const saved = wire(client.state);
+    client.applyRemote(saved);
+    const name = client.element.querySelector("input")!;
+    name.value = "Ada";
+    client.applyRemote(saved);
+    expect(name.value).toBe("Ada");
+  });
+
+  it("writes only the changed field when writes are queued", () => {
+    const element = elementFromHTML(html) as HTMLFormElement;
+    const queued: Array<(draft: any) => void> = [];
+    canMirrorInitializer.onMount!({
+      getElement: () => element,
+      setData: (write: any) => queued.push(write),
+      setMyAwareness: () => {},
+    } as any);
+    const draft = canMirrorInitializer.defaultData!(element) as any;
+    type(element.querySelector("input")!, "Ada");
+    // Someone else's email arrives before the queued write runs.
+    draft.children[1].formState.value = "ada@example.com";
+    queued.forEach((write) => write(draft));
+
+    expect(draft.children[0].formState.value).toBe("Ada");
+    expect(draft.children[1].formState.value).toBe("ada@example.com");
+  });
+
+  it("writes to the field that was typed in when someone reorders the form first", () => {
+    const element = elementFromHTML(
+      `<form><input id="first" value="1"><input id="second" value="2"></form>`,
+    ) as HTMLFormElement;
+    const queued: Array<(draft: any) => void> = [];
+    canMirrorInitializer.onMount!({
+      getElement: () => element,
+      setData: (write: any) => queued.push(write),
+      setMyAwareness: () => {},
+    } as any);
+    const draft = canMirrorInitializer.defaultData!(element) as any;
+    type(element.querySelector("#first")!, "Ada");
+    draft.children.reverse();
+    queued.forEach((write) => write(draft));
+
+    expect(
+      draft.children.map((child: any) => [child.attributes.id, child.formState.value]),
+    ).toEqual([
+      ["second", "2"],
+      ["first", "Ada"],
+    ]);
+  });
+
+  it("leaves file inputs alone so the rest of the form still syncs", async () => {
+    const withFile = `<form id="f"><input type="file" /><input id="name" /></form>`;
+    const source = mountClient(elementFromHTML(withFile));
+    const sink = mountClient(elementFromHTML(withFile));
+    const file = source.element.querySelector("input")!;
+    Object.defineProperty(file, "value", { value: "C:\\fakepath\\cat.png" });
+    file.dispatchEvent(new Event("change", { bubbles: true }));
+    type(source.element.querySelector("#name")!, "Ada");
+    const state = (await sync(source, sink)) as any;
+
+    expect(state.children[0].formState).toBeUndefined();
+    expect(sink.element.querySelector<HTMLInputElement>("#name")!.value).toBe(
+      "Ada",
+    );
+
+    // Rooms saved before this may still hold a file name.
+    state.children[0].formState = { value: "C:\\fakepath\\cat.png" };
+    state.children[1].formState = { value: "Grace" };
+    sink.applyRemote(wire(state));
+    expect(sink.element.querySelector<HTMLInputElement>("#name")!.value).toBe(
+      "Grace",
+    );
+  });
+
+  it("shows the chosen option of a select that was added later", async () => {
+    const source = mountClient(elementFromHTML(`<form id="f"></form>`));
+    source.element.innerHTML = `<select><option>red</option><option>blue</option></select>`;
+    source.element.querySelector("select")!.selectedIndex = 1;
+    const sink = mountClient(elementFromHTML(`<form id="f"></form>`));
+    await sync(source, sink);
+    expect(sink.element.querySelector("select")!.value).toBe("blue");
+  });
+});
+
+describe("can-mirror: children with ids", () => {
+  const list = `<ul id="l">${[0, 1, 2, 3].map((i) => `<li id="li-${i}">${i}</li>`).join("")}</ul>`;
+  const ids = (element: HTMLElement) =>
+    Array.from(element.children, (child) => child.id);
+
+  it("keeps each child's own DOM node when a sibling is removed, moved or added", async () => {
+    const source = mountClient(elementFromHTML(list));
+    const sink = mountClient(elementFromHTML(list));
+    const nodes = new Map(Array.from(sink.element.children, (n) => [n.id, n]));
+
+    source.element.querySelector("#li-1")!.remove();
+    source.element.prepend(source.element.querySelector("#li-3")!);
+    const added = document.createElement("li");
+    added.id = "li-new";
+    source.element.insertBefore(added, source.element.children[1]);
+    await sync(source, sink);
+
+    expect(ids(sink.element)).toEqual(["li-3", "li-new", "li-0", "li-2"]);
+    for (const id of ["li-0", "li-2", "li-3"]) {
+      expect(sink.element.querySelector(`#${id}`)).toBe(nodes.get(id));
+    }
+    expectMirrored(source.element, sink.element);
+  });
+
+  it("keeps a child's own DOM node when a sibling without an id lands before it", async () => {
+    const source = mountClient(elementFromHTML(`<ul><li id="a">a</li></ul>`));
+    const sink = mountClient(elementFromHTML(`<ul><li id="a">a</li></ul>`));
+    const node = sink.element.querySelector("#a");
+
+    const added = document.createElement("li");
+    added.textContent = "new";
+    source.element.prepend(added);
+    await sync(source, sink);
+
+    expect(sink.element.querySelector("#a")).toBe(node);
+    expectMirrored(source.element, sink.element);
+  });
+
+  it("does not duplicate a restyled child when two people edit the list at once", async () => {
+    const { a, b } = makeRoom(
+      "l",
+      elementFromHTML(list),
+      elementFromHTML(list),
+    );
+    // A nested capability restyles its own element, which the list doesn't watch.
+    for (const { element } of [a, b]) {
+      element.querySelector("#li-2")!.setAttribute("class", "toggled");
+    }
+    a.element.querySelector("#li-1")!.remove();
+    const added = document.createElement("li");
+    added.id = "li-new";
+    b.element.append(added);
+    await flush();
+    mergeDocs(a, b);
+    a.applyState();
+    b.applyState();
+
+    expect(ids(a.element)).toEqual(["li-0", "li-2", "li-3", "li-new"]);
+    expect(ids(b.element)).toEqual(ids(a.element));
+  });
+});
+
 describe("can-mirror: contenteditable", () => {
   it("mirrors text typed into a contenteditable div", async () => {
     const source = mountClient(
@@ -935,6 +1089,39 @@ describe("can-mirror: own presence", () => {
       { hover: false, focus: true },
       undefined,
     ]);
+  });
+});
+
+describe("can-mirror: other people's hover and focus", () => {
+  it("publishes only this visitor's own hover, not one shown for someone else", () => {
+    const client = mountClient(elementFromHTML(`<div id="a"><input /></div>`));
+    const input = client.element.querySelector("input")!;
+    client.setAwareness([{ hover: true, focus: false }]);
+
+    input.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    input.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+    expect(client.published).toEqual([{ hover: false, focus: true }, undefined]);
+  });
+
+  it("keeps the attributes when someone else still hovers or focuses", () => {
+    const element = elementFromHTML(`<div id="a"><input /></div>`);
+    canMirrorInitializer.onMount!({
+      getElement: () => element,
+      setData: () => {},
+      // Publishing re-renders with everyone's presence; another person is here.
+      setMyAwareness: () =>
+        canMirrorInitializer.updateElementAwareness!({
+          element,
+          awareness: [{ hover: true, focus: true }],
+        } as any),
+    } as any);
+    element.dispatchEvent(new MouseEvent("mouseenter"));
+    element.dispatchEvent(new MouseEvent("mouseleave"));
+    const input = element.querySelector("input")!;
+    input.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    input.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+    expect(element.hasAttribute("data-playhtml-hover")).toBe(true);
+    expect(element.hasAttribute("data-playhtml-focus")).toBe(true);
   });
 });
 

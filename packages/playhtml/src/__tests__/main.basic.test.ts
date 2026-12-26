@@ -43,6 +43,28 @@ describe("playhtml basic setup with SyncedStore", () => {
     expect(playhtml.elementHandlers).toBe(elementHandlers);
   });
 
+  it("shows shared data written in onMount", async () => {
+    const el = document.createElement("div");
+    el.id = "visits";
+    document.body.appendChild(el);
+    const handle = playhtml.register(el, {
+      defaultData: { visits: 0 },
+      onMount: ({ setData }) => {
+        setData((draft) => {
+          draft.visits += 1;
+        });
+      },
+      update: ({ element, data }) => {
+        element.textContent = String(data.visits);
+      },
+    });
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(handle.getData()).toEqual({ visits: 1 });
+    expect(el.textContent).toBe("1");
+    handle.unregister();
+  });
+
   it("initializes and sets up elements by attribute", async () => {
     const el = document.createElement("div");
     el.id = "foo";

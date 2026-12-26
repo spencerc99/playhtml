@@ -57,6 +57,9 @@ interface TextState {
   textContent: string;
 }
 
+// The shared state last drawn on each element.
+const drawnStates = new WeakMap<HTMLElement, ElementState>();
+
 export const canMirrorInitializer: ElementInitializer<ElementState> = {
   defaultData: (element: HTMLElement) => constructInitialState(element),
   onMount: ({ getElement, setData, setMyAwareness }) => {
@@ -70,6 +73,9 @@ export const canMirrorInitializer: ElementInitializer<ElementState> = {
     };
 
     const setDataAny = setData as unknown as (data: any) => void;
+    // This visitor's own state. The attributes also show everyone else's.
+    let isHovering = false;
+    let isFocused = false;
 
     const observer = observeElementChanges(
       element,
@@ -97,24 +103,29 @@ export const canMirrorInitializer: ElementInitializer<ElementState> = {
     // TODO: auto-duplicate :hover CSS rules to [data-playhtml-hover] via CSSOM
     // so users don't need to manually rewrite their hover styles.
     const onMouseEnter = () => {
-      publishInteraction(true, element.hasAttribute("data-playhtml-focus"));
+      isHovering = true;
+      publishInteraction(isHovering, isFocused);
       element.setAttribute("data-playhtml-hover", "");
     };
     const onMouseLeave = () => {
-      publishInteraction(false, element.hasAttribute("data-playhtml-focus"));
+      isHovering = false;
+      // Clear first: publishing re-adds the attribute if others still hover.
       element.removeAttribute("data-playhtml-hover");
+      publishInteraction(isHovering, isFocused);
     };
     element.addEventListener("mouseenter", onMouseEnter);
     element.addEventListener("mouseleave", onMouseLeave);
 
     // Sync :focus via awareness (ephemeral, per-user).
     const onFocusIn = () => {
-      publishInteraction(element.hasAttribute("data-playhtml-hover"), true);
+      isFocused = true;
+      publishInteraction(isHovering, isFocused);
       element.setAttribute("data-playhtml-focus", "");
     };
     const onFocusOut = () => {
-      publishInteraction(element.hasAttribute("data-playhtml-hover"), false);
+      isFocused = false;
       element.removeAttribute("data-playhtml-focus");
+      publishInteraction(isHovering, isFocused);
     };
     element.addEventListener("focusin", onFocusIn);
     element.addEventListener("focusout", onFocusOut);
@@ -145,7 +156,7 @@ export const canMirrorInitializer: ElementInitializer<ElementState> = {
         const path = getMirroredPath(element, target);
         const formState = captureFormState(target as HTMLElement);
         if (path && formState) {
-          let applied = false;
+          // Writes can be queued, so the fallback has to run inside this one.
           setDataAny((draft: any) => {
             const node = getStateAtPath(draft, path);
             if (
@@ -154,10 +165,11 @@ export const canMirrorInitializer: ElementInitializer<ElementState> = {
               node.tagName === target.tagName.toLowerCase()
             ) {
               reconcileFormStateInPlace(node, formState);
-              applied = true;
+            } else {
+              reconcileStateInPlace(draft, constructInitialState(element));
             }
           });
-          if (applied) return;
+          return;
         }
       }
       const current = constructInitialState(element);
@@ -182,6 +194,10 @@ export const canMirrorInitializer: ElementInitializer<ElementState> = {
     };
   },
   updateElement: ({ element, data }) => {
+    // Presence changes re-run this with the same data. Drawing it again would
+    // undo edits this visitor made that haven't been written yet.
+    if (drawnStates.get(element) === data) return;
+    drawnStates.set(element, data);
     const currentState = constructInitialState(element);
     if (areStatesEqual(currentState, data)) {
       return;
@@ -236,6 +252,10 @@ function ownsItsContents(state: ElementState): state is HTMLElementState {
     !!state.attributes &&
     CAN_MIRROR_ATTR in state.attributes
   );
+}
+
+function getStateId(state: ElementState): string | undefined {
+  return isHTMLElementState(state) ? state.attributes?.id : undefined;
 }
 
 function isInsideNestedMirror(root: HTMLElement, target: Node): boolean {
@@ -487,9 +507,15 @@ function reconcileFormStateInPlace(
   }
 }
 
-/** Child indexes (among mirrored nodes) from `root` down to `target`. */
-function getMirroredPath(root: HTMLElement, target: Node): number[] | null {
-  const path: number[] = [];
+interface PathStep {
+  /** Position among the parent's mirrored nodes. */
+  index: number;
+  id: string | undefined;
+}
+
+/** The mirrored nodes from just below `root` down to `target`. */
+function getMirroredPath(root: HTMLElement, target: Node): PathStep[] | null {
+  const path: PathStep[] = [];
   let node: Node = target;
   while (node !== root) {
     const parent = node.parentNode;
@@ -499,20 +525,31 @@ function getMirroredPath(root: HTMLElement, target: Node): number[] | null {
       if (sibling === node) break;
       if (isMirroredNode(sibling)) index += 1;
     }
-    path.unshift(index);
+    const id = node instanceof HTMLElement ? node.getAttribute("id") : null;
+    path.unshift({ index, id: id ?? undefined });
     node = parent;
   }
   return path;
 }
 
+/**
+ * Follows `path` through shared state. A child with an id is found by that id,
+ * because someone else may have reordered its siblings since the path was read.
+ */
 function getStateAtPath(
   state: ElementState,
-  path: number[],
+  path: PathStep[],
 ): ElementState | undefined {
   let node: ElementState | undefined = state;
-  for (const index of path) {
+  for (const { index, id } of path) {
     if (!node || !isHTMLElementState(node)) return undefined;
-    node = node.children[index];
+    const { children }: HTMLElementState = node;
+    const atIndex: ElementState | undefined = children[index];
+    if (atIndex && getStateId(atIndex) === id) {
+      node = atIndex;
+    } else {
+      node = id ? children.find((child) => getStateId(child) === id) : undefined;
+    }
   }
   return node;
 }
@@ -527,11 +564,22 @@ function reconcileChildrenInPlace(
   children: ElementState[],
   next: ElementState[],
 ): void {
+  // A child with the same id is the same child, even if its attributes changed.
+  // Splicing it out would duplicate it when someone else edits the list too.
+  const keepInPlace = (current: ElementState, wanted: ElementState) => {
+    if (areStatesEqual(current, wanted, true)) return true;
+    const id = getStateId(current);
+    if (!id || id !== getStateId(wanted)) return false;
+    if (!canReconcileInPlace(current, wanted)) return false;
+    reconcileStateInPlace(current, wanted, true);
+    return true;
+  };
+
   let start = 0;
   while (
     start < children.length &&
     start < next.length &&
-    areStatesEqual(children[start], next[start], true)
+    keepInPlace(children[start], next[start])
   ) {
     start += 1;
   }
@@ -540,7 +588,7 @@ function reconcileChildrenInPlace(
   while (
     endOld > start &&
     endNew > start &&
-    areStatesEqual(children[endOld - 1], next[endNew - 1], true)
+    keepInPlace(children[endOld - 1], next[endNew - 1])
   ) {
     endOld -= 1;
     endNew -= 1;
@@ -787,6 +835,8 @@ function captureFormState(
   element: HTMLElement
 ): HTMLElementState["formState"] | undefined {
   if (element instanceof HTMLInputElement) {
+    // A chosen file stays with the visitor: pages can't set one for others.
+    if (element.type === "file") return undefined;
     const state: HTMLElementState["formState"] = {};
     if (element.type === "checkbox" || element.type === "radio") {
       state.checked = element.checked;
@@ -859,7 +909,7 @@ function applyFormState(
       formState.checked !== undefined
     ) {
       element.checked = formState.checked;
-    } else if (formState.value !== undefined) {
+    } else if (formState.value !== undefined && element.type !== "file") {
       element.value = formState.value;
     }
   } else if (
@@ -885,12 +935,13 @@ function updateElementFromState(
     updateAttributesFromState(element as HTMLElement, newState);
     // An existing nested can-mirror keeps its own contents.
     if (nested && ownsItsContents(newState)) return;
-    applyFormState(element as HTMLElement, newState.formState);
 
     // Always reconcile children, even when the target state has none: an
     // element that was emptied remotely must have its stale DOM children
     // removed. updateChildrenFromState handles the empty case.
     updateChildrenFromState(element as HTMLElement, newState);
+    // After the children, because a select can only pick an option it has.
+    applyFormState(element as HTMLElement, newState.formState);
   }
 }
 
@@ -991,42 +1042,91 @@ function canUpdateInPlace(node: HTMLElement | Text, state: ElementState) {
       node.id === (state.attributes.id ?? "")
     );
   }
-  return true;
+  const stateId = getStateId(state);
+  return !node.id || !stateId || node.id === stateId;
 }
 
 function updateChildrenFromState(
   element: HTMLElement,
   state: HTMLElementState
 ) {
-  const domChildren = Array.from(element.childNodes).filter(isMirroredNode);
   const childStates = getMirroredChildStates(state.children);
+  const wantedIds = new Set(childStates.map(getStateId).filter(Boolean));
+  const tagsWithoutId = new Set(
+    childStates.map((child) =>
+      isHTMLElementState(child) && !getStateId(child) ? child.tagName : "",
+    ),
+  );
 
-  // Reconcile existing children in place by position, replacing any whose
-  // kind no longer matches the target state.
-  const commonLen = Math.min(domChildren.length, childStates.length);
-  for (let i = 0; i < commonLen; i++) {
-    const domChild = domChildren[i] as HTMLElement | Text;
-    const childState = childStates[i];
-    if (canUpdateInPlace(domChild, childState)) {
-      updateElementFromState(domChild, childState, true);
-    } else {
-      const replacement = createNodeForState(childState);
-      element.replaceChild(replacement, domChild);
-      updateElementFromState(replacement, childState);
+  // A child with an id keeps its DOM node when its siblings change, so its
+  // listeners, focus and own playhtml data stay with it. Drop the removed ones
+  // first, then match the rest by position, moving any that are out of place.
+  // (playhtml gives id-less children an id locally, so an unknown id may also
+  // belong to a child that was shared without one.)
+  const domChildren: Array<HTMLElement | Text> = [];
+  const domChildrenById = new Map<string, HTMLElement>();
+  for (const node of Array.from(element.childNodes)) {
+    if (!isMirroredNode(node)) continue;
+    const child: HTMLElement | Text = node;
+    if (child instanceof HTMLElement && child.id) {
+      if (
+        !wantedIds.has(child.id) &&
+        !tagsWithoutId.has(child.tagName.toLowerCase())
+      ) {
+        element.removeChild(child);
+        continue;
+      }
+      if (!domChildrenById.has(child.id)) domChildrenById.set(child.id, child);
     }
+    domChildren.push(child);
   }
 
-  // Append any extra children from state
-  for (let i = commonLen; i < childStates.length; i++) {
-    const childState = childStates[i];
+  childStates.forEach((childState, index) => {
+    const childId = getStateId(childState);
+    const childWithId = childId ? domChildrenById.get(childId) : undefined;
+    if (childWithId && childWithId !== domChildren[index]) {
+      const from = domChildren.indexOf(childWithId, index);
+      if (from !== -1) {
+        element.insertBefore(childWithId, domChildren[index]);
+        domChildren.splice(from, 1);
+        domChildren.splice(index, 0, childWithId);
+      }
+    }
+
+    const domChild = domChildren[index];
+    // The node of a child listed further along. An entry without an id would
+    // otherwise take it over, listeners and focus included.
+    const isAnotherChild =
+      domChild instanceof HTMLElement &&
+      domChild.id !== childId &&
+      wantedIds.has(domChild.id);
+    if (
+      domChild &&
+      !isAnotherChild &&
+      canUpdateInPlace(domChild, childState)
+    ) {
+      updateElementFromState(domChild, childState, true);
+      return;
+    }
+
     const newChild = createNodeForState(childState);
-    const localChild = Array.from(element.childNodes).find(isLocalNode);
-    element.insertBefore(newChild, localChild ?? null);
+    if (!domChild) {
+      const localChild = Array.from(element.childNodes).find(isLocalNode);
+      element.insertBefore(newChild, localChild ?? null);
+      domChildren.push(newChild);
+    } else if (domChild instanceof HTMLElement && domChild.id) {
+      // This child belongs further along, so make room instead of replacing it.
+      element.insertBefore(newChild, domChild);
+      domChildren.splice(index, 0, newChild);
+    } else {
+      element.replaceChild(newChild, domChild);
+      domChildren[index] = newChild;
+    }
     updateElementFromState(newChild, childState);
-  }
+  });
 
   // Remove excess DOM children
-  for (let i = domChildren.length - 1; i >= commonLen; i--) {
-    element.removeChild(domChildren[i]);
+  for (const extra of domChildren.slice(childStates.length)) {
+    element.removeChild(extra);
   }
 }
