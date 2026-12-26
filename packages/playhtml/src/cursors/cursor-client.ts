@@ -19,7 +19,11 @@ import { getPresencePage } from "./presence-page";
 import type { CursorOptions, CursorZoneOptions } from "..";
 import { selectAllColors, type UsersAPI } from "../users";
 import { CursorChat } from "./chat";
-import { findCursorAnchor, resolveCursorContainer } from "./container";
+import {
+  findCursorAnchor,
+  getDrawnTransform,
+  resolveCursorContainer,
+} from "./container";
 import { getCursorNetworkIntervalMs } from "./cursor-network-pacing";
 import { CursorPresenceStore } from "./cursor-presence-store";
 import { CURSOR_STALE_MS } from "../presence-utils";
@@ -424,7 +428,7 @@ export class CursorClientAwareness {
   // `origin` is the viewport point that `left: 0; top: 0` lands on: the
   // anchor's top-left inside its border, moved by how far it has scrolled.
   private getContainerMatrix(): {
-    matrix: DOMMatrixReadOnly;
+    matrix: { a: number; b: number; c: number; d: number };
     origin: { x: number; y: number };
   } | null {
     const container = resolveCursorContainer(this.options.container);
@@ -432,11 +436,7 @@ export class CursorClientAwareness {
     if (typeof DOMMatrixReadOnly === "undefined") return null;
     const el = findCursorAnchor(container, this.coordinateMode);
     if (!el) return null;
-    const t = getComputedStyle(el).transform;
-    const matrix =
-      !t || t === "none"
-        ? new DOMMatrixReadOnly()
-        : new DOMMatrixReadOnly(t);
+    const matrix = getDrawnTransform(el);
     const rect = el.getBoundingClientRect();
     const insetX = el.clientLeft - el.scrollLeft;
     const insetY = el.clientTop - el.scrollTop;

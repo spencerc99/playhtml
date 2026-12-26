@@ -222,6 +222,35 @@ describe("transformed cursor container", () => {
     client.destroy();
   });
 
+  it("measures from the panel inside a zoomed canvas in relative mode", () => {
+    // Cursors here are position: absolute, so they land on the panel, drawn
+    // at the canvas's scale.
+    const canvas = document.createElement("div");
+    canvas.style.transform = "matrix(2, 0, 0, 2, 0, 0)";
+    canvas.getBoundingClientRect = () => new DOMRect(0, 0, 800, 800);
+    const panel = document.createElement("div");
+    panel.style.position = "relative";
+    panel.getBoundingClientRect = () => new DOMRect(160, 120, 400, 400);
+    const layer = document.createElement("div");
+    layer.id = "cursor-layer";
+    panel.appendChild(layer);
+    canvas.appendChild(panel);
+    document.body.appendChild(canvas);
+
+    const { client } = createTransportCursorClient({
+      enabled: true,
+      coordinateMode: "relative",
+      container: "#cursor-layer",
+      playerIdentity: {
+        publicKey: "pk-test",
+        playerStyle: { colorPalette: ["#ff0000"] },
+      } as any,
+    });
+    expect((client as any).clientToStorage(300, 200)).toEqual({ x: 70, y: 40 });
+    expect((client as any).storageToClient(70, 40)).toEqual({ x: 300, y: 200 });
+    client.destroy();
+  });
+
   it("draws a zone cursor inside the container's own space", () => {
     const container = document.createElement("div");
     container.id = "canvas";

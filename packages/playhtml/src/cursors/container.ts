@@ -47,26 +47,51 @@ export function findCursorAnchor(
   container: HTMLElement,
   coordinateMode: "relative" | "absolute",
 ): HTMLElement | null {
-  const containerStyle = getComputedStyle(container);
-  if (
-    containerStyle.position !== "static" ||
-    anchorsFixedChildren(containerStyle)
-  ) {
-    return container;
-  }
-  let ancestor = container.parentElement;
-  while (ancestor && ancestor !== document.body) {
-    const style = getComputedStyle(ancestor);
-    // Relative mode draws with position: fixed, which only needs this check.
-    if (anchorsFixedChildren(style)) return ancestor;
+  let nearest: HTMLElement | null = null;
+  let element: HTMLElement | null = container;
+  while (element && element !== document.body) {
+    const style = getComputedStyle(element);
+    const positioned = !!style.position && style.position !== "static";
+    const anchorsFixed = anchorsFixedChildren(style);
+    if (positioned || anchorsFixed) nearest ??= element;
+    // Relative mode draws with position: fixed, which a positioned ancestor
+    // doesn't hold. Once anything does, cursors switch to position: absolute
+    // and land on the nearest of the two kinds.
     if (
-      coordinateMode === "absolute" &&
-      style.position &&
-      style.position !== "static"
+      nearest &&
+      (anchorsFixed || element === container || coordinateMode === "absolute")
     ) {
-      return ancestor;
+      return nearest;
     }
-    ancestor = ancestor.parentElement;
+    element = element.parentElement;
   }
   return null;
+}
+
+/**
+ * The scale, rotation and skew that `element` is drawn with, including what
+ * the elements around it add.
+ */
+export function getDrawnTransform(element: HTMLElement): {
+  a: number;
+  b: number;
+  c: number;
+  d: number;
+} {
+  let total = { a: 1, b: 0, c: 0, d: 1 };
+  let current: HTMLElement | null = element;
+  while (current && current !== document.body) {
+    const { transform } = getComputedStyle(current);
+    if (transform && transform !== "none") {
+      const m = new DOMMatrixReadOnly(transform);
+      total = {
+        a: m.a * total.a + m.c * total.b,
+        b: m.b * total.a + m.d * total.b,
+        c: m.a * total.c + m.c * total.d,
+        d: m.b * total.c + m.d * total.d,
+      };
+    }
+    current = current.parentElement;
+  }
+  return total;
 }
