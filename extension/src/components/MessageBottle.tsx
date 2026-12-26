@@ -28,6 +28,8 @@ interface MessageBottleProps {
    * the write scroll, and its leave CTA reads "take it back" — backing out
    * without writing calls onDismissPlaced instead of leaving it behind. */
   justPlaced?: boolean;
+  /** Checked when the letter is stamped. False keeps it open and unsent. */
+  canSeal?: () => boolean;
   onSeal: (
     text: string,
     meta: { authorName?: string; styleId?: string },
@@ -59,6 +61,7 @@ export function MessageBottle({
   authorColor,
   canReply = true,
   justPlaced = false,
+  canSeal,
   onSeal,
   onOpened,
   onClosed,
@@ -72,6 +75,8 @@ export function MessageBottle({
   const [pendingLetter, setPendingLetter] = useState<StampedLetter | null>(
     null,
   );
+  // How many times this letter was stamped but could not be left here.
+  const [turnedBack, setTurnedBack] = useState(0);
   // During the in-place sealing handoff the scroll overlay stays MOUNTED (its
   // backdrop is the ceremony's single backdrop) but the DOM scroll content is
   // hidden once the fold strip has rendered over it. Until then the real scroll
@@ -98,6 +103,7 @@ export function MessageBottle({
       const r = capsuleRef.current.getBoundingClientRect();
       setOrigin({ x: r.left + r.width / 2, y: r.top + r.height / 2 });
     }
+    setTurnedBack(0);
     setStage("unrolling");
     clearTimers();
     timersRef.current.push(setTimeout(() => setStage("expanding"), 700));
@@ -139,6 +145,10 @@ export function MessageBottle({
         close();
         return;
       }
+      if (canSeal && !canSeal()) {
+        setTurnedBack((n) => n + 1);
+        return;
+      }
       // Defer the actual onSeal + close to the ceremony onComplete so the
       // shadow DOM doesn't tear down the ceremony mid-flight.
       setPendingLetter(letter);
@@ -152,7 +162,7 @@ export function MessageBottle({
       // scroll with the ceremony invisibly on top.
       timersRef.current.push(setTimeout(() => setScrollHidden(true), 500));
     },
-    [close, clearTimers],
+    [canSeal, close, clearTimers],
   );
 
   const handleCeremonyFirstFrame = useCallback(() => {
@@ -160,6 +170,15 @@ export function MessageBottle({
   }, []);
 
   const finishCeremony = useCallback(() => {
+    // The page can also change while the letter is folding: unfold it again.
+    if (pendingLetter && canSeal && !canSeal()) {
+      clearTimers();
+      setPendingLetter(null);
+      setScrollHidden(false);
+      setStage("scroll");
+      setTurnedBack((n) => n + 1);
+      return;
+    }
     if (pendingLetter) {
       sealedRef.current = true;
       onSeal(pendingLetter.text, {
@@ -176,7 +195,7 @@ export function MessageBottle({
     setStage("sealed");
     setOrigin(null);
     if (onClosed) onClosed();
-  }, [pendingLetter, onSeal, clearTimers, onClosed]);
+  }, [pendingLetter, canSeal, onSeal, clearTimers, onClosed]);
 
   // Escape mid-ceremony discards the stamped letter and tears down cleanly:
   // unmount the ceremony (pendingLetter cleared), un-hide the scroll state, and
@@ -268,6 +287,7 @@ export function MessageBottle({
               canReply={canReply}
               justPlaced={justPlaced}
               authorColor={authorColor ?? "#4a9a8a"}
+              turnedBack={turnedBack}
               onStamped={handleStamped}
               onClose={close}
             />

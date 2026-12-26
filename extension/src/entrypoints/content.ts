@@ -1097,6 +1097,7 @@ export default defineContentScript({
         try {
           this.globalCleanup = await initGlobalFeatures({
             createPageData: this.playhtmlInstance.createPageData,
+            getRoomId: () => this.playhtmlInstance?.roomId ?? "",
             presence: this.playhtmlInstance.presence,
             playerColor: color,
             playerPid: pid,

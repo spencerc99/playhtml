@@ -10,6 +10,8 @@ import { isExtensionPageUi } from "../features/extensionPageUi";
 
 interface BottleOverlayProps {
   bottles: RenderedBottle[];
+  /** Whether the open letter can still be left on the page it is about. */
+  canSeal: () => boolean;
   onSeal: (
     bottleId: string,
     text: string,
@@ -51,6 +53,7 @@ export function movesPageLayout(record: MutationRecord): boolean {
 
 export function BottleOverlay({
   bottles,
+  canSeal,
   onSeal,
   onOpened,
   onClosed,
@@ -168,6 +171,7 @@ export function BottleOverlay({
             authorColor={slot.authorColor}
             canReply={slot.canReply}
             justPlaced={slot.justPlaced}
+            canSeal={canSeal}
             onSeal={(text, meta) => onSeal(slot.id, text, slot.anchor, meta)}
             onOpened={() => {
               openIdRef.current = slot.id;

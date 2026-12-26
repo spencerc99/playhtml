@@ -40,6 +40,7 @@ describe("bottles as the page changes", () => {
       "#4a9a8a",
       "me",
       <T>() => channel as unknown as PageDataChannel<T>,
+      () => "room",
     );
     manager.init(({ bottles }) => {
       shown = bottles;

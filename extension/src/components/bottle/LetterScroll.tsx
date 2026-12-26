@@ -14,6 +14,8 @@ interface LetterScrollProps {
    * reads "take it back" (backing out removes it) instead of "seal & leave". */
   justPlaced?: boolean;
   authorColor: string;
+  /** Times the letter was stamped but could not be left on this page. */
+  turnedBack?: number;
   onStamped: (letter: StampedLetter) => void;
   onClose: () => void;
 }
@@ -23,6 +25,7 @@ export function LetterScroll({
   canReply,
   justPlaced = false,
   authorColor,
+  turnedBack = 0,
   onStamped,
   onClose,
 }: LetterScrollProps) {
@@ -59,7 +62,11 @@ export function LetterScroll({
           ))}
           {canReply ? (
             <div data-seg="write" className="mbs-segSlot">
-              <WriteSegment authorColor={authorColor} onStamped={onStamped} />
+              <WriteSegment
+                authorColor={authorColor}
+                turnedBack={turnedBack}
+                onStamped={onStamped}
+              />
             </div>
           ) : (
             <div className="mbs-segSlot mbs-lastWordSlot">

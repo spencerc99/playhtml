@@ -126,6 +126,8 @@ export class BottleManager {
   private rendered: RenderedBottle[] = [];
   /** The page the open letter is about, in case the address changes under it. */
   private openedOn: WrittenOn | null = null;
+  /** The room that page's bottles live in. On some sites every page has one. */
+  private openedRoom: string | null = null;
   private pageUrl = normalizeUrl(window.location.href);
 
   constructor(
@@ -135,6 +137,7 @@ export class BottleManager {
       name: string,
       defaultValue: T,
     ) => PageDataChannel<T>,
+    private getRoomId: () => string,
   ) {}
 
   init(onRender: RenderCallback): void {
@@ -189,13 +192,21 @@ export class BottleManager {
   }
 
   /**
+   * Whether the open letter can still be left where it was started. False once
+   * a page change has moved us to another room, until the person goes back.
+   */
+  canSeal(): boolean {
+    return this.openedRoom === null || this.openedRoom === this.getRoomId();
+  }
+
+  /**
    * Seal a note into a bottle. Called by the overlay when a user finishes
    * writing. If `target` names an existing bottle, the note is appended to that
    * bottle's thread (a reply, same anchor); otherwise a new bottle is created
    * at the target anchor (e.g. sealing into an empty prompt or a fresh spot).
    */
   /** Returns true if the note was persisted, false if dropped (no channel,
-   * empty text, or pouch empty) so the caller can avoid marking the bottle
+   * empty text, pouch empty, or in another room) so the caller can avoid marking the bottle
    * seen and losing the user's reply. */
   seal(
     text: string,
@@ -204,6 +215,7 @@ export class BottleManager {
   ): boolean {
     if (!this.channel) return false;
     if (!text.trim()) return false;
+    if (!this.canSeal()) return false;
     if (pouchCount() < 1) {
       debug("[bottles] pouch empty — skipping author");
       return false;
@@ -302,6 +314,7 @@ export class BottleManager {
   markOpened(bottleId: string): void {
     this.openBottle = this.rendered.find((b) => b.id === bottleId) ?? null;
     this.openedOn = currentPage();
+    this.openedRoom = this.getRoomId();
   }
 
   /** The letter closed, whether or not anything was written. */
@@ -309,6 +322,7 @@ export class BottleManager {
     if (this.openBottle?.id !== bottleId) return;
     this.openBottle = null;
     this.openedOn = null;
+    this.openedRoom = null;
     this.render();
   }
 

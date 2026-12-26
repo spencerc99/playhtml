@@ -75,7 +75,7 @@ function makeManager(
 ) {
   const createPageData = <T>(_name: string, _defaultValue: T) =>
     channel as unknown as PageDataChannel<T>;
-  const mgr = new BottleManager("#4a9a8a", pid, createPageData);
+  const mgr = new BottleManager("#4a9a8a", pid, createPageData, () => "room");
   onTestFinished(() => mgr.destroy());
   mgr.init(onRender);
   return mgr;

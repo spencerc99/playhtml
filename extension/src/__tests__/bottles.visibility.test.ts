@@ -64,6 +64,7 @@ describe("bottles inventory visibility", () => {
     const channel = new MemoryPageDataChannel<BottlePageData>({ bottles: {} });
     const cleanup = await bottlesExperiment.init({
       createPageData: <T>() => channel as unknown as PageDataChannel<T>,
+      getRoomId: () => "room",
       presence: {} as PresenceAPI,
       playerColor: "#4a9a8a",
       playerPid: "me",

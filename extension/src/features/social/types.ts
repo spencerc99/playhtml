@@ -7,6 +7,8 @@ import type { FeatureId } from "../../flags";
 
 export interface GlobalFeatureDeps {
   createPageData: <T>(name: string, defaultValue: T) => PageDataChannel<T>;
+  /** The room `createPageData` reads and writes. Can change with the page. */
+  getRoomId: () => string;
   presence: PresenceAPI;
   playerColor: string;
   playerPid: string;

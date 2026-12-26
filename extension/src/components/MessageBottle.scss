@@ -1011,6 +1011,14 @@ $broider-border: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABUAAAAVCAYA
   align-items: stretch;
   width: 100%;
 }
+.mbs-turnedBack {
+  max-width: 46ch;
+  margin: 12px auto 0;
+  font-family: $letterBody;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
 .mbs-lastWordSlot {
   align-items: stretch;
 }

@@ -12,7 +12,7 @@ import {
   type BottleRecord,
   type RenderedBottle,
 } from "../features/BottleManager";
-import { __resetPouchForTests } from "../features/letter-pouch";
+import { __resetPouchForTests, pouchCount } from "../features/letter-pouch";
 
 vi.mock("webextension-polyfill", () => ({ default: {} }));
 
@@ -33,11 +33,15 @@ describe("an open letter", () => {
   let publish: (data: BottlePageData) => void;
   let shown: RenderedBottle[];
   let manager: BottleManager;
+  let room: string;
+  let saved: number;
 
   function start(data: BottlePageData) {
     const channel = {
       getData: () => data,
-      setData: () => {},
+      setData: () => {
+        saved++;
+      },
       onUpdate: (callback: (next: BottlePageData) => void) => {
         publish = callback;
         return () => {};
@@ -48,6 +52,7 @@ describe("an open letter", () => {
       "#4a9a8a",
       "me",
       <T>() => channel as unknown as PageDataChannel<T>,
+      () => room,
     );
     manager.init(({ bottles }) => {
       shown = bottles;
@@ -58,6 +63,8 @@ describe("an open letter", () => {
   beforeEach(() => {
     localStorage.clear();
     __resetPouchForTests();
+    room = "Octopus";
+    saved = 0;
     document.body.innerHTML = "<p id='essay'>An essay.</p>";
     vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(
       new DOMRect(300, 100, 400, 50),
@@ -85,6 +92,25 @@ describe("an open letter", () => {
     expect(shown.map((b) => b.id)).not.toContain(mine);
   });
 
+  it("is not left in another page's room", () => {
+    start({ bottles: {} });
+    manager.placeAndOpen({ selector: "#essay", offsetX: 0.5, offsetY: 0.5 });
+    const mine = shown[0];
+    manager.markOpened(mine.id);
+    const letters = pouchCount();
+
+    room = "Squid";
+    expect(manager.canSeal()).toBe(false);
+    expect(manager.seal("for the octopus", mine)).toBe(false);
+    expect(saved).toBe(0);
+    expect(pouchCount()).toBe(letters);
+
+    // Back where it was started, the same letter can be left.
+    room = "Octopus";
+    expect(manager.seal("for the octopus", mine)).toBe(true);
+    expect(saved).toBe(1);
+  });
+
   it("stays when newer bottles fill the visible slots", () => {
     const old = letterFrom("them", "old", 1);
     start({ bottles: { old } });
@@ -100,6 +126,7 @@ describe("an open letter", () => {
 
   it("keeps its last place on screen when the page redraws under it", () => {
     const props = {
+      canSeal: () => true,
       onSeal: vi.fn(),
       onOpened: vi.fn(),
       onClosed: vi.fn(),

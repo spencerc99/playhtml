@@ -24,6 +24,7 @@ export const bottlesExperiment: SocialExperiment = {
       deps.playerColor,
       deps.playerPid,
       deps.createPageData,
+      deps.getRoomId,
     );
 
     deps.inventory.register({
@@ -41,6 +42,7 @@ export const bottlesExperiment: SocialExperiment = {
       BottleOverlay as any,
       {
         bottles: [],
+        canSeal: () => true,
         onSeal: () => {},
         onOpened: () => {},
         onClosed: () => {},
@@ -74,6 +76,7 @@ export const bottlesExperiment: SocialExperiment = {
     manager.init((req: BottleRenderRequest) => {
       ui.render({
         bottles: req.bottles,
+        canSeal: () => manager.canSeal(),
         onSeal: (
           id: string,
           text: string,

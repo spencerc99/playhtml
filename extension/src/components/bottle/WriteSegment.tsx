@@ -18,10 +18,16 @@ export interface StampedLetter {
 
 interface WriteSegmentProps {
   authorColor: string;
+  /** Times the letter was stamped but could not be left on this page. */
+  turnedBack?: number;
   onStamped: (letter: StampedLetter) => void;
 }
 
-export function WriteSegment({ authorColor, onStamped }: WriteSegmentProps) {
+export function WriteSegment({
+  authorColor,
+  turnedBack = 0,
+  onStamped,
+}: WriteSegmentProps) {
   const [text, setText] = useState("");
   const [name, setName] = useState("");
   const [styleId, setStyleId] = useState(SEGMENT_STYLES[0].id);
@@ -115,8 +121,19 @@ export function WriteSegment({ authorColor, onStamped }: WriteSegmentProps) {
             />
             <Fingerprint color={authorColor} />
           </div>
-          <DateStamp disabled={!text.trim()} onStamped={handleStamped} />
+          {/* Keyed so a letter that was turned back can be stamped again. */}
+          <DateStamp
+            key={turnedBack}
+            disabled={!text.trim()}
+            onStamped={handleStamped}
+          />
         </div>
+        {turnedBack > 0 && (
+          <p className="mbs-turnedBack" role="status">
+            you&rsquo;ve moved to another page. go back to {parts.label} to
+            leave this letter there.
+          </p>
+        )}
       </div>
       <div className={`mbs-perf perf-${style.id}`} aria-hidden="true" />
     </>

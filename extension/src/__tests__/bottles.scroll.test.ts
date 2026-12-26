@@ -33,6 +33,7 @@ it("moves a bottle with the panel its text scrolls in", async () => {
             canReply: true,
           },
         ],
+        canSeal: () => true,
         onSeal: vi.fn(),
         onOpened: vi.fn(),
         onClosed: vi.fn(),
