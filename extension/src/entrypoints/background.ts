@@ -1397,7 +1397,10 @@ export default defineBackground(() => {
       ;(async () => {
         try {
           const events = message.events as CollectionEvent[]
-          const stored = await store.addImportedEventBatch(events)
+          const stored = await store.addImportedEventBatch(
+            events,
+            message.importSize,
+          )
           reply({
             success: true,
             imported: stored.length,

@@ -673,6 +673,47 @@ describe("LocalEventStore aggregates", () => {
     });
   });
 
+  it("counts every event once when more than a page share a timestamp", async () => {
+    const store = createStore();
+    const many = (prefix: string, count: number, ts: number) =>
+      Array.from({ length: count }, (_, i) => ({
+        ...event(`${prefix}-${String(i).padStart(4, "0")}`, "cursor"),
+        ts,
+      }));
+    await store.addImportedEventBatch([
+      ...many("early", 100, 1_000),
+      ...many("same", 1_100, 2_000),
+      ...many("late", 50, 3_000),
+    ]);
+    const steps: string[] = [];
+    await store.finishImport(({ step }) => steps.push(step));
+
+    expect(await store.getSessionStats("example.com")).toMatchObject({
+      eventsByType: { cursor: 1_250 },
+      firstVisit: 1_000,
+      lastVisit: 3_000,
+    });
+    expect(steps[0]).toBe("adding");
+    expect(steps.at(-1)).toBe("saving");
+  });
+
+  it("recognizes held events in an import that is not in id order", async () => {
+    const store = createStore();
+    await store.addEvents(
+      Array.from({ length: 30 }, (_, i) =>
+        event(`held-${String(i).padStart(2, "0")}`, "cursor"),
+      ),
+    );
+
+    const stored = await store.addImportedEventBatch([
+      event("held-29", "cursor"),
+      event("new", "cursor"),
+      event("held-00", "cursor"),
+    ]);
+
+    expect(stored.map(({ id }) => id)).toEqual(["new"]);
+  });
+
   it("counts a failed import's saved batches on the next start", async () => {
     const firstDay = Date.parse("2026-07-20T12:00:00-04:00");
     const secondDay = Date.parse("2026-07-21T12:00:00-04:00");
@@ -726,33 +767,33 @@ describe("LocalEventStore aggregates", () => {
     (store as unknown as { db: IDBDatabase | null }).db?.close();
 
     const restarted = createStore();
-    const internals = restarted as unknown as {
-      rebuildAggregateDays: () => Promise<void>;
-    };
-    const rebuildAggregateDays = internals.rebuildAggregateDays.bind(restarted);
+    type Walk = (visit: (event: CollectionEvent) => void) => Promise<void>;
+    const internals = restarted as unknown as { walkEventsInTimeOrder: Walk };
+    const walk = internals.walkEventsInTimeOrder.bind(restarted);
     let browsedDuringRebuild = false;
-    internals.rebuildAggregateDays = async () => {
+    // Browsing lands after the events are read and before the totals are saved.
+    internals.walkEventsInTimeOrder = async (visit) => {
+      await walk(visit);
       if (!browsedDuringRebuild) {
         browsedDuringRebuild = true;
         await restarted.addEvents([
           {
-            ...event("during-days-rebuild", "navigation"),
+            ...event("during-rebuild", "navigation"),
             ts: thirdDay,
             data: { event: "focus" },
           },
           {
-            ...event("first-visit-during-days-rebuild", "navigation"),
+            ...event("first-visit-during-rebuild", "navigation"),
             ts: thirdDay,
             data: { event: "focus" },
             domain: "new.example",
             meta: {
-              ...event("first-visit-during-days-rebuild", "navigation").meta,
+              ...event("first-visit-during-rebuild", "navigation").meta,
               url: "https://new.example/page",
             },
           },
         ]);
       }
-      return rebuildAggregateDays();
     };
     await restarted.addEvents([
       {
@@ -1850,6 +1891,80 @@ describe("LocalEventStore pending uploads", () => {
 
     expect(page.map(({ id }) => id)).toEqual(["newer"]);
     expect(site.map(({ id }) => id)).toEqual(["older", "newer"]);
+  });
+
+  const pageCursors = async (store: LocalEventStore, limit = 10) =>
+    (
+      await store.queryByUrl("https://example.com/page", {
+        type: "cursor",
+        limit,
+      })
+    ).map(({ id }) => id);
+  const fillState = (store: LocalEventStore) =>
+    (
+      store as unknown as {
+        readEventKeysBackfillState: () => Promise<{ state: string } | null>;
+      }
+    )
+      .readEventKeysBackfillState()
+      .then((row) => row?.state);
+
+  it("leaves the newest-of-type lookup of a large import to the background fill", async () => {
+    const store = createStore();
+    await store.addEvents([{ ...event("here-already", "cursor"), ts: 5_000 }]);
+    await store.addImportedEventBatch(
+      [
+        { ...event("imported-1", "cursor"), ts: 1_000 },
+        { ...event("imported-2", "cursor"), ts: 2_000 },
+      ],
+      3,
+    );
+    // Browsing goes on while the import runs.
+    await store.addEvents([{ ...event("live", "cursor"), ts: 6_000 }]);
+    await store.addImportedEventBatch(
+      [{ ...event("imported-3", "cursor"), ts: 3_000 }],
+      3,
+    );
+    expect(await fillState(store)).toBe("running");
+    const all = ["imported-1", "imported-2", "imported-3", "here-already", "live"];
+    expect((await pageCursors(store)).sort()).toEqual([...all].sort());
+
+    await store.finishImport();
+    await store.ensureEventKeysBackfilled();
+
+    expect(await fillState(store)).toBe("complete");
+    expect(await pageCursors(store)).toEqual(all);
+    expect(await pageCursors(store, 2)).toEqual(["here-already", "live"]);
+  });
+
+  it("keeps the newest-of-type lookup complete through a small import", async () => {
+    const store = createStore();
+    await store.addEvents([
+      { ...event("here-1", "cursor"), ts: 5_000 },
+      { ...event("here-2", "cursor"), ts: 6_000 },
+    ]);
+    await store.addImportedEventBatch(
+      [{ ...event("imported", "cursor"), ts: 1_000 }],
+      1,
+    );
+
+    expect(await fillState(store)).toBe("complete");
+    expect(await pageCursors(store)).toEqual(["imported", "here-1", "here-2"]);
+  });
+
+  it("fills the newest-of-type lookup on the next start when an import never finished", async () => {
+    const store = createStore();
+    await store.addImportedEventBatch(
+      [{ ...event("imported", "cursor"), ts: 1_000 }],
+      50,
+    );
+    (store as unknown as { db: IDBDatabase | null }).db?.close();
+
+    const restarted = createStore();
+    await restarted.ensureEventKeysBackfilled();
+
+    expect(await fillState(restarted)).toBe("complete");
+    expect(await pageCursors(restarted)).toEqual(["imported"]);
   });
 
   it("leaves deleted events out of newest-of-type reads", async () => {

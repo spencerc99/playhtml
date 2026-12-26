@@ -34,7 +34,7 @@ const DOMAIN_TYPE_TS_INDEX = "domainTypeTsId";
 const URL_TYPE_TS_INDEX = "normalizedUrlTypeTsId";
 // Not an event id: where the background fill of event_keys has reached.
 const EVENT_KEYS_BACKFILL_ID = "__event_keys_backfill__";
-const EVENT_KEYS_BACKFILL_BATCH = 1_000;
+const EVENT_KEYS_BACKFILL_BATCH = 250;
 const AGGREGATE_URLS_STORE_NAME = "aggregate_urls";
 const AGGREGATE_DAYS_STORE_NAME = "aggregate_days";
 const STATS_BACKFILL_STATE_KEY = "__stats_backfill_state__";
@@ -99,16 +99,19 @@ interface AggregateUrl {
 }
 
 /**
- * Where a full stats rebuild is: adding every event up per site and page,
- * saving the totals, then counting active days.
+ * Where a full stats rebuild is: adding every event up per site, page and day,
+ * then saving the totals.
  */
 export interface StatsRebuildProgress {
-  step: "adding" | "saving" | "days";
+  step: "adding" | "saving";
   done: number;
   total: number;
 }
 
 type StatsRebuildListener = (progress: StatsRebuildProgress) => void;
+
+/** Events read at a time while rebuilding stats. */
+const STATS_WALK_PAGE = 1_000;
 
 /** Events between progress reports during a rebuild. */
 const REBUILD_PROGRESS_EVERY = 25_000;
@@ -220,7 +223,23 @@ function pageStatsKey(domain: string, normalizedUrl: string): string {
 // can cross timezones without retaining one formatter per historical zone.
 let dayFormatter: { timezone: string; formatter: Intl.DateTimeFormat } | undefined;
 
+// Local midnight always falls on a quarter hour of UTC, so every timestamp in
+// one quarter hour shares its day. Events arrive close together in time, and
+// formatting a date costs far more than this comparison.
+const QUARTER_HOUR_MS = 15 * 60 * 1000;
+let lastDay: { timezone: string; quarter: number; key: string } | undefined;
+
 function localDayKey(timestamp: number, timezone: string): string {
+  const quarter = Math.floor(timestamp / QUARTER_HOUR_MS);
+  if (lastDay?.quarter === quarter && lastDay.timezone === timezone) {
+    return lastDay.key;
+  }
+  const key = formatLocalDayKey(timestamp, timezone);
+  lastDay = { timezone, quarter, key };
+  return key;
+}
+
+function formatLocalDayKey(timestamp: number, timezone: string): string {
   try {
     if (!dayFormatter || dayFormatter.timezone !== timezone) {
       dayFormatter = {
@@ -255,8 +274,11 @@ function getUploadState(event: StoredCollectionEvent): UploadState {
 function prepareStoredEvent(event: CollectionEvent): StoredCollectionEvent {
   const storedEvent: StoredCollectionEvent = { ...event };
   delete storedEvent.canonicalScrapKey;
-  storedEvent.uploadState = getUploadState(storedEvent);
-  storedEvent.uploaded = storedEvent.uploadState === UPLOAD_STATE_UPLOADED;
+  storedEvent.uploaded = getUploadState(storedEvent) === UPLOAD_STATE_UPLOADED;
+  // Only waiting events are ever looked up by this, so uploaded ones stay out
+  // of its index.
+  if (storedEvent.uploaded) delete storedEvent.uploadState;
+  else storedEvent.uploadState = UPLOAD_STATE_PENDING;
   return storedEvent;
 }
 
@@ -264,6 +286,10 @@ function toCollectionEvent(event: StoredCollectionEvent): CollectionEvent {
   const { canonicalScrapKey, uploaded, uploadState, ...collectionEvent } =
     event;
   return collectionEvent;
+}
+
+function serializedSize(event: CollectionEvent): number {
+  return JSON.stringify(event).length;
 }
 
 export interface ScreenTimeResult {
@@ -450,6 +476,10 @@ export class LocalEventStore {
   private statsBackfillPromise: Promise<void> | null = null;
   private eventKeysBackfillPromise: Promise<void> | null = null;
   private eventKeysComplete = false;
+  // A large import leaves event_keys to the background fill, which waits for
+  // the import to end.
+  private eventKeysFillPaused = false;
+  private importKeysChoice: Promise<boolean> | null = null;
   private statsBackfillComplete = false;
   private daysBackfillPromise: Promise<void> | null = null;
   private daysBackfillComplete = false;
@@ -792,13 +822,7 @@ export class LocalEventStore {
 
     if (!this.statsBackfillPromise) {
       this.statsBackfillPromise = this.backfillSessionStats()
-        .then(async (rebuilt) => {
-          // Rebuilding session stats resets every domain's active-day count.
-          if (rebuilt) {
-            await this.rebuildAggregateDays();
-            await this.writeDaysBackfillState("complete");
-            this.daysBackfillComplete = true;
-          }
+        .then(async () => {
           await this.flushEventsPendingStatsAfterBackfill();
           // Mark complete in the same tick the queue empties, so a live event
           // stored after this updates stats itself instead of joining the queue.
@@ -876,31 +900,34 @@ export class LocalEventStore {
     events: CollectionEvent[],
   ): AggregateDay[] {
     const days = new Map<string, AggregateDay>();
-
-    for (const event of events) {
-      if (event.type !== "navigation") continue;
-      const data = event.data as NavigationEventData;
-      if (data.event !== "focus") continue;
-
-      const domain = event.domain || extractDomain(event.meta?.url);
-      if (!domain) continue;
-      const dayKey = localDayKey(event.ts, event.meta.tz);
-      const key = `${domain}\n${dayKey}`;
-      const existing = days.get(key);
-      if (existing) {
-        existing.firstVisitTs = Math.min(existing.firstVisitTs, event.ts);
-        existing.lastVisitTs = Math.max(existing.lastVisitTs, event.ts);
-      } else {
-        days.set(key, {
-          domain,
-          localDayKey: dayKey,
-          firstVisitTs: event.ts,
-          lastVisitTs: event.ts,
-        });
-      }
-    }
-
+    for (const event of events) LocalEventStore.addAggregateDay(days, event);
     return [...days.values()];
+  }
+
+  private static addAggregateDay(
+    days: Map<string, AggregateDay>,
+    event: CollectionEvent,
+  ): void {
+    if (event.type !== "navigation") return;
+    const data = event.data as NavigationEventData;
+    if (data.event !== "focus") return;
+
+    const domain = event.domain || extractDomain(event.meta?.url);
+    if (!domain) return;
+    const dayKey = localDayKey(event.ts, event.meta.tz);
+    const key = `${domain}\n${dayKey}`;
+    const existing = days.get(key);
+    if (existing) {
+      existing.firstVisitTs = Math.min(existing.firstVisitTs, event.ts);
+      existing.lastVisitTs = Math.max(existing.lastVisitTs, event.ts);
+    } else {
+      days.set(key, {
+        domain,
+        localDayKey: dayKey,
+        firstVisitTs: event.ts,
+        lastVisitTs: event.ts,
+      });
+    }
   }
 
   private async upsertAggregateDays(events: CollectionEvent[]): Promise<void> {
@@ -959,9 +986,8 @@ export class LocalEventStore {
     });
   }
 
-  private async rebuildAggregateDays(
-    onProgress?: StatsRebuildListener,
-  ): Promise<void> {
+  /** Counts active days on their own, for totals saved before days existed. */
+  private async rebuildAggregateDays(): Promise<void> {
     if (!this.db) return;
     await this.writeDaysBackfillState("running");
 
@@ -971,15 +997,6 @@ export class LocalEventStore {
       const range = IDBKeyRange.only("navigation");
       const request = index.openCursor(range);
       const aggregated = new Map<string, AggregateDay>();
-      let total = 0;
-      let done = 0;
-      if (onProgress) {
-        const countRequest = index.count(range);
-        countRequest.onsuccess = () => {
-          total = countRequest.result;
-          onProgress({ step: "days", done, total });
-        };
-      }
 
       request.onsuccess = () => {
         const cursor = request.result;
@@ -987,28 +1004,8 @@ export class LocalEventStore {
           resolve([...aggregated.values()]);
           return;
         }
-        done++;
-        if (onProgress && done % REBUILD_PROGRESS_EVERY === 0) {
-          onProgress({ step: "days", done, total });
-        }
-
         const event = toCollectionEvent(cursor.value as StoredCollectionEvent);
-        for (const day of LocalEventStore.aggregateDaysForEvents([event])) {
-          const key = `${day.domain}\n${day.localDayKey}`;
-          const existing = aggregated.get(key);
-          if (existing) {
-            existing.firstVisitTs = Math.min(
-              existing.firstVisitTs,
-              day.firstVisitTs,
-            );
-            existing.lastVisitTs = Math.max(
-              existing.lastVisitTs,
-              day.lastVisitTs,
-            );
-          } else {
-            aggregated.set(key, day);
-          }
-        }
+        LocalEventStore.addAggregateDay(aggregated, event);
         cursor.continue();
       };
       request.onerror = () => reject(request.error);
@@ -1221,9 +1218,8 @@ export class LocalEventStore {
    * One-time backfill: compute session aggregates from existing navigation events.
    * Skips if domain_stats already has data (idempotent).
    */
-  /** Rebuild session stats unless they are already complete. Returns whether it rebuilt. */
-  private async backfillSessionStats(): Promise<boolean> {
-    if (!this.db) return false;
+  private async backfillSessionStats(): Promise<void> {
+    if (!this.db) return;
 
     const backfillState = await new Promise<{
       state: StatsBackfillState | null;
@@ -1271,13 +1267,74 @@ export class LocalEventStore {
       backfillState.state === "complete" ||
       (backfillState.state === null && backfillState.statsCount > 0)
     ) {
-      return false;
+      return;
     }
 
     await this.rebuildSessionStats();
-    return true;
   }
 
+  /**
+   * Hands every stored event to `visit` in time order, ties by id. It reads a
+   * page at a time because a cursor costs a round trip per event, and stays in
+   * one transaction so an event stored meanwhile waits until the walk is done.
+   */
+  private walkEventsInTimeOrder(
+    visit: (event: CollectionEvent) => void,
+    onProgress?: StatsRebuildListener,
+  ): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const tx = this.db!.transaction([STORE_NAME], "readonly");
+      const store = tx.objectStore(STORE_NAME);
+      const index = store.index("ts");
+      let total = 0;
+      let added = 0;
+      let reportedAt = 0;
+      if (onProgress) {
+        const countReq = store.count();
+        countReq.onsuccess = () => {
+          total = countReq.result;
+          onProgress({ step: "adding", done: added, total });
+        };
+      }
+
+      // Events of the page boundary's timestamp that were already visited.
+      let seenAtBoundary = new Set<string>();
+      const readPage = (from: number | null, count: number) => {
+        const request = index.getAll(
+          from === null ? null : IDBKeyRange.lowerBound(from),
+          count,
+        );
+        request.onsuccess = () => {
+          const page = request.result as StoredCollectionEvent[];
+          const skip = seenAtBoundary;
+          const lastTs = page.at(-1)?.ts;
+          if (page.length === count && lastTs !== undefined) {
+            seenAtBoundary = new Set();
+            for (let i = page.length - 1; i >= 0 && page[i].ts === lastTs; i--)
+              seenAtBoundary.add(page[i].id);
+            // The next page is fetched while this one is added up. It starts
+            // with the boundary's events again, so it has to hold more.
+            readPage(lastTs, STATS_WALK_PAGE + seenAtBoundary.size);
+          }
+          for (const stored of page) {
+            if (stored.ts === from && skip.has(stored.id)) continue;
+            visit(toCollectionEvent(stored));
+            added++;
+          }
+          if (onProgress && added - reportedAt >= REBUILD_PROGRESS_EVERY) {
+            reportedAt = added;
+            onProgress({ step: "adding", done: added, total });
+          }
+        };
+      };
+      readPage(null, STATS_WALK_PAGE);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+  }
+
+  /** Rebuild the site and page totals and the active days from every event. */
   private async rebuildSessionStats(
     onProgress?: StatsRebuildListener,
   ): Promise<void> {
@@ -1301,6 +1358,8 @@ export class LocalEventStore {
         hasNavigation: boolean;
       }
     >();
+    // Global, domain and page totals all count the same event.
+    let size = 0;
     const addTo = (key: string, domain: string, evt: CollectionEvent) => {
       let group = groups.get(key);
       if (!group) {
@@ -1313,54 +1372,33 @@ export class LocalEventStore {
       }
       if (evt.type === "navigation") group.hasNavigation = true;
       if (evt.meta?.url) group.urls.add(evt.meta.url);
-      LocalEventStore.applyEventsToAggregate(group.agg, [evt]);
+      LocalEventStore.applyEventsToAggregate(group.agg, [evt], () => size);
     };
 
-    await new Promise<void>((resolve, reject) => {
-      const tx = this.db!.transaction([STORE_NAME], "readonly");
-      const store = tx.objectStore(STORE_NAME);
-      const req = store.index("ts").openCursor();
-      let total = 0;
-      let added = 0;
-      if (onProgress) {
-        const countReq = store.count();
-        countReq.onsuccess = () => {
-          total = countReq.result;
-          onProgress({ step: "adding", done: added, total });
-        };
+    const days = new Map<string, AggregateDay>();
+    await this.walkEventsInTimeOrder((evt) => {
+      if (this.eventIdsPendingStatsAfterBackfill.has(evt.id)) return;
+      size = serializedSize(evt);
+      addTo(GLOBAL_STATS_KEY, "", evt);
+      const dom = evt.domain || extractDomain(evt.meta?.url);
+      if (dom) {
+        addTo(domainStatsKey(dom), dom, evt);
+        const nUrl = evt.normalizedUrl || normalizeUrl(evt.meta?.url ?? "");
+        if (nUrl) addTo(pageStatsKey(dom, nUrl), dom, evt);
       }
-
-      req.onsuccess = () => {
-        const cursor = req.result;
-        if (!cursor) {
-          resolve();
-          return;
-        }
-        const evt = toCollectionEvent(cursor.value as StoredCollectionEvent);
-        if (!this.eventIdsPendingStatsAfterBackfill.has(evt.id)) {
-          addTo(GLOBAL_STATS_KEY, "", evt);
-          const dom = (evt as any).domain || extractDomain(evt.meta?.url);
-          if (dom) {
-            addTo(domainStatsKey(dom), dom, evt);
-            const nUrl =
-              (evt as any).normalizedUrl || normalizeUrl(evt.meta?.url ?? "");
-            if (nUrl) addTo(pageStatsKey(dom, nUrl), dom, evt);
-          }
-        }
-        added++;
-        if (onProgress && added % REBUILD_PROGRESS_EVERY === 0) {
-          onProgress({ step: "adding", done: added, total });
-        }
-        cursor.continue();
-      };
-      req.onerror = () => reject(req.error);
-    });
+      LocalEventStore.addAggregateDay(days, evt);
+    }, onProgress);
     if (!groups.has(GLOBAL_STATS_KEY)) {
       groups.set(GLOBAL_STATS_KEY, {
         agg: LocalEventStore.emptyAggregate(GLOBAL_STATS_KEY, ""),
         urls: new Set(),
         hasNavigation: false,
       });
+    }
+
+    for (const { domain } of days.values()) {
+      const group = groups.get(domainStatsKey(domain));
+      if (group) group.agg.activeDayCount++;
     }
 
     const computed: { agg: DomainStatsAggregate; uniqueUrls: string[] }[] = [];
@@ -1372,9 +1410,12 @@ export class LocalEventStore {
 
     onProgress?.({ step: "saving", done: 0, total: computed.length });
     const tx = this.db!.transaction(
-      [STATS_STORE_NAME, AGGREGATE_URLS_STORE_NAME],
+      [STATS_STORE_NAME, AGGREGATE_URLS_STORE_NAME, AGGREGATE_DAYS_STORE_NAME],
       "readwrite",
     );
+    const daysStore = tx.objectStore(AGGREGATE_DAYS_STORE_NAME);
+    daysStore.clear();
+    for (const day of days.values()) daysStore.put(day);
     const statsStore = tx.objectStore(STATS_STORE_NAME);
     const aggregateUrlsStore = tx.objectStore(AGGREGATE_URLS_STORE_NAME);
     statsStore.clear();
@@ -1393,11 +1434,16 @@ export class LocalEventStore {
       key: STATS_BACKFILL_STATE_KEY,
       state: "running",
     });
+    statsStore.put({
+      key: DAYS_BACKFILL_STATE_KEY,
+      state: "complete",
+    });
 
     await new Promise<void>((resolve, reject) => {
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
+    this.daysBackfillComplete = true;
 
     if (VERBOSE) {
       console.log(
@@ -1851,6 +1897,8 @@ export class LocalEventStore {
   private async backfillEventKeys(): Promise<void> {
     let state = await this.readEventKeysBackfillState();
     while (state?.state !== "complete") {
+      if (this.eventKeysFillPaused) return;
+      const batchStartedAt = Date.now();
       const afterId = state?.afterId;
       const batch = await new Promise<StoredCollectionEvent[]>(
         (resolve, reject) => {
@@ -1897,8 +1945,10 @@ export class LocalEventStore {
         transaction.onabort = () => reject(transaction.error);
       });
       state = next;
-      // Let other reads and writes in between batches.
-      await new Promise((done) => setTimeout(done, 0));
+      // Rest as long as the batch took, so whatever the person is doing gets
+      // at least half of the database's time.
+      const restMs = Date.now() - batchStartedAt;
+      await new Promise((done) => setTimeout(done, restMs));
     }
     this.eventKeysComplete = true;
   }
@@ -2243,21 +2293,19 @@ export class LocalEventStore {
         };
         typeCountRequest.onerror = () => fail(typeCountRequest.error);
 
-        const typeSampleRequest = typeIndex.openCursor(
+        // One read, not a cursor: each cursor step would wait its turn behind
+        // whatever else is using the database.
+        const typeSampleRequest = typeIndex.getAll(
           IDBKeyRange.only(eventType),
+          STORAGE_SIZE_SAMPLE_LIMIT,
         );
         typeSampleRequest.onsuccess = () => {
-          const cursor = typeSampleRequest.result;
-          const typeSampleCount = sampleCountsByType[eventType] ?? 0;
-          if (cursor && typeSampleCount < STORAGE_SIZE_SAMPLE_LIMIT) {
-            sampleCountsByType[eventType] = typeSampleCount + 1;
-            sampleSizesByType[eventType] =
-              (sampleSizesByType[eventType] ?? 0) +
-              JSON.stringify(cursor.value).length;
-            cursor.continue();
-            return;
-          }
-
+          const sample = typeSampleRequest.result;
+          sampleCountsByType[eventType] = sample.length;
+          sampleSizesByType[eventType] = sample.reduce(
+            (sum, event) => sum + JSON.stringify(event).length,
+            0,
+          );
           complete();
         };
         typeSampleRequest.onerror = () => fail(typeSampleRequest.error);
@@ -2870,11 +2918,17 @@ export class LocalEventStore {
   /**
    * Add a batch of events using ID upserts and canonical scrap deduplication.
    * Incrementally updates aggregates for accepted events. With keepHeld, an
-   * event already stored under the same id is left as it is.
+   * event already stored under the same id is left as it is. With skipKeys,
+   * event_keys is left for the background fill, which must already be marked
+   * as unfinished.
    */
   async addEvents(
     events: CollectionEvent[],
-    options: { updateStats?: boolean; keepHeld?: boolean } = {},
+    options: {
+      updateStats?: boolean;
+      keepHeld?: boolean;
+      skipKeys?: boolean;
+    } = {},
   ): Promise<CollectionEvent[]> {
     await this.ensureInitialized();
 
@@ -2943,21 +2997,28 @@ export class LocalEventStore {
           }
 
           const transaction = this.db.transaction(
-            [STORE_NAME, EVENT_KEYS_STORE_NAME],
+            options.skipKeys
+              ? [STORE_NAME]
+              : [STORE_NAME, EVENT_KEYS_STORE_NAME],
             "readwrite",
           );
           const evtStore = transaction.objectStore(STORE_NAME);
-          const keysStore = transaction.objectStore(EVENT_KEYS_STORE_NAME);
+          const keysStore = options.skipKeys
+            ? null
+            : transaction.objectStore(EVENT_KEYS_STORE_NAME);
           const canonicalScrapIndex = evtStore.index("canonicalScrapKey");
           const insertedEvents: StoredCollectionEvent[] = [];
 
           transaction.oncomplete = () => resolve(insertedEvents);
           transaction.onerror = () => reject(transaction.error);
 
+          const putEvent = (event: StoredCollectionEvent) => {
+            evtStore.put(event);
+            keysStore?.put(eventKey(event));
+          };
           const writeEvent = (event: StoredCollectionEvent) => {
             if (!canUpdateStats) {
-              evtStore.put(event);
-              keysStore.put(eventKey(event));
+              putEvent(event);
               insertedEvents.push(event);
               return;
             }
@@ -2966,28 +3027,40 @@ export class LocalEventStore {
             getKeyRequest.onsuccess = () => {
               if (getKeyRequest.result === undefined) {
                 insertedEvents.push(event);
-              } else if (options.keepHeld) {
-                return;
               }
-              evtStore.put(event);
-              keysStore.put(eventKey(event));
+              putEvent(event);
             };
           };
-
-          for (const event of storedEvents) {
+          const writeUnlessScrapHeld = (
+            event: StoredCollectionEvent,
+            write: (event: StoredCollectionEvent) => void,
+          ) => {
             if (event.canonicalScrapKey === undefined) {
-              writeEvent(event);
-              continue;
+              write(event);
+              return;
             }
-
             const canonicalKeyRequest = canonicalScrapIndex.getKey(
               event.canonicalScrapKey,
             );
             canonicalKeyRequest.onsuccess = () => {
-              if (canonicalKeyRequest.result === undefined) {
-                writeEvent(event);
-              }
+              if (canonicalKeyRequest.result === undefined) write(event);
             };
+          };
+
+          if (options.keepHeld) {
+            LocalEventStore.heldIds(evtStore, storedEvents, (held) => {
+              for (const event of storedEvents) {
+                if (held.has(event.id)) continue;
+                writeUnlessScrapHeld(event, (kept) => {
+                  putEvent(kept);
+                  insertedEvents.push(kept);
+                });
+              }
+            });
+            return;
+          }
+          for (const event of storedEvents) {
+            writeUnlessScrapHeld(event, writeEvent);
           }
         },
       );
@@ -3037,6 +3110,48 @@ export class LocalEventStore {
   }
 
   /**
+   * Which of these events' ids the store already holds. An export lists events
+   * in id order, so a batch of it spans few held ids and one ranged read
+   * answers for all of them. A batch whose range holds much more than itself
+   * is looked up id by id instead.
+   */
+  private static heldIds(
+    store: IDBObjectStore,
+    events: StoredCollectionEvent[],
+    done: (held: Set<string>) => void,
+  ): void {
+    if (events.length === 0) return;
+    let first = events[0].id;
+    let last = events[0].id;
+    for (const { id } of events) {
+      if (id < first) first = id;
+      if (id > last) last = id;
+    }
+    const limit = events.length * 2;
+    const rangeRequest = store.getAllKeys(
+      IDBKeyRange.bound(first, last),
+      limit + 1,
+    );
+    rangeRequest.onsuccess = () => {
+      const inRange = rangeRequest.result as string[];
+      if (inRange.length <= limit) {
+        done(new Set(inRange));
+        return;
+      }
+      const held = new Set<string>();
+      let waiting = events.length;
+      for (const { id } of events) {
+        const request = store.getKey(id);
+        request.onsuccess = () => {
+          if (request.result !== undefined) held.add(id);
+          waiting--;
+          if (waiting === 0) done(held);
+        };
+      }
+    };
+  }
+
+  /**
    * Rebuild aggregates after importing event history from a file. Returns the
    * events that were newly stored; events already held under the same id or
    * canonical scrap key are left as they were and omitted.
@@ -3045,6 +3160,7 @@ export class LocalEventStore {
     events: CollectionEvent[],
   ): Promise<CollectionEvent[]> {
     const stored = await this.addImportedEventBatch(events);
+    this.resumeEventKeysFill();
     await this.rebuildStatsAfterImport();
     return stored;
   }
@@ -3058,17 +3174,29 @@ export class LocalEventStore {
    * already sent what was shared there, and the file doesn't say which of the
    * rest was kept private, so none of it is sent from here. Events already
    * held keep their own upload state.
+   *
+   * `importSize` is how many events the whole import holds, when known. An
+   * import larger than the history already here leaves event_keys to the
+   * background fill, which takes about half the time off storing it.
    */
   async addImportedEventBatch(
     events: CollectionEvent[],
+    importSize = 0,
   ): Promise<CollectionEvent[]> {
     // Settle both backfills first so marking them stale below cannot start a
     // second rebuild while the import is still storing batches.
     await this.ensureSessionStatsBackfilled();
     await this.ensureAggregateDaysBackfilled();
+    this.importKeysChoice ??= this.leaveKeysToFill(importSize).catch(
+      (error) => {
+        this.resumeEventKeysFill();
+        throw error;
+      },
+    );
+    const skipKeys = await this.importKeysChoice;
     const stored = await this.addEvents(
       events.map((event) => ({ ...event, uploaded: true })),
-      { updateStats: false, keepHeld: true },
+      { updateStats: false, keepHeld: true, skipKeys },
     );
     if (stored.length > 0 && !this.importStatsStale) {
       // Persist the gap so the next start rebuilds if this import never finishes.
@@ -3077,6 +3205,56 @@ export class LocalEventStore {
       this.importStatsStale = true;
     }
     return stored;
+  }
+
+  /**
+   * Decides whether an import skips event_keys. Skipping restarts the fill
+   * over the whole history, so it is only worth it when most of that history
+   * is the import itself.
+   */
+  private async leaveKeysToFill(importSize: number): Promise<boolean> {
+    const held = await this.getGlobalStats();
+    const heldEvents = Object.values(held?.eventsByType ?? {}).reduce(
+      (sum, count) => sum + count,
+      0,
+    );
+    if (importSize <= heldEvents) return false;
+
+    this.eventKeysFillPaused = true;
+    await this.eventKeysBackfillPromise?.catch(() => {});
+    await this.restartEventKeysFill();
+    return true;
+  }
+
+  private async restartEventKeysFill(): Promise<void> {
+    this.eventKeysComplete = false;
+    await new Promise<void>((resolve, reject) => {
+      if (!this.db) {
+        reject(new Error("Database not initialized"));
+        return;
+      }
+      const transaction = this.db.transaction(
+        EVENT_KEYS_STORE_NAME,
+        "readwrite",
+      );
+      transaction.objectStore(EVENT_KEYS_STORE_NAME).put({
+        id: EVENT_KEYS_BACKFILL_ID,
+        state: "running",
+      } satisfies EventKeysBackfillState);
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
+    });
+  }
+
+  /** Lets the event_keys fill run again once an import has stored its events. */
+  private resumeEventKeysFill(): void {
+    this.importKeysChoice = null;
+    if (!this.eventKeysFillPaused) return;
+    this.eventKeysFillPaused = false;
+    this.ensureEventKeysBackfilled().catch((e) =>
+      console.error("[LocalEventStore] Filling event keys failed:", e),
+    );
   }
 
   /**
@@ -3089,9 +3267,12 @@ export class LocalEventStore {
       this.importStatsStale ||
       (await this.readBackfillState(STATS_BACKFILL_STATE_KEY)) === "running" ||
       (await this.readDaysBackfillState()) === "running";
-    if (!stale) return false;
-    await this.rebuildStatsAfterImport(onProgress);
-    return true;
+    try {
+      if (stale) await this.rebuildStatsAfterImport(onProgress);
+    } finally {
+      this.resumeEventKeysFill();
+    }
+    return stale;
   }
 
   /** Recompute every aggregate from the stored events after an import. */
@@ -3099,9 +3280,6 @@ export class LocalEventStore {
     onProgress?: StatsRebuildListener,
   ): Promise<void> {
     await this.rebuildSessionStats(onProgress);
-    await this.rebuildAggregateDays(onProgress);
-    await this.writeDaysBackfillState("complete");
-    this.daysBackfillComplete = true;
     await this.writeStatsBackfillState("complete");
     this.statsBackfillComplete = true;
     this.importStatsStale = false;
@@ -3119,9 +3297,6 @@ export class LocalEventStore {
     );
     if (stored.length === 0) return stored;
     await this.rebuildSessionStats();
-    await this.rebuildAggregateDays();
-    await this.writeDaysBackfillState("complete");
-    this.daysBackfillComplete = true;
     await this.writeStatsBackfillState("complete");
     this.statsBackfillComplete = true;
     return stored;
@@ -3187,19 +3362,14 @@ export class LocalEventStore {
   private static applyEventsToAggregate(
     agg: DomainStatsAggregate,
     events: CollectionEvent[],
-    sizes?: Map<CollectionEvent, number>,
+    sizeOf: (event: CollectionEvent) => number = serializedSize,
   ): void {
     agg.storageSizeBytes ??= 0;
 
     for (const evt of events) {
       const previousLastVisit = agg.lastVisit;
       agg.eventsByType[evt.type] = (agg.eventsByType[evt.type] ?? 0) + 1;
-      let size = sizes?.get(evt);
-      if (size === undefined) {
-        size = JSON.stringify(evt).length;
-        sizes?.set(evt, size);
-      }
-      agg.storageSizeBytes += size;
+      agg.storageSizeBytes += sizeOf(evt);
       if (agg.firstVisit === 0 || evt.ts < agg.firstVisit) {
         agg.firstVisit = evt.ts;
       }
@@ -3370,13 +3540,21 @@ export class LocalEventStore {
 
       // Global, domain and page stats all count the same event.
       const sizes = new Map<CollectionEvent, number>();
+      const sizeOf = (event: CollectionEvent) => {
+        let size = sizes.get(event);
+        if (size === undefined) {
+          size = serializedSize(event);
+          sizes.set(event, size);
+        }
+        return size;
+      };
       for (const [key, { domain, events }] of keyToEvents) {
         const getReq = statsStore.get(key);
         getReq.onsuccess = () => {
           const agg: DomainStatsAggregate =
             getReq.result ?? LocalEventStore.emptyAggregate(key, domain);
 
-          LocalEventStore.applyEventsToAggregate(agg, events, sizes);
+          LocalEventStore.applyEventsToAggregate(agg, events, sizeOf);
           const uniqueUrls = LocalEventStore.uniqueUrlsForEvents(events);
           if (uniqueUrls.length === 0) {
             statsStore.put(agg);
@@ -3496,7 +3674,8 @@ export class LocalEventStore {
       keysStore.clear();
       keysStore.put({
         id: EVENT_KEYS_BACKFILL_ID,
-        state: "complete",
+        // An import still storing batches without keys needs the fill after it.
+        state: this.eventKeysFillPaused ? "running" : "complete",
       } satisfies EventKeysBackfillState);
       const statsStore = transaction.objectStore(STATS_STORE_NAME);
       const aggregateUrlsStore = transaction.objectStore(
