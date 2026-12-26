@@ -1,0 +1,16 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "strict": true,
+    "skipLibCheck": true,
+    "typeRoots": ["../playwright/node_modules/@types"],
+    "types": ["bun", "node"],
+    "paths": { "@playhtml/common": ["../../packages/common/src/index.ts"] }
+  },
+  "include": ["src", "viewer"]
+}
