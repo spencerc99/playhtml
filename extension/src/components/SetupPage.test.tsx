@@ -339,6 +339,21 @@ describe("SetupPage", () => {
     }
   });
 
+  it("lets the macOS file picker select an export", async () => {
+    const { container, root } = await renderSetup();
+    try {
+      const accept = container
+        .querySelector('input[type="file"]')
+        ?.getAttribute("accept");
+      const file = await exportFile();
+      // macOS compares only what follows the last dot, so ".json.gz" matches nothing.
+      const lastExtension = file.name.slice(file.name.lastIndexOf("."));
+      expect(accept?.split(",")).toContain(lastExtension);
+    } finally {
+      cleanup(root, container);
+    }
+  });
+
   it("finishes setup from a file that carries sharing choices", async () => {
     vi.mocked(browser.runtime.sendMessage).mockResolvedValue({
       success: true,
