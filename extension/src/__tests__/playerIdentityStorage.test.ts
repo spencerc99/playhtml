@@ -9,6 +9,7 @@ import {
   getPlayerProfile,
   getPublicPlayerIdentity,
   getStoredPlayerIdentity,
+  forgetDiscoveredSites,
   recordDiscoveredSite,
 } from "../storage/playerIdentity";
 
@@ -117,6 +118,16 @@ describe("player identity storage", () => {
       "wikipedia.org",
     ]);
     expect(JSON.stringify(data.playerIdentity)).not.toContain("wikipedia.org");
+  });
+
+  it("forgets the discovered sites that match", async () => {
+    const data = setupStorage({
+      [DISCOVERED_SITES_STORAGE_KEY]: ["example.com", "bank.com"],
+    });
+
+    await forgetDiscoveredSites((domain) => domain === "bank.com");
+
+    expect(data[DISCOVERED_SITES_STORAGE_KEY]).toEqual(["example.com"]);
   });
 
   it("replaces unverifiable identities through storage owner", async () => {

@@ -47,6 +47,16 @@ export abstract class BaseCollector<T = unknown> {
    */
   protected drainPendingEvents(): void {}
   
+  /** Emit what is still debounced, so it counts as collected before a change. */
+  flushPending(): void {
+    if (this.enabled) this.drainPendingEvents();
+  }
+
+  /** The page is being left. Emit whatever closes this visit. */
+  leavePage(): void {
+    this.flushPending();
+  }
+
   /**
    * Enable this collector
    */

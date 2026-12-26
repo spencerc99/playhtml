@@ -17,6 +17,10 @@ import {
   type PublishedPieceSource,
   type PublishedSignature,
 } from "../../../shared/publishedCollage";
+import {
+  sanitizePublicFaviconUrl,
+  sanitizePublicUrl,
+} from "../../../worker/src/lib/publicUrl";
 import type { CropFraction } from "./collageGeometry";
 import type {
   CollagePiece,
@@ -74,13 +78,14 @@ export function publishedSource(scrap: ScrapSnapshot): PublishedPieceSource {
   const limits = PUBLISHED_COLLAGE_LIMITS;
   const source: PublishedPieceSource = {
     kind: scrap.kind,
-    // Only a web address becomes a link on the public page.
-    pageUrl: webUrl(scrap.pageUrl) ?? "",
+    // Only a web address becomes a link on the public page, and anyone with the
+    // link can read it, so only the parameters that name the page are kept.
+    pageUrl: webUrl(sanitizePublicUrl(scrap.pageUrl)) ?? "",
     pageTitle: clip(scrap.pageTitle ?? "", limits.maxPageTitleLength),
     domain: clip(scrap.domain ?? "", limits.maxDomainLength),
     ts: Number.isFinite(scrap.ts) && scrap.ts >= 0 ? scrap.ts : 0,
   };
-  const favicon = scrap.faviconUrl ? webUrl(scrap.faviconUrl) : null;
+  const favicon = webUrl(sanitizePublicFaviconUrl(scrap.faviconUrl));
   if (favicon) source.faviconUrl = favicon;
   const words =
     scrap.kind === "image"

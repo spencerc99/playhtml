@@ -23,19 +23,36 @@ export function createHistory(present: Arrangement): ArrangementHistory {
   return { past: [], present, future: [], runLabel: null };
 }
 
+/** Whether two values hold the same things, whatever order their fields are in. */
+function sameValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || typeof b !== "object" || !a || !b) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
+  return [...keys].every((key) => sameValue(left[key], right[key]));
+}
+
 /**
  * Records a new arrangement. Passing the same `runLabel` as the previous edit
  * replaces that step instead of adding one, which is what turns a continuous
- * drag into a single undo.
+ * drag into a single undo. An edit that changes nothing is not a step, and
+ * neither is a run that ends back where it began, such as a cancelled turn.
  */
 export function recordArrangement(
   history: ArrangementHistory,
   present: Arrangement,
   runLabel: string | null = null,
 ): ArrangementHistory {
-  if (present === history.present) return history;
+  if (sameValue(present, history.present)) return history;
 
   const continues = runLabel !== null && runLabel === history.runLabel;
+  const before = history.past.at(-1);
+  if (continues && before && sameValue(present, before)) {
+    const past = history.past.slice(0, -1);
+    return { past, present: before, future: [], runLabel: null };
+  }
   if (continues) {
     return { ...history, present, future: [], runLabel };
   }

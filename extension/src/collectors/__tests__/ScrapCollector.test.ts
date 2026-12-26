@@ -1248,6 +1248,68 @@ describe("ScrapCollector", () => {
     );
   });
 
+  it("reads a heading's words as they are shown on the page", () => {
+    const cases: [string, string][] = [
+      [
+        `<style>.css-1{color:red}</style><span>Garden notes</span>`,
+        "Garden notes",
+      ],
+      [`Build faster<br>ship more`, "Build faster ship more"],
+      [`<div>Spring</div><div>collection</div>`, "Spring collection"],
+      [`Docs<svg><title>Copy link icon</title></svg>`, "Docs"],
+      [
+        `Prices<span data-styles='{"display":"none"}'> (draft)</span>`,
+        "Prices",
+      ],
+    ];
+    const headings = cases.map(([markup]) => {
+      const heading = createHeading();
+      heading.innerHTML = markup;
+      return heading;
+    });
+
+    collector.enable();
+    showForCapture(headings);
+
+    expect(
+      emitted("heading").map((data) =>
+        data.kind === "heading" ? data.text : "",
+      ),
+    ).toEqual(cases.map(([, shown]) => shown));
+  });
+
+  it("reads an animated heading once, without its screen-reader twin", () => {
+    const heading = createHeading({ level: 1 });
+    const letters = [..."Hello"]
+      .map((letter) => `<span data-styles='{"display":"block"}'>${letter}</span>`)
+      .join("");
+    heading.innerHTML =
+      `<span aria-hidden="true">${letters}</span>` +
+      `<span data-styles='{"clip":"rect(0px, 0px, 0px, 0px)"}'>Hello</span>`;
+
+    collector.enable();
+    showForCapture([heading]);
+
+    const scraps = emitted("heading");
+    expect(scraps[0].kind === "heading" && scraps[0].text).toBe("Hello");
+  });
+
+  it("leaves alone a title the person is writing in an editor", () => {
+    const written = createHeading({ text: "My private diary" });
+    // jsdom has no editing, so it never reports an element as editable.
+    Object.defineProperty(written, "isContentEditable", { value: true });
+    const published = createHeading({ text: "The page's own title" });
+
+    collector.enable();
+    showForCapture([written, published]);
+
+    expect(
+      emitted("heading").map((data) =>
+        data.kind === "heading" ? data.text : "",
+      ),
+    ).toEqual(["The page's own title"]);
+  });
+
   it("skips empty, too-short, too-long, and invisible headings", () => {
     const empty = createHeading({ text: "   " });
     const tooShort = createHeading({ text: "a" });

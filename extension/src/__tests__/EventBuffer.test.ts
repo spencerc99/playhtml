@@ -82,6 +82,27 @@ describe("EventBuffer", () => {
     });
   });
 
+  it("sends events in the same turn when the page is left before the first store", async () => {
+    const buffer = new EventBuffer();
+    await buffer.addEvent(await buffer.createEvent("cursor", { event: "move" }));
+    await vi.advanceTimersByTimeAsync(300);
+    vi.mocked(browser.runtime.sendMessage).mockClear();
+
+    // An unloading page gets no more answers from the background.
+    vi.mocked(browser.runtime.sendMessage).mockReturnValue(new Promise(() => {}));
+    void buffer.flushBatch();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(browser.runtime.sendMessage).toHaveBeenCalledWith({
+      type: "STORE_EVENTS",
+      events: [
+        expect.objectContaining({
+          meta: expect.objectContaining({ pid: "test-participant-id" }),
+        }),
+      ],
+    });
+  });
+
   it("flushes queued events before asking the background to upload", async () => {
     const buffer = new EventBuffer();
 
@@ -95,6 +116,40 @@ describe("EventBuffer", () => {
     expect(browser.runtime.sendMessage).toHaveBeenNthCalledWith(2, {
       type: "FLUSH_PENDING_UPLOADS",
     });
+  });
+
+  it("stores an event kept local as already settled, so it is never uploaded", async () => {
+    const buffer = new EventBuffer();
+
+    await buffer.addEvent(testEvent("private"), { keepLocal: true });
+    await buffer.flushBatch();
+
+    expect(browser.runtime.sendMessage).toHaveBeenNthCalledWith(1, {
+      type: "STORE_EVENTS",
+      events: [expect.objectContaining({ id: "private", uploaded: true })],
+    });
+  });
+
+  it("sends unanswered events again after the page was frozen", async () => {
+    const buffer = new EventBuffer();
+    // A request cut off by the bfcache is never answered.
+    vi.mocked(browser.runtime.sendMessage).mockImplementationOnce(
+      () => new Promise(() => {}),
+    );
+    await buffer.addEvent(testEvent("cut-off"));
+    void buffer.flushBatch();
+    await vi.advanceTimersByTimeAsync(0);
+
+    buffer.reconnect();
+    await buffer.addEvent(testEvent("after"));
+    await vi.advanceTimersByTimeAsync(3_000);
+
+    const stored = vi
+      .mocked(browser.runtime.sendMessage)
+      .mock.calls.map(([message]) => message as { type: string; events?: { id: string }[] })
+      .filter((message) => message.type === "STORE_EVENTS")
+      .map((message) => message.events?.map((event) => event.id));
+    expect(stored).toEqual([["cut-off"], ["cut-off", "after"]]);
   });
 
   it("stores cursor click events without waiting for the storage timer", async () => {

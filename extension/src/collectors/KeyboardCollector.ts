@@ -10,11 +10,14 @@ import {
   LEGIBILITY_KEY,
   REDACTION_CHAR,
   parseLegibility,
+  redactSequencePII,
   redactWithLegibility,
 } from '../utils/keyboardRedaction';
+import { PasswordFieldMemory, isContactField, isSecretField } from '../utils/sensitiveFields';
 
 const PRIVACY_LEVEL_KEY = LEGIBILITY_KEY;
 const FILTER_SUBSTRINGS_KEY = 'collection_keyboard_filter_substrings';
+const MAX_PREFIX_LENGTH = 100;
 const DEBOUNCE_DELAY = 5000; // 5 seconds - longer to handle gaps between typing sessions
 
 /**
@@ -35,6 +38,8 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
   // Filter substrings (cached in memory)
   private filterSubstrings: string[] = [];
 
+  private passwordFields = new PasswordFieldMemory();
+
   // Currently focused input tracking (supports input, textarea, and contenteditable)
   private focusedInput: HTMLElement | null = null;
   private cachedPosition: { x: number; y: number } | null = null;
@@ -42,6 +47,12 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
   private cachedStyling: { w: number; h: number; br: number; bg: number; bs: number } | null = null;
   private cachedIsContentEditable: boolean = false;
   private initialText: string = '';
+  // The field the pending sequence was typed in, and whether it only keeps cadence
+  private sequenceInput: HTMLElement | null = null;
+  private cachedIsContactField: boolean = false;
+  // The end of what the field held before the pending sequence. Never recorded;
+  // it lets a word or address split across two sequences still be recognized.
+  private sequencePrefix: string = '';
 
   // Track last focused element to accumulate sequences across focus/blur cycles
   private lastElementKey: string | null = null; // selector + position identifier
@@ -53,6 +64,12 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
   private inputHandler?: (e: Event) => void;
   private beforeUnloadHandler?: (e: Event) => void;
   private storageChangedHandler?: Parameters<typeof browser.storage.onChanged.addListener>[0];
+
+  private compositionHandler?: (e: CompositionEvent) => void;
+
+  // Text an input method (Japanese, Chinese, accents, ...) is still composing.
+  // Every update carries all of it, so it replaces what the last one added.
+  private composing: string = '';
 
   // Typing sequence tracking
   private sequence: TypingAction[] = [];
@@ -88,20 +105,22 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
     };
     browser.storage.onChanged.addListener(this.storageChangedHandler);
 
+    this.passwordFields.start();
+
     // Set up focus handler
     this.focusHandler = (e: FocusEvent) => {
       const target = e.target as HTMLElement;
-
-      // Skip password inputs
-      if (target instanceof HTMLInputElement && target.type === 'password') {
-        return;
-      }
 
       // Track input, textarea, and contenteditable elements
       const isInput = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
       const isContentEditable = target.isContentEditable;
 
       if (!isInput && !isContentEditable) {
+        return;
+      }
+
+      // Skip passwords (also when shown as text), one-time codes, and card details
+      if (this.passwordFields.has(target) || isSecretField(target)) {
         return;
       }
 
@@ -139,7 +158,19 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
         return;
       }
 
+      // Some sites only turn a field into a password field once it has focus.
+      if (this.passwordFields.has(this.focusedInput)) {
+        this.discardSequence();
+        this.focusedInput = null;
+        return;
+      }
+
       this.handleInput(e as InputEvent);
+    };
+
+    this.compositionHandler = (e: CompositionEvent) => {
+      if (e.target !== this.focusedInput) return;
+      this.composing = e.type === 'compositionstart' ? e.data ?? '' : '';
     };
 
     // Set up beforeunload handler to flush pending typing on page navigation
@@ -154,6 +185,8 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
     document.addEventListener('blur', this.blurHandler, true);
     document.addEventListener('keydown', this.keydownHandler, true);
     document.addEventListener('input', this.inputHandler, true);
+    document.addEventListener('compositionstart', this.compositionHandler, true);
+    document.addEventListener('compositionend', this.compositionHandler, true);
     window.addEventListener('beforeunload', this.beforeUnloadHandler);
   }
 
@@ -179,6 +212,12 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
       this.inputHandler = undefined;
     }
 
+    if (this.compositionHandler) {
+      document.removeEventListener('compositionstart', this.compositionHandler, true);
+      document.removeEventListener('compositionend', this.compositionHandler, true);
+      this.compositionHandler = undefined;
+    }
+
     if (this.beforeUnloadHandler) {
       window.removeEventListener('beforeunload', this.beforeUnloadHandler);
       this.beforeUnloadHandler = undefined;
@@ -200,8 +239,12 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
       this.flushTypingEvent();
     }
 
+    this.passwordFields.stop();
+
     // Reset state
     this.focusedInput = null;
+    this.sequenceInput = null;
+    this.cachedIsContactField = false;
     this.cachedPosition = null;
     this.cachedSelector = null;
     this.cachedStyling = null;
@@ -210,6 +253,10 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
     this.sequence = [];
     this.textBefore = '';
     this.lastKeydown = null;
+  }
+
+  protected drainPendingEvents(): void {
+    if (this.sequence.length > 0) this.flushTypingEvent();
   }
 
   /**
@@ -298,6 +345,7 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
     this.textBefore = this.initialText;
     this.cachedPosition = position;
     this.cachedSelector = selector;
+    this.cachedIsContactField = isContactField(input);
     this.cachedIsContentEditable = input.isContentEditable && !(input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement);
 
     // Cache input styling
@@ -363,6 +411,7 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
       inputType === 'insertLink' ||
       inputType === 'insertHorizontalRule'
     ) {
+      this.textBefore = this.getElementText(this.focusedInput);
       return;
     }
 
@@ -372,6 +421,7 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
       inputType === 'insertFromDrop' ||
       inputType === 'insertFromPasteAsQuotation'
     ) {
+      this.textBefore = this.getElementText(this.focusedInput);
       return;
     }
 
@@ -410,11 +460,23 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
       return;
     }
 
-    // Handle regular text insertion (insertText, insertCompositionText)
+    // Handle text from an input method. Safari ends by deleting the composition
+    // and inserting the result (deleteCompositionText, insertFromComposition).
     if (
-      (inputType === 'insertText' || inputType === 'insertCompositionText') &&
-      data
+      inputType === 'insertCompositionText' ||
+      inputType === 'deleteCompositionText' ||
+      inputType === 'insertFromComposition'
     ) {
+      this.replaceComposition(data ?? '');
+      if (inputType === 'insertFromComposition') this.composing = '';
+      this.textBefore = this.getElementText(this.focusedInput);
+      this.lastKeydown = null;
+      this.resetDebounce();
+      return;
+    }
+
+    // Handle regular text insertion
+    if (inputType === 'insertText' && data) {
       this.addTypeAction(data);
       this.textBefore = this.getElementText(this.focusedInput);
       this.lastKeydown = null;
@@ -446,6 +508,11 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
     }
 
     this.debounceTimer = window.setTimeout(() => {
+      // Wait for the input method: its next update repeats this text.
+      if (this.composing && this.focusedInput) {
+        this.resetDebounce();
+        return;
+      }
       if (this.sequence.length > 0) {
         this.flushTypingEvent();
       }
@@ -453,14 +520,27 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
     }, DEBOUNCE_DELAY);
   }
 
+  /** Swap the text being composed for its latest version. */
+  private replaceComposition(text: string): void {
+    const last = this.sequence[this.sequence.length - 1];
+    if (this.composing && last?.action === 'type' && last.text?.endsWith(this.composing)) {
+      last.text = last.text.slice(0, -this.composing.length);
+      if (!last.text && !text) this.sequence.pop();
+    }
+    if (text) this.addTypeAction(text);
+    this.composing = text;
+  }
+
   /**
    * Add a type action to the sequence (with grouping)
    */
   private addTypeAction(char: string): void {
     const now = Date.now();
+    this.sequenceInput = this.focusedInput;
     
     if (this.firstActionTime === 0) {
       this.firstActionTime = now;
+      this.sequencePrefix = this.textBefore.slice(-MAX_PREFIX_LENGTH);
     }
 
     // Check if last action is also type - group them
@@ -484,9 +564,11 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
    */
   private addBackspaceAction(deletedCount: number): void {
     const now = Date.now();
+    this.sequenceInput = this.focusedInput;
     
     if (this.firstActionTime === 0) {
       this.firstActionTime = now;
+      this.sequencePrefix = this.textBefore.slice(-MAX_PREFIX_LENGTH);
     }
 
     // Check if last action is also backspace - group them
@@ -505,6 +587,14 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
     }
   }
 
+  private discardSequence(): void {
+    this.sequence = [];
+    this.firstActionTime = 0;
+    this.sequenceInput = null;
+    this.sequencePrefix = '';
+    this.composing = '';
+  }
+
   /**
    * Flush pending typing event
    */
@@ -513,53 +603,40 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
       return;
     }
 
+    // The field became a password field after this was typed in it.
+    if (this.sequenceInput && this.passwordFields.has(this.sequenceInput)) {
+      this.discardSequence();
+      return;
+    }
+
     // Discard events that only contain backspace actions (no actual typing)
     const hasTyping = this.sequence.some(action => action.action === 'type');
     if (!hasTyping) {
       // Only backspaces, no typing - discard this event
-      this.sequence = [];
-      this.firstActionTime = 0;
+      this.discardSequence();
       return;
     }
 
-    // Check if the full typed text contains any filter substrings
-    const fullText = this.sequence.reduce((text, action) => {
-      if (action.action === 'type' && action.text) {
-        return text + action.text;
-      } else if (action.action === 'backspace' && action.deletedCount) {
-        return text.slice(0, -action.deletedCount);
-      }
-      return text;
-    }, '').toLowerCase(); // Case-insensitive matching
-
-    const containsFilteredSubstring = this.filterSubstrings.some(substring =>
-      fullText.includes(substring.toLowerCase())
+    // Null when a filtered word showed up at any point, even if deleted again
+    const safeTexts = redactSequencePII(
+      this.sequence,
+      this.filterSubstrings,
+      this.sequencePrefix,
     );
-
-    let sequence = null;
-
-    if (containsFilteredSubstring) {
-      // Redact entire sequence if it contains a filtered substring
-      sequence = this.sequence.map(action => {
-        const redacted: TypingAction = { ...action };
-        if (action.text) {
-          redacted.text = REDACTION_CHAR.repeat(action.text.length);
-        }
-        return redacted;
-      });
-    } else {
-      sequence = this.sequence.map((action, idx) => {
-        const redacted: TypingAction = { ...action };
-        if (action.text) {
-          redacted.text = redactWithLegibility(
-            action.text,
-            this.legibilityPct,
-            this.redactionSeed + idx,
-          );
-        }
-        return redacted;
-      });
-    }
+    const legibility = this.cachedIsContactField ? 0 : this.legibilityPct;
+    const sequence = this.sequence.map((action, idx) => {
+      const redacted: TypingAction = { ...action };
+      if (action.text) {
+        redacted.text = safeTexts
+          ? redactWithLegibility(
+              safeTexts[idx] ?? '',
+              legibility,
+              this.redactionSeed + idx,
+            )
+          : REDACTION_CHAR.repeat(action.text.length);
+      }
+      return redacted;
+    });
 
     const typeData: KeyboardEventData = {
       x: this.cachedPosition.x,
@@ -578,8 +655,7 @@ export class KeyboardCollector extends BaseCollector<KeyboardEventData> {
     }
 
     // Reset sequence and element tracking
-    this.sequence = [];
-    this.firstActionTime = 0;
+    this.discardSequence();
     if (!this.focusedInput) {
       this.lastElementKey = null;
       this.cachedPosition = null;

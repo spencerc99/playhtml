@@ -13,6 +13,7 @@ import {
   type WalkingRecordTracePoint,
   type WalkingRecordTraceTarget,
 } from "../storage/LocalEventStore";
+import { hourBucketsForSessions } from "../storage/screenTimeSessions";
 import { risoInkColor } from "../utils/risoInk";
 import { calculateCursorDistance } from "../utils/cursorDistance";
 import { extractDomain, normalizeUrl } from "../utils/urlNormalization";
@@ -111,7 +112,8 @@ export interface Departure {
 
 export interface SettledPlace {
   site: string;
-  href: string;
+  /** Absent for local files, which a page may not link to. */
+  href?: string;
   faviconUrl?: string;
   activeTime: string;
   evidence: string;
@@ -415,6 +417,21 @@ function sessionsByDomain(
   }
 
   return grouped;
+}
+
+/**
+ * Where a site's name links: the address last visited there, so a site keeps
+ * its port, plain http, or "www." when it needs them. An imported visit may
+ * hold an address that is not a full URL, which has nowhere to link.
+ */
+function siteHref(sessions: ScreenTimeSession[]): string | undefined {
+  const latest = sessions.reduce((a, b) => (b.focusTs > a.focusTs ? b : a));
+  try {
+    const { protocol, origin } = new URL(latest.url);
+    return protocol === "https:" || protocol === "http:" ? origin : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function faviconsByDomain(events: CollectionEvent[]): Map<string, string> {
@@ -763,7 +780,7 @@ function buildSettledPlaces(
       return [
         {
           site: group.domain,
-          href: `https://${group.domain}`,
+          href: siteHref(group.sessions),
           activeTime: `${formatCompactDuration(activeTimeMs)} active`,
           evidence: `${returnEvidence} · visited ${uniquePages} page${uniquePages === 1 ? "" : "s"}`,
           score,
@@ -793,14 +810,6 @@ function cursorMovementByUrl(events: CollectionEvent[]): Map<string, number[]> {
   return movementByUrl;
 }
 
-function hourBuckets(sessions: ScreenTimeSession[]): number[] {
-  const buckets = new Array<number>(24).fill(0);
-  for (const session of sessions) {
-    buckets[new Date(session.focusTs).getHours()] += session.durationMs;
-  }
-  return buckets;
-}
-
 function deriveBrowsingPortrait({
   events,
   sessions,
@@ -821,7 +830,7 @@ function deriveBrowsingPortrait({
     cursorDistancePx:
       measuredCursorDistance ?? calculateCursorDistance(events),
     pageCount: uniquePages.size,
-    hourBuckets: hourBuckets(sessions),
+    hourBuckets: hourBucketsForSessions(sessions),
   };
 }
 
@@ -1005,7 +1014,7 @@ function buildTimeSpent(
       percentage: (row.totalMs / Math.max(totalMs, 1)) * 100,
       hue: paletteColorForIndex(index),
       note: "",
-      href: `https://${row.domain}`,
+      href: siteHref(row.sessions),
     }),
   );
   if (remainingMs > 0) {

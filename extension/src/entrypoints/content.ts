@@ -32,6 +32,7 @@ import {
 import {
   collectionModeStorageKey,
   normalizeCollectionMode,
+  settleCollectionModes,
 } from "../collectors/modes";
 import { VERBOSE } from "../config";
 import { getFaviconUrl, getPageTitle } from "../utils/pageMetadata";
@@ -53,18 +54,6 @@ import { watchInstallationContent } from "./content/installationContent";
 import { MILESTONE_TOASTS_ENABLED_KEY } from "../milestones/state";
 import { getSiteLevel, watchSiteLevel } from "../storage/siteSettings";
 import { createLiveCursorClient } from "../features/liveCursorClient";
-
-// Scraps are local-only, so normalize any unsupported stored mode before the
-// collector starts.
-async function ensureScrapCollectionMode(): Promise<void> {
-  const key = collectionModeStorageKey("element");
-  const result = await browser.storage.local.get(key);
-  const stored = result[key];
-  const normalized = normalizeCollectionMode("element", stored);
-  if (stored !== normalized) {
-    await browser.storage.local.set({ [key]: normalized });
-  }
-}
 
 export default defineContentScript({
   matches: ["<all_urls>"],
@@ -1392,7 +1381,9 @@ export default defineContentScript({
         collectorManager.registerCollector(keyboardCollector);
 
         if (await isFeatureEnabled("SCRAPS")) {
-          await ensureScrapCollectionMode();
+          // Scraps are local-only, so an unsupported saved mode is replaced
+          // before the collector starts.
+          await settleCollectionModes(["element"]);
           const scrapCollector = new ScrapCollector();
           collectorManager.registerCollector(scrapCollector);
           watchScrapsDebugOverlay(scrapCollector);
@@ -1400,11 +1391,9 @@ export default defineContentScript({
 
         // A site the person turned off starts nothing, so check before init.
         const manager = collectorManager;
-        await manager.setSiteOff(
-          (await getSiteLevel(window.location.hostname)) === "off",
-        );
+        await manager.setSiteLevel(await getSiteLevel(window.location.hostname));
         watchSiteLevel(window.location.hostname, (level) => {
-          void manager.setSiteOff(level === "off").catch(console.error);
+          void manager.setSiteLevel(level).catch(console.error);
         });
 
         // Initialize manager (loads saved enabled state)
@@ -1416,9 +1405,21 @@ export default defineContentScript({
         }
 
         // Best-effort final flush; browsers may not wait for async unload work.
+        // beforeunload also fires for download and mail links and when the
+        // person chooses to stay, so only pagehide stops collecting. A page
+        // that comes back from the bfcache starts again with current settings.
         window.addEventListener("beforeunload", () => {
-          void collectorManager?.stopAll().catch(console.error);
-        }, { once: true });
+          void manager.flushAll().catch(console.error);
+        });
+        window.addEventListener("pagehide", () => {
+          void manager.stopAll().catch(console.error);
+        });
+        window.addEventListener("pageshow", (event: PageTransitionEvent) => {
+          if (!event.persisted) return;
+          void getSiteLevel(window.location.hostname)
+            .then((level) => manager.resume(level))
+            .catch(console.error);
+        });
         if (VERBOSE) {
           console.log(
             "[Collections] Collector manager initialized successfully",
@@ -1466,11 +1467,10 @@ export default defineContentScript({
     // pageshow with event.persisted === true means the page was restored from
     // the bfcache with its script state intact but its resources released on
     // pagehide; re-establish the collaborative features so the resumed page
-    // isn't left with dead collaboration. teardown is idempotent, so a
-    // beforeunload+pagehide pair before a real unload is harmless.
+    // isn't left with dead collaboration. beforeunload is not used: it also
+    // fires for download and mail links, where the page stays.
     const teardownExtension = () => extensionInstance?.teardown();
     window.addEventListener("pagehide", teardownExtension);
-    window.addEventListener("beforeunload", teardownExtension);
     window.addEventListener("pageshow", (event: PageTransitionEvent) => {
       if (event.persisted) {
         void extensionInstance?.reinitCollaboration();
@@ -1674,11 +1674,7 @@ export default defineContentScript({
             // Only collectors registered on this page can change mode here.
             if (!collectorManager.getCollector(type)) continue;
             const mode = normalizeCollectionMode(type, changes[key]?.newValue);
-            if (mode === "off") {
-              collectorManager.disableCollector(type).catch(console.error);
-            } else {
-              collectorManager.enableCollector(type).catch(console.error);
-            }
+            collectorManager.setMode(type, mode).catch(console.error);
           }
         });
       } catch (e) {

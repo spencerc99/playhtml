@@ -1,82 +1,18 @@
 // ABOUTME: Shared utilities for exporting page and domain portrait images
-// ABOUTME: Handles compositing page screenshots with trails SVG, and html2canvas capture
+// ABOUTME: Saves screenshots of a page with its trails, and handles html2canvas capture
+
+import { localDayKey } from "@movement/utils/timeOfDay";
 
 /**
- * Render an SVG element to ImageBitmap at given dimensions.
+ * Saves a screenshot of the tab as it is. The trails and the portrait card are
+ * already on it, at the screen's full resolution.
  */
-export async function svgToImageBitmap(
-  svgEl: SVGSVGElement,
-  width: number,
-  height: number,
-): Promise<ImageBitmap> {
-  // Clone SVG and set explicit dimensions so it renders correctly as a standalone image
-  // (percentage width/height are unresolvable outside the DOM)
-  const clone = svgEl.cloneNode(true) as SVGSVGElement;
-  clone.setAttribute("width", String(width));
-  clone.setAttribute("height", String(height));
-  if (!clone.getAttribute("viewBox")) {
-    clone.setAttribute("viewBox", `0 0 ${width} ${height}`);
-  }
-
-  const serialized = new XMLSerializer().serializeToString(clone);
-  const blob = new Blob([serialized], { type: "image/svg+xml" });
-  const url = URL.createObjectURL(blob);
-  try {
-    const img = new Image();
-    await new Promise<void>((resolve, reject) => {
-      img.onload = () => resolve();
-      img.onerror = reject;
-      img.src = url;
-    });
-    return await createImageBitmap(img);
-  } finally {
-    URL.revokeObjectURL(url);
-  }
-}
-
-/**
- * Composite page PNG data URL + trails SVG element → download as PNG.
- */
-export async function compositePagePortrait(
-  pagePngDataUrl: string,
-  trailsSvgEl: SVGSVGElement,
-  filename: string,
-): Promise<void> {
-  const canvas = document.createElement("canvas");
-  canvas.width = window.innerWidth;
-  canvas.height = window.innerHeight;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("Could not get 2D context");
-
-  // Draw page screenshot
-  const pageImg = new Image();
-  await new Promise<void>((resolve, reject) => {
-    pageImg.onload = () => resolve();
-    pageImg.onerror = reject;
-    pageImg.src = pagePngDataUrl;
-  });
-  ctx.drawImage(pageImg, 0, 0, canvas.width, canvas.height);
-
-  // Draw trails on top
-  const trailsBitmap = await svgToImageBitmap(
-    trailsSvgEl,
-    canvas.width,
-    canvas.height,
-  );
-  ctx.drawImage(trailsBitmap, 0, 0);
-  trailsBitmap.close();
-
-  // Download
-  const blob = await new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob((result) => {
-      if (result) {
-        resolve(result);
-      } else {
-        reject(new Error("Could not encode portrait image"));
-      }
-    }, "image/png");
-  });
-  triggerDownload(blob, filename);
+export function savePagePortrait(pngDataUrl: string, filename: string): void {
+  // Decoded by hand: a page's content security policy can refuse a fetch of
+  // the data URL.
+  const bytes = atob(pngDataUrl.slice(pngDataUrl.indexOf(",") + 1));
+  const png = Uint8Array.from(bytes, (byte) => byte.charCodeAt(0));
+  triggerDownload(new Blob([png], { type: "image/png" }), filename);
 }
 
 /**
@@ -112,7 +48,7 @@ export function triggerDownload(blob: Blob, filename: string): void {
  * Filename for page portrait exports.
  */
 export function pagePortraitFilename(domain: string): string {
-  const date = new Date().toISOString().slice(0, 10);
+  const date = localDayKey(Date.now());
   return `we-were-online-${domain}-${date}.png`;
 }
 
@@ -120,6 +56,6 @@ export function pagePortraitFilename(domain: string): string {
  * Filename for domain portrait exports.
  */
 export function domainPortraitFilename(domain: string): string {
-  const date = new Date().toISOString().slice(0, 10);
+  const date = localDayKey(Date.now());
   return `we-were-online-${domain}-portrait-${date}.png`;
 }

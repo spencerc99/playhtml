@@ -9,6 +9,17 @@ on:
     paths:
       - ".github/workflows/extension-worker-deploy.yml"
       - "extension/worker/**"
+      # Extension files the Worker imports.
+      - "extension/shared/**"
+      - "extension/src/utils/accessRequest.ts"
+      - "extension/src/utils/featureAccessRequest.ts"
+      - "extension/src/utils/keyboardRedaction.ts"
+      - "extension/src/utils/pageEventUrls.ts"
+      - "extension/src/utils/participantColorRequest.ts"
+      - "extension/src/utils/recentEventsRequest.ts"
+      - "extension/src/utils/restoreRequest.ts"
+      - "extension/src/utils/secretNames.ts"
+      - "extension/src/utils/siteDeleteRequest.ts"
       - "packages/extension-types/**"
       - "bun.lock"
       - "package.json"

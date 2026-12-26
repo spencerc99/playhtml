@@ -355,7 +355,7 @@ try {
   assert.equal(await identityId(), oldYou.public.publicKey);
   await importAgain();
   await expect(importButton).toBeVisible();
-  await expect(inUse.getByRole("radiogroup")).toHaveCount(0);
+  await expect(inUse.locator(".transfer-card__who")).toHaveCount(0);
 
   // Sharing is on in this browser, but history from another one stays put.
   assert.equal(

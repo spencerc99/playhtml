@@ -310,6 +310,25 @@ describe("publishedSource", () => {
     expect(source).not.toHaveProperty("position");
   });
 
+  it("leaves the private part of a page's address out", () => {
+    const source = publishedSource(
+      scrap({
+        pageUrl:
+          "https://me:pw@example.test/doc/7?token=abc&utm_source=mail#draft",
+        faviconUrl: "https://example.test/icon.png?v=3&session=abc",
+      }),
+    );
+    expect(source.pageUrl).toBe("https://example.test/doc/7");
+    expect(source.faviconUrl).toBe("https://example.test/icon.png?v=3");
+  });
+
+  it("keeps the part of an address that names the page", () => {
+    const page = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+    expect(
+      publishedSource(scrap({ pageUrl: `${page}&t=42s&si=abc` })).pageUrl,
+    ).toBe(page);
+  });
+
   it("clips an overlong page title", () => {
     const source = publishedSource(scrap({ pageTitle: "t".repeat(900) }));
     expect(source.pageTitle).toHaveLength(

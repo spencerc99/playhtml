@@ -85,6 +85,11 @@ function openDatabase(): Promise<IDBDatabase> {
         db.close();
         opening = null;
       };
+      // The browser closes the database itself after a storage failure such as a
+      // full disk; the next use opens it again.
+      db.onclose = () => {
+        opening = null;
+      };
       resolve(db);
     };
     request.onerror = () => {
@@ -448,5 +453,149 @@ export async function readImageCopy(
     )) as BlobRow | undefined;
     if (!copy || !row) return undefined;
     return { copy, blob: row.blob };
+  });
+}
+
+/** Image URLs whose scraps were deleted, waiting for their copies to be dropped. */
+const DELETED_SOURCES_KEY = "deleted-sources";
+
+async function updateSourceList(
+  key: string,
+  change: (srcs: Set<string>) => void,
+): Promise<string[]> {
+  return transact([META], "readwrite", async (transaction) => {
+    const meta = transaction.objectStore(META);
+    const row = (await requestResult(meta.get(key))) as MetaRow | undefined;
+    const srcs = new Set(
+      Array.isArray(row?.value) ? (row.value as string[]) : [],
+    );
+    change(srcs);
+    const value = [...srcs];
+    meta.put({ key, value } satisfies MetaRow);
+    return value;
+  });
+}
+
+/**
+ * Remembers image URLs whose scraps were deleted, so their copies are dropped
+ * even if the browser stops before the background gets to it.
+ */
+export async function noteDeletedSources(
+  srcs: readonly string[],
+): Promise<void> {
+  if (srcs.length === 0) return;
+  await updateSourceList(DELETED_SOURCES_KEY, (noted) => {
+    for (const src of srcs) noted.add(src);
+  });
+}
+
+export async function listDeletedSources(): Promise<string[]> {
+  const noted = await readImageCopyMeta(DELETED_SOURCES_KEY);
+  return Array.isArray(noted) ? (noted as string[]) : [];
+}
+
+/** Stops waiting on URLs that are settled: dropped, or in use by a scrap again. */
+export async function settleDeletedSources(
+  srcs: readonly string[],
+): Promise<void> {
+  if (srcs.length === 0) return;
+  await updateSourceList(DELETED_SOURCES_KEY, (noted) => {
+    for (const src of srcs) noted.delete(src);
+  });
+}
+
+/** Image URLs of newly collected scraps whose copies have not been tried yet. */
+const WAITING_SOURCES_KEY = "waiting-sources";
+/** Past this many the oldest are let go, so a huge import cannot grow the list without end. */
+const MAX_WAITING_SOURCES = 5_000;
+
+/**
+ * Remembers image URLs that still need a copy, so one the browser stopped
+ * before copying is picked up again later.
+ */
+export async function noteWaitingSources(
+  srcs: readonly string[],
+): Promise<void> {
+  if (srcs.length === 0) return;
+  await updateSourceList(WAITING_SOURCES_KEY, (waiting) => {
+    for (const src of srcs) waiting.add(src);
+    for (const oldest of waiting) {
+      if (waiting.size <= MAX_WAITING_SOURCES) break;
+      waiting.delete(oldest);
+    }
+  });
+}
+
+export async function listWaitingSources(): Promise<string[]> {
+  const waiting = await readImageCopyMeta(WAITING_SOURCES_KEY);
+  return Array.isArray(waiting) ? (waiting as string[]) : [];
+}
+
+/** Stops waiting on URLs whose copy was made, or tried and failed. */
+export async function settleWaitingSources(
+  srcs: readonly string[],
+): Promise<void> {
+  if (srcs.length === 0) return;
+  await updateSourceList(WAITING_SOURCES_KEY, (waiting) => {
+    for (const src of srcs) waiting.delete(src);
+  });
+}
+
+/**
+ * Drops the copies of these image URLs, bytes and preview included, and
+ * returns the URLs dropped. One a saved collage still holds is left alone, and
+ * bytes another URL shares stay for that one.
+ */
+export async function dropImageSources(
+  srcs: readonly string[],
+): Promise<string[]> {
+  if (srcs.length === 0) return [];
+  return transact(
+    [COPIES, BLOBS, SOURCES, PINS, PREVIEWS],
+    "readwrite",
+    async (transaction) => {
+      const pinned = pinnedSources(
+        (await requestResult(
+          transaction.objectStore(PINS).getAll(),
+        )) as CollagePin[],
+      );
+      const sources = transaction.objectStore(SOURCES);
+      const byHash = sources.index(SOURCES_BY_HASH);
+      const dropped: string[] = [];
+      for (const src of new Set(srcs)) {
+        if (pinned.has(src)) continue;
+        dropped.push(src);
+        const row = (await requestResult(sources.get(src))) as
+          | SourceRow
+          | undefined;
+        if (!row) continue;
+        sources.delete(src);
+        if ((await requestResult(byHash.count(row.hash))) > 0) continue;
+        transaction.objectStore(COPIES).delete(row.hash);
+        transaction.objectStore(BLOBS).delete(row.hash);
+        transaction.objectStore(PREVIEWS).delete(row.hash);
+      }
+      return dropped;
+    },
+  );
+}
+
+/** Every image URL whose copy was stored before the given time. */
+export async function listImageSourcesStoredBefore(
+  before: number,
+): Promise<string[]> {
+  return transact([COPIES, SOURCES], "readonly", async (transaction) => {
+    const [copies, sources] = await Promise.all([
+      requestResult(transaction.objectStore(COPIES).getAll()) as Promise<
+        ImageCopy[]
+      >,
+      requestResult(transaction.objectStore(SOURCES).getAll()) as Promise<
+        SourceRow[]
+      >,
+    ]);
+    const old = new Set(
+      copies.filter((copy) => copy.storedAt < before).map((copy) => copy.hash),
+    );
+    return sources.filter((row) => old.has(row.hash)).map((row) => row.src);
   });
 }

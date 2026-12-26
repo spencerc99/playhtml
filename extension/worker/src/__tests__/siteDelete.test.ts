@@ -81,6 +81,18 @@ describe("delete-site request signatures", () => {
     ).toBe(false);
   });
 
+  it("accepts a site with an underscore in its name", async () => {
+    const me = await makeIdentity();
+    expect(
+      parseSiteDeleteRequest({
+        pid: me.pid,
+        host: "my_app.example.com",
+        signedAt: NOW,
+        signature: "a".repeat(128),
+      })?.host,
+    ).toBe("my_app.example.com");
+  });
+
   it("rejects hosts that are not normalized sites", async () => {
     const me = await makeIdentity();
     for (const host of [
@@ -89,7 +101,6 @@ describe("delete-site request signatures", () => {
       "Chase.com",
       "%.com",
       "chase.com/x",
-      "a_b.com",
     ]) {
       expect(
         parseSiteDeleteRequest({

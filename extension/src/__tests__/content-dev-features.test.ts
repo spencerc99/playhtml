@@ -41,9 +41,11 @@ vi.mock("webextension-polyfill", () => ({
 vi.mock("../collectors/CollectorManager", () => ({
   CollectorManager: class {
     registerCollector = vi.fn();
-    setSiteOff = vi.fn().mockResolvedValue(undefined);
+    setSiteLevel = vi.fn().mockResolvedValue(undefined);
     init = collectorInit;
-    stopAll = vi.fn();
+    stopAll = vi.fn().mockResolvedValue(undefined);
+    flushAll = vi.fn().mockResolvedValue(undefined);
+    resume = vi.fn().mockResolvedValue(undefined);
     pauseAll = vi.fn();
     resumeAll = vi.fn();
     getCollectorStatuses = vi.fn(() => []);

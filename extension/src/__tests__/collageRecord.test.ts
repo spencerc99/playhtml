@@ -19,6 +19,7 @@ import {
   parseCollagePiece,
   setPieceLocked,
   parseCollageRecord,
+  sameArrangement,
   summarizeCollage,
   type CollagePiece,
   type CollageRecord,
@@ -562,5 +563,32 @@ describe("detaching a stored preview", () => {
   it("leaves an undrawn preview as it is", async () => {
     const undrawn = { drawn: false as const, reason: "not drawn yet" };
     expect(await detachPreview(undrawn)).toBe(undrawn);
+  });
+});
+
+describe("sameArrangement", () => {
+  it("ignores dates, the link, and the order a piece's fields were set in", () => {
+    const { x, ...rest } = piece({ letteringWidth: 90 });
+    const mine = record([{ ...rest, x }]);
+    const stored = {
+      ...record([piece({ letteringWidth: 90 })]),
+      updatedAt: 9_000,
+      publication: {
+        id: "one",
+        deleteToken: "token",
+        sharedAt: 7_000,
+        url: "https://viewer.test/one",
+      },
+    };
+    expect(sameArrangement(mine, stored)).toBe(true);
+  });
+
+  it("tells apart a moved piece, a new title and new paper", () => {
+    const mine = record([piece()]);
+    expect(sameArrangement(mine, record([piece({ x: 11 })]))).toBe(false);
+    expect(sameArrangement(mine, { ...mine, title: "Another" })).toBe(false);
+    expect(
+      sameArrangement(mine, { ...mine, paper: { ...mine.paper, grain: true } }),
+    ).toBe(false);
   });
 });

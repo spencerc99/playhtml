@@ -61,6 +61,20 @@ function isScrapsResponse(
   );
 }
 
+async function fetchScrapsPage(
+  limit: number,
+  cursor?: ScrapsResponse["nextCursor"],
+): Promise<ScrapsResponse> {
+  const response = (await browser.runtime.sendMessage({
+    type: "GET_SCRAPS",
+    options: { limit, ...(cursor ? { cursor } : {}) },
+  })) as ScrapsResponse;
+  if (!isScrapsResponse(response)) {
+    throw new Error("GET_SCRAPS returned an invalid response");
+  }
+  return response;
+}
+
 const centeredMessageStyle: React.CSSProperties = {
   position: "absolute",
   inset: 0,
@@ -89,7 +103,7 @@ export function ScrapsPage() {
   const [revision, setRevision] = useState(0);
   /**
    * True once the archive has been gathered. Scraps collected in another tab
-   * gather it again, and the page keeps showing what it has meanwhile: taking
+   * list it again, and the page keeps showing what it has meanwhile: taking
    * the studio down for the reload would reopen it on the collage it was
    * first opened with, which looked like every newer piece had vanished.
    */
@@ -101,6 +115,13 @@ export function ScrapsPage() {
   const [studioSession, setStudioSession] = useState(0);
   const [savedRevision, setSavedRevision] = useState(0);
   const requestGeneration = useRef(0);
+  /** Scraps deleted here, so a list read before the deletion cannot bring them back. */
+  const deletedIdsRef = useRef(new Set<string>());
+  /** Whether the shown archive is being listed again, and whether to go once more after. */
+  const refreshRef = useRef<{ running: boolean; again: boolean }>({
+    running: false,
+    again: false,
+  });
   const items = useMemo(
     () =>
       groupPhotoEncounters(records)
@@ -128,11 +149,13 @@ export function ScrapsPage() {
       const response = (await browser.runtime.sendMessage({
         type: "DELETE_SCRAPS",
         ids,
-      })) as { deleted?: number; error?: string } | undefined;
+      })) as { deleted?: number; ids?: string[]; error?: string } | undefined;
       if (!response || response.error || typeof response.deleted !== "number") {
         throw new Error(response?.error ?? "DELETE_SCRAPS returned no response");
       }
-      const removed = new Set(ids);
+      // Encounters kept since this page last listed the scraps went too.
+      const removed = new Set([...ids, ...(response.ids ?? [])]);
+      for (const id of removed) deletedIdsRef.current.add(id);
       setRecords((current) =>
         current.filter((record) => !removed.has(record.id)),
       );
@@ -410,7 +433,61 @@ export function ScrapsPage() {
     };
   }, []);
 
+  const mountedRef = useRef(true);
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  /**
+   * Lists an archive that is already showing again, swapping it in only once
+   * all of it has arrived. Showing the first page meanwhile would shrink a
+   * large archive under whoever is scrolled into it.
+   */
+  const refreshArchive = useCallback(async () => {
+    const refresh = refreshRef.current;
+    if (refresh.running) {
+      refresh.again = true;
+      return;
+    }
+    refresh.running = true;
+    try {
+      do {
+        refresh.again = false;
+        const fresh: ScrapRecord[] = [];
+        let cursor: ScrapsResponse["nextCursor"] = null;
+        do {
+          const page = await fetchScrapsPage(HISTORY_PAGE_SIZE, cursor);
+          fresh.push(...page.scraps);
+          cursor = page.nextCursor;
+        } while (cursor && mountedRef.current);
+        if (!mountedRef.current) return;
+        // Anything the first load was still gathering is in this list.
+        requestGeneration.current += 1;
+        setRecords(
+          fresh.filter((record) => !deletedIdsRef.current.has(record.id)),
+        );
+        setNextCursor(null);
+        setHistoryError(null);
+      } while (refresh.again);
+    } catch (refreshError) {
+      // What is showing stays; the next change lists the scraps again.
+      console.error("Failed to refresh internet scraps:", refreshError);
+    } finally {
+      refresh.running = false;
+    }
+  }, []);
+
+  const gatheredRef = useRef(false);
+  gatheredRef.current = gathered;
+
+  useEffect(() => {
+    if (gatheredRef.current) {
+      void refreshArchive();
+      return;
+    }
     let cancelled = false;
     requestGeneration.current += 1;
     setLoading(true);
@@ -418,13 +495,7 @@ export function ScrapsPage() {
     setNextCursor(null);
     const loadScraps = async () => {
       try {
-        const response = (await browser.runtime.sendMessage({
-          type: "GET_SCRAPS",
-          options: { limit: SCRAPS_PAGE_SIZE },
-        })) as ScrapsResponse;
-        if (!isScrapsResponse(response)) {
-          throw new Error("GET_SCRAPS returned an invalid response");
-        }
+        const response = await fetchScrapsPage(SCRAPS_PAGE_SIZE);
         if (!cancelled) {
           setRecords(response.scraps);
           setNextCursor(response.nextCursor);
@@ -445,7 +516,7 @@ export function ScrapsPage() {
     return () => {
       cancelled = true;
     };
-  }, [revision]);
+  }, [revision, refreshArchive]);
 
   // The first page paints quickly; the rest of the archive follows in the
   // background so the count, collage, search, and filters cover everything.
@@ -459,15 +530,12 @@ export function ScrapsPage() {
       let cursor: ScrapsResponse["nextCursor"] = nextCursor;
       try {
         while (cursor && !cancelled && generation === requestGeneration.current) {
-          const response = (await browser.runtime.sendMessage({
-            type: "GET_SCRAPS",
-            options: { limit: HISTORY_PAGE_SIZE, cursor },
-          })) as ScrapsResponse;
-          if (!isScrapsResponse(response)) {
-            throw new Error("GET_SCRAPS returned an invalid response");
-          }
-          olderRecords.push(...response.scraps);
-          cursor = response.nextCursor;
+          const page: ScrapsResponse = await fetchScrapsPage(
+            HISTORY_PAGE_SIZE,
+            cursor,
+          );
+          olderRecords.push(...page.scraps);
+          cursor = page.nextCursor;
         }
         if (!cancelled && generation === requestGeneration.current) {
           setRecords((current) => [...current, ...olderRecords]);
@@ -687,6 +755,9 @@ export function ScrapsPage() {
           }}
           onLeave={closeStudio}
           onClosed={noteStudioClosing}
+          onStoredElsewhere={() =>
+            void reopenStudio(() => openCollageIdRef.current)
+          }
           onUnsaved={({ title }) => {
             unsavedNoticeShownRef.current = false;
             setUnsavedNotice(

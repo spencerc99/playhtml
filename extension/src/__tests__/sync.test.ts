@@ -56,6 +56,24 @@ describe("uploadEvents", () => {
     expect(event.meta.url).toBe("https://example.com/page#token=secret");
   });
 
+  it("leaves out page history state saved by an older version", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(new Response(JSON.stringify({ inserted: 1, duplicates: 0 }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await uploadEvents([
+      {
+        ...makeEvent("https://example.com/a"),
+        type: "navigation",
+        data: { event: "popstate", state: { draft: "dear diary" } },
+      } as unknown as CollectionEvent,
+    ]);
+
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
+    expect(body.events[0].data).toEqual({ event: "popstate" });
+  });
+
   it("strips the hash from navigation data.url and data.from_url", async () => {
     const fetchMock = vi
       .fn()
@@ -118,6 +136,52 @@ describe("uploadEvents failures", () => {
       );
     },
   );
+
+  it("splits heavy events over requests the worker accepts", async () => {
+    const icon = `data:image/png;base64,${"é".repeat(700 * 1024)}`;
+    const events = Array.from({ length: 6 }, (_, i) => ({
+      ...makeEvent("https://example.com/"),
+      id: `event-${i}`,
+      type: "navigation",
+      data: { event: "focus", favicon_url: icon },
+    })) as CollectionEvent[];
+    const sent: { events: CollectionEvent[] }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        const body = init.body as string;
+        expect(new TextEncoder().encode(body).byteLength).toBeLessThan(
+          5 * 1024 * 1024,
+        );
+        sent.push(JSON.parse(body));
+        return new Response("{}", { status: 200 });
+      }),
+    );
+
+    await uploadEvents(events);
+
+    expect(sent).toHaveLength(3);
+    expect(sent.flatMap((body) => body.events)).toEqual(events);
+  });
+
+  it("gives up on an upload that is never answered so the batch is retried", async () => {
+    const giveUp = new AbortController();
+    vi.spyOn(AbortSignal, "timeout").mockReturnValue(giveUp.signal);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        (_url: string, init: RequestInit) =>
+          new Promise((_resolve, reject) =>
+            init.signal?.addEventListener("abort", () => reject(init.signal?.reason)),
+          ),
+      ),
+    );
+
+    const upload = uploadEvents([makeEvent("https://example.com/")]);
+    giveUp.abort(new DOMException("signal timed out", "TimeoutError"));
+    await expect(upload).rejects.toThrow("signal timed out");
+  });
 
   it("throws on a network failure so the batch is retried", async () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("Failed to fetch")));

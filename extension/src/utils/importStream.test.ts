@@ -8,6 +8,7 @@ import {
   ExportEventScanner,
   ExportScanner,
   IMPORT_BATCH_SIZE,
+  MAX_EVENTS_MESSAGE_LENGTH,
   estimateRemainingMs,
   readExportFiles,
 } from "./importStream";
@@ -162,6 +163,28 @@ describe("readExportFiles", () => {
       totalBytes,
       eventsRead: first.length + second.length,
     });
+  });
+
+  it("splits heavy events into batches a message can carry", async () => {
+    const icon = `data:image/png;base64,${"A".repeat(3 * 1024 * 1024)}`;
+    const events = Array.from({ length: 7 }, (_, i) => ({
+      ...cursorEvent(i),
+      type: "navigation",
+      data: { event: "focus", favicon_url: icon },
+    })) as CollectionEvent[];
+
+    const lengths: number[] = [];
+    const ids: string[] = [];
+    await readExportFiles(
+      [gzFile(await gzipEventExport(events, null, 1))],
+      async (batch) => {
+        lengths.push(JSON.stringify(batch).length);
+        ids.push(...batch.map((event) => event.id));
+      },
+    );
+
+    expect(Math.max(...lengths)).toBeLessThan(MAX_EVENTS_MESSAGE_LENGTH + 100);
+    expect(ids).toEqual(events.map((event) => event.id));
   });
 
   it("fails on a truncated file", async () => {

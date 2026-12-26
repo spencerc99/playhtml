@@ -53,6 +53,12 @@ export interface PublishSectionProps {
   signer?: CollageSigner;
   /** When the stored collage last changed; a shared link catches up after it. */
   changedAt?: number | null;
+  /**
+   * True once the studio is closing only to open again on a newer copy from
+   * another tab. The one that opens updates the link, so this one must not
+   * send its older arrangement.
+   */
+  isReplaced?: () => boolean;
 }
 
 const LINE = {
@@ -72,6 +78,12 @@ const STATUS_TEXT: Record<ReturnType<typeof linkStatus>, string> = {
 
 /** Said in place of the status while a signed link cannot catch up. */
 const STUCK_TEXT = "not updated";
+
+/**
+ * How much longer a page out of sight waits to update a link. The same collage
+ * may be open in the tab in front, which then gets to do it alone.
+ */
+const HIDDEN_WAIT_MS = 10_000;
 
 async function copyText(text: string): Promise<boolean> {
   try {
@@ -99,6 +111,7 @@ export function PublishSection({
   onProblem,
   signer,
   changedAt = null,
+  isReplaced = () => false,
 }: PublishSectionProps) {
   const [link, dispatch] = useReducer(
     stepShareLink,
@@ -135,6 +148,11 @@ export function PublishSection({
       cancelled = true;
     };
   }, [signer]);
+
+  /** The update waiting for the collage to settle, sent early on leaving. */
+  const waitingRef = useRef<CollagePublication | null>(null);
+  /** Set once the studio has gone, when no later check can catch the link up. */
+  const closedRef = useRef(false);
 
   /** The stamp this share carries; a typed name becomes the maker's name everywhere. */
   const signNow = async () => {
@@ -173,11 +191,13 @@ export function PublishSection({
       );
       const next = await uploadPublishedCollage(workerUrl, built);
       const at = Date.now();
-      onShared({
+      const shown = {
         ...next,
         ...(signature ? { signature } : {}),
         contentKey: publicationContentKey(snapshot, signature),
-      });
+      };
+      onShared(shown);
+      catchUpAfterClosing(shown);
       dispatch({
         kind: "shareSucceeded",
         at,
@@ -208,6 +228,7 @@ export function PublishSection({
    * next change.
    */
   const updateNow = async (current: CollagePublication) => {
+    waitingRef.current = null;
     dispatch({ kind: "updateStarted", at: Date.now() });
     let key: string | null = null;
     try {
@@ -222,17 +243,56 @@ export function PublishSection({
       );
       const next = await updatePublishedCollage(workerUrl, current, built);
       const { signature: _old, ...rest } = next;
-      onShared({
+      const shown = {
         ...rest,
         ...(signature ? { signature } : {}),
         contentKey: key,
-      });
+      };
+      onShared(shown);
+      catchUpAfterClosing(shown);
       dispatch({ kind: "updateSucceeded" });
     } catch (error) {
       dispatch({ kind: "updateFailed", key });
       onProblem(`could not update the link — ${reason(error)}`);
     }
   };
+
+  /**
+   * Sends what changed while a request was under way when the studio closed
+   * before it came back: nothing else will look at the link again until the
+   * collage is next opened.
+   */
+  const catchUpAfterClosing = (current: CollagePublication) => {
+    if (!closedRef.current || isReplacedRef.current()) return;
+    const key = publicationContentKey(record(), signatureFor(identity, choice));
+    if (key !== current.contentKey) void updateNow(current);
+  };
+
+  // Leaving the studio sends a waiting update straight away. Otherwise a piece
+  // taken off just before leaving would stay on the public page.
+  const updateNowRef = useRef(updateNow);
+  updateNowRef.current = updateNow;
+  const isReplacedRef = useRef(isReplaced);
+  isReplacedRef.current = isReplaced;
+  useEffect(() => {
+    closedRef.current = false;
+    return () => {
+      closedRef.current = true;
+      if (waitingRef.current && !isReplacedRef.current()) {
+        void updateNowRef.current(waitingRef.current);
+      }
+    };
+  }, []);
+
+  // Closing the page now would leave the link behind the collage, or public
+  // with nothing kept that could take it down, so the browser asks first.
+  const unfinished = busy !== "idle" || linkStatus(link) === "pending";
+  useEffect(() => {
+    if (!unfinished) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [unfinished]);
 
   // A shared link follows the collage: once it and its signature have been
   // still for a moment, the link catches up. Nothing runs until the maker is
@@ -274,8 +334,12 @@ export function PublishSection({
     // and the timer never disagree.
     dispatch({ kind: "checked", ...check });
     const { updateInMs } = checkLink(link, check);
+    waitingRef.current = updateInMs === null ? null : (share ?? null);
     if (!share || updateInMs === null) return;
-    const timer = window.setTimeout(() => void updateNow(share), updateInMs);
+    const timer = window.setTimeout(
+      () => void updateNow(share),
+      updateInMs + (document.visibilityState === "hidden" ? HIDDEN_WAIT_MS : 0),
+    );
     return () => window.clearTimeout(timer);
     // updateNow and record read the latest values when they run; the link's
     // own staleness is the effect's output, not an input.

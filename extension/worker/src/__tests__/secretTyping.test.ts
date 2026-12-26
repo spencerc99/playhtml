@@ -89,7 +89,6 @@ describe("hideSecretTyping", () => {
     "#search",
     ".comment-box",
     "textarea",
-    "#passenger-name",
     "#spinner",
     "#pinned-note",
     "#compass",
@@ -104,12 +103,144 @@ describe("hideSecretTyping", () => {
     "#country-code",
     "#codeEditor",
     "#tokenizer",
-    "#verifyEmail",
     "#author-name",
     undefined,
   ])("leaves typing in %s alone", (selector) => {
     expect(shownText(selector)).toBe("hello you");
   });
+
+  it.each([
+    "#email",
+    "#user_email",
+    "#verifyEmail",
+    "#EmailAddress",
+    "#phoneNumber",
+    "#tel-local",
+    "#username",
+    "#user_login",
+    "#identifierId",
+    "#signup-handle",
+    "#name",
+    "#firstName",
+    "#LAST_NAME",
+    "#billing_first_name",
+    "#passenger-name",
+    "#card-holder-name",
+    "#apellidos",
+    "#shipping-address1",
+    "#streetAddress",
+    "#txtAddrHouseNumber",
+    "#dateOfBirth",
+    "#dob_month",
+    "#passportNumber",
+    "#national-id",
+    "#accountNumber",
+    "#iban",
+  ])(
+    "hides everything typed in %s, which says who the person is",
+    (selector) => {
+      expect(shownText(selector)).toBe("\u2588".repeat(9));
+    },
+  );
+
+  it.each([
+    "#folder_name",
+    "#board-name",
+    "#hostname",
+    "#filename",
+    "#company-name",
+    "#companyName",
+    "#delivery-addressCity",
+    "#zipCode",
+    "#email-subject",
+    "#emailSearch",
+    "#microphone",
+    "#mobile-composer-prompt",
+    "#hotel",
+    "#streetview",
+    "#ip-address",
+    "#addressBar",
+    "#caliban",
+  ])("leaves typing in %s alone, which many people share", (selector) => {
+    expect(shownText(selector)).toBe("hello you");
+  });
+
+  it.each([
+    ["whole", ["write to ada@example.com now"], ["write to ", 15, " now"]],
+    ["unfinished", ["ada@"], [4]],
+    ["partly hidden already", ["\u2588d\u2588@ex\u2588"], [7]],
+    [
+      "corrected midway",
+      ["hi ada@ex", "ample.com ok"],
+      ["hi ", 6, "|", 9, " ok"],
+    ],
+  ])("hides only the email address when it is %s", (_, texts, shown) => {
+    const data = {
+      t: "textarea",
+      sequence: texts.map((text) => ({ action: "type", text })),
+    };
+    const { sequence } = hideSecretTyping(
+      "keyboard",
+      data,
+      PAGE,
+    ) as typeof data;
+    expect(sequence.map((step) => step.text).join("|")).toBe(
+      shown
+        .map((part) =>
+          typeof part === "number" ? "\u2588".repeat(part) : part,
+        )
+        .join(""),
+    );
+  });
+
+  it.each([
+    ["one letter long", ["j@example.com hi"], 0, "\u2588".repeat(13) + " hi"],
+    [
+      "typed after a deleted space",
+      ["to ada x", "@example.com"],
+      2,
+      `to ${"\u2588".repeat(3)} \u2588|${"\u2588".repeat(12)}`,
+    ],
+    ["with an apostrophe", ["o'neil@example.com"], 0, "\u2588".repeat(18)],
+  ])("hides an email address %s", (_, texts, deletedCount, shown) => {
+    const data = {
+      t: "textarea",
+      sequence: texts.map((text, i) =>
+        i === 0
+          ? { action: "type", text }
+          : { action: "type", text, deletedCount },
+      ),
+    };
+    const { sequence } = hideSecretTyping(
+      "keyboard",
+      data,
+      PAGE,
+    ) as typeof data;
+    expect(sequence.map((step) => step.text).join("|")).toBe(shown);
+  });
+
+  it("stays fast on very long typing", () => {
+    const started = performance.now();
+    const sequence = Array.from({ length: 200_000 }, () => ({
+      action: "type",
+      text: "ab@ c",
+    }));
+    hideSecretTyping("keyboard", { t: "textarea", sequence }, PAGE);
+    hideSecretTyping(
+      "keyboard",
+      typing("textarea", "a@".repeat(500_000)),
+      PAGE,
+    );
+    expect(performance.now() - started).toBeLessThan(4000);
+  });
+
+  it.each(["thanks @ada", "see you @ 5", "a@"])(
+    "leaves %j alone, which holds no email address",
+    (text) => {
+      const data = typing("textarea", text);
+      expect(hideSecretTyping("keyboard", data, PAGE)).toBe(data);
+    },
+  );
 
   // Every way of writing each secret word must be hidden, so that a change
   // made for one spelling can't let another through.
@@ -291,6 +422,7 @@ describe("hideSecretTyping", () => {
   it("stays fast on a very long field name", () => {
     const started = performance.now();
     expect(shownText("verif".repeat(200_000))).toBe("hello you");
+    shownText(`${"userid".repeat(200_000)}length`);
     expect(performance.now() - started).toBeLessThan(1000);
   });
 

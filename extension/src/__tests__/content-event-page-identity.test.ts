@@ -51,9 +51,11 @@ vi.mock("../features/global", () => ({
 vi.mock("../collectors/CollectorManager", () => ({
   CollectorManager: class {
     registerCollector = vi.fn();
-    setSiteOff = vi.fn().mockResolvedValue(undefined);
+    setSiteLevel = vi.fn().mockResolvedValue(undefined);
     init = vi.fn().mockResolvedValue(undefined);
-    stopAll = vi.fn();
+    stopAll = vi.fn().mockResolvedValue(undefined);
+    flushAll = vi.fn().mockResolvedValue(undefined);
+    resume = vi.fn().mockResolvedValue(undefined);
     pauseAll = vi.fn();
     resumeAll = vi.fn();
     getCollectorStatuses = vi.fn(() => []);

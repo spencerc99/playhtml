@@ -5,6 +5,13 @@ import type { CollectionEvent } from "@playhtml/extension-types";
 
 export const IMPORT_BATCH_SIZE = 2000;
 
+/**
+ * Most event text sent in one extension message. Browsers refuse a message over
+ * 64 MiB, and some sites put a whole picture in their icon's address, which
+ * each visit there records.
+ */
+export const MAX_EVENTS_MESSAGE_LENGTH = 8 * 1024 * 1024;
+
 /** The export header ({"version":1,...,"events":) is short; anything longer is not an export. */
 const MAX_HEADER_LENGTH = 64 * 1024;
 
@@ -272,8 +279,9 @@ const READ_PIECE_BYTES = 256 * 1024;
 
 /**
  * Streams each file through gunzip and the scanner, calling onBatch with up to
- * IMPORT_BATCH_SIZE events at a time. onBatch is awaited, so a slow consumer
- * slows the read instead of filling memory.
+ * IMPORT_BATCH_SIZE events or MAX_EVENTS_MESSAGE_LENGTH of text at a time.
+ * onBatch is awaited, so a slow consumer slows the read instead of filling
+ * memory.
  */
 export async function readExportFiles(
   files: ImportFile[],
@@ -310,6 +318,7 @@ export async function readExportFiles(
 
     const scanner = new ExportScanner();
     let batch: CollectionEvent[] = [];
+    let batchLength = 0;
     const progress = () => ({
       bytesRead: bytesBefore + fileBytesRead,
       totalBytes,
@@ -318,6 +327,7 @@ export async function readExportFiles(
     const flush = async () => {
       const events = batch;
       batch = [];
+      batchLength = 0;
       await onBatch(events, progress());
     };
 
@@ -327,7 +337,14 @@ export async function readExportFiles(
         if (done) break;
         for (const item of scanner.push(value)) {
           if (item.section === "events") {
+            const length = JSON.stringify(item.value).length;
+            if (
+              batch.length > 0 &&
+              batchLength + length > MAX_EVENTS_MESSAGE_LENGTH
+            )
+              await flush();
             batch.push(item.value as CollectionEvent);
+            batchLength += length;
             eventsRead++;
             if (batch.length >= IMPORT_BATCH_SIZE) await flush();
           } else if (onItem) {

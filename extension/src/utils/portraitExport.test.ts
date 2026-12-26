@@ -1,64 +1,47 @@
-// ABOUTME: Covers portrait export on browsers without OffscreenCanvas.
-// ABOUTME: Verifies the DOM canvas path composites and downloads a PNG.
+// ABOUTME: Covers saving a page portrait from a screenshot of the tab.
+// ABOUTME: Verifies the file is the screenshot itself, with nothing drawn over it.
 
 import { afterEach, expect, it, vi } from "vitest";
-import { compositePagePortrait } from "./portraitExport";
-
-const originalImage = globalThis.Image;
+import { pagePortraitFilename, savePagePortrait } from "./portraitExport";
 
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
-  globalThis.Image = originalImage;
 });
 
-it("exports a page portrait with a DOM canvas", async () => {
-  const drawImage = vi.fn();
-  const portraitBlob = new Blob(["portrait"], { type: "image/png" });
-  const canvas = document.createElement("canvas");
-  vi.spyOn(canvas, "getContext").mockReturnValue({
-    drawImage,
-  } as unknown as CanvasRenderingContext2D);
-  vi.spyOn(canvas, "toBlob").mockImplementation((callback) => {
-    callback(portraitBlob);
+it("saves the screenshot unchanged", async () => {
+  const createObjectURL = vi.fn((_blob: Blob) => "blob:portrait");
+  vi.stubGlobal("URL", { createObjectURL, revokeObjectURL: vi.fn() });
+  const saved: string[] = [];
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+    this: HTMLAnchorElement,
+  ) {
+    saved.push(this.download);
   });
 
-  const createElement = vi.spyOn(document, "createElement");
-  createElement.mockImplementation(((tagName: string) => {
-    if (tagName === "canvas") return canvas;
-    return Document.prototype.createElement.call(document, tagName);
-  }) as typeof document.createElement);
+  const png = "\x89PNG\r\n\x00\xff";
+  savePagePortrait(`data:image/png;base64,${btoa(png)}`, "page.png");
 
-  class LoadedImage {
-    onload: (() => void) | null = null;
-    onerror: (() => void) | null = null;
+  expect(saved).toEqual(["page.png"]);
+  const [blob] = createObjectURL.mock.calls[0];
+  expect(blob.type).toBe("image/png");
+  const reader = new FileReader();
+  reader.readAsBinaryString(blob);
+  await vi.waitFor(() => expect(reader.result).toBe(png));
+});
 
-    set src(_value: string) {
-      queueMicrotask(() => this.onload?.());
+it("names the file with the date where the person is", () => {
+  vi.useFakeTimers();
+  try {
+    // One of these two moments is on another date in UTC, in any timezone
+    // but UTC itself.
+    for (const hour of [0, 23]) {
+      vi.setSystemTime(new Date(2026, 6, 15, hour, 30));
+      expect(pagePortraitFilename("a.example")).toBe(
+        "we-were-online-a.example-2026-07-15.png",
+      );
     }
+  } finally {
+    vi.useRealTimers();
   }
-
-  globalThis.Image = LoadedImage as unknown as typeof Image;
-  vi.stubGlobal("OffscreenCanvas", undefined);
-  const close = vi.fn();
-  vi.stubGlobal(
-    "createImageBitmap",
-    vi.fn().mockResolvedValue({ close }),
-  );
-  vi.stubGlobal("URL", {
-    createObjectURL: vi.fn().mockReturnValue("blob:portrait"),
-    revokeObjectURL: vi.fn(),
-  });
-  const click = vi
-    .spyOn(HTMLAnchorElement.prototype, "click")
-    .mockImplementation(() => {});
-
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  await compositePagePortrait("data:image/png;base64,test", svg, "page.png");
-
-  expect(canvas.width).toBe(window.innerWidth);
-  expect(canvas.height).toBe(window.innerHeight);
-  expect(drawImage).toHaveBeenCalledTimes(2);
-  expect(close).toHaveBeenCalledOnce();
-  expect(click).toHaveBeenCalledOnce();
 });

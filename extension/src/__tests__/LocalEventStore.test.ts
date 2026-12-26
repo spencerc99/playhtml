@@ -4,7 +4,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   IDBIndex as FakeIDBIndex,
+  IDBObjectStore as FakeIDBObjectStore,
   IDBKeyRange as fakeIDBKeyRange,
+  forceCloseDatabase,
   indexedDB as fakeIndexedDB,
 } from "fake-indexeddb";
 import {
@@ -292,6 +294,40 @@ afterEach(async () => {
   restoreIndexedDBGlobals();
 });
 
+describe("LocalEventStore storage failures", () => {
+  it("opens the database again after the browser closes it", async () => {
+    const store = createStore();
+    await store.addEvents([event("before", "cursor")]);
+
+    // What a full disk does to an open database.
+    const { db } = store as unknown as { db: never };
+    forceCloseDatabase(db);
+    await waitForBackgroundDatabaseWork();
+
+    await store.addEvents([event("after", "cursor")]);
+    expect((await store.getAllEvents()).map(({ id }) => id).sort()).toEqual([
+      "after",
+      "before",
+    ]);
+  });
+
+  it("fails instead of waiting forever when a write is aborted", async () => {
+    const store = createStore();
+    await store.addEvents([event("held", "cursor")]);
+    const put = vi
+      .spyOn(FakeIDBObjectStore.prototype, "put")
+      .mockImplementationOnce(function (this: IDBObjectStore) {
+        this.transaction.abort();
+        return undefined as never;
+      });
+    await expect(
+      store.addEvents([event("lost", "cursor")]),
+    ).rejects.not.toBeUndefined();
+    put.mockRestore();
+    expect(await store.getAllEvents()).toHaveLength(1);
+  });
+});
+
 describe("LocalEventStore aggregates", () => {
   it("uses each event's timezone when a batch crosses local midnight", async () => {
     const store = createStore();
@@ -367,6 +403,34 @@ describe("LocalEventStore aggregates", () => {
         recentFocusVisits: [focusTs],
       }),
     );
+  });
+
+  it("counts milestone and site time when a tab's blur follows the next tab's focus", async () => {
+    const store = createStore();
+    const start = Date.UTC(2026, 7, 10, 12);
+    const nav = (kind: "focus" | "blur", tab: string, ts: number) => ({
+      ...event(`${kind}-${tab}-${ts}`, "navigation"),
+      ts: start + ts,
+      data: { event: kind },
+      meta: {
+        ...event("meta", "navigation").meta,
+        url: `https://example.com/${tab}`,
+        tz: "UTC",
+      },
+    });
+    // Two batches, as when the tabs upload their own events.
+    await store.addEvents([
+      nav("focus", "a", 0),
+      nav("focus", "b", 10_000),
+      nav("blur", "a", 10_030),
+      nav("focus", "a", 20_000),
+    ]);
+    await store.addEvents([nav("blur", "b", 20_030), nav("blur", "a", 30_000)]);
+
+    const globalStats = await store.getGlobalStats();
+    const [site] = await store.getAllDomains();
+    expect(globalStats?.milestoneActivity?.screenTimeMs).toBe(30_000);
+    expect(site).toMatchObject({ totalTimeMs: 30_000, sessionCount: 3 });
   });
 
   it("closes compact milestone screen time on beforeunload", async () => {
@@ -798,6 +862,21 @@ describe("LocalEventStore aggregates", () => {
     expect(await store.finishImport()).toBe(false);
   });
 
+  it("keeps an unsent event pending when the other copy on this device hands it back", async () => {
+    const store = createStore();
+    await store.addEvents([event("mine", "cursor")]);
+
+    expect(
+      await store.addSyncedEvents([
+        event("mine", "cursor"),
+        event("theirs", "cursor"),
+      ]),
+    ).toEqual([expect.objectContaining({ id: "theirs" })]);
+    expect((await store.getPendingEvents(10)).map(({ id }) => id)).toEqual([
+      "mine",
+    ]);
+  });
+
   it("restores active-day counts after a bulk import rebuilds domain stats", async () => {
     const store = createStore();
     const firstDay = Date.parse("2026-07-20T12:00:00-04:00");
@@ -875,7 +954,7 @@ describe("LocalEventStore site deletion", () => {
       siteCovers("chase.com", domain),
     );
 
-    expect(result).toEqual({ deleted: 3, scrapIds: ["c"] });
+    expect(result).toEqual({ deleted: 3, scrapIds: ["c"], imageSrcs: [] });
     expect((await store.getAllEvents()).map((e) => e.id).sort()).toEqual([
       "d",
       "e",
@@ -958,6 +1037,64 @@ describe("LocalEventStore walking record events", () => {
         },
       ],
     });
+  });
+
+  it("counts a page open across the end of the period once, where it began", async () => {
+    const store = createStore();
+    const minute = 60_000;
+    const midnight = 24 * 60 * minute;
+    await store.addEvents([
+      {
+        ...event("late-focus", "navigation"),
+        ts: midnight - 30 * minute,
+        data: { event: "focus" },
+      },
+      {
+        ...event("late-blur", "navigation"),
+        ts: midnight + 30 * minute,
+        data: { event: "blur" },
+      },
+    ]);
+    const before = { startTs: 0, endTs: midnight - 1 };
+    const after = { startTs: midnight, endTs: 2 * midnight - 1 };
+    const session = {
+      url: "https://example.com/page",
+      focusTs: midnight - 30 * minute,
+      blurTs: midnight + 30 * minute,
+      durationMs: 60 * minute,
+    };
+
+    const first = await store.getWalkingRecordEvents(before);
+    expect(first.sessions).toEqual([session]);
+    expect(first.events.map(({ id }) => id)).toEqual(["late-focus"]);
+    expect((await store.getWalkingRecordEvents(after)).sessions).toEqual([]);
+    expect((await store.getScreenTime(before)).sessions).toEqual([session]);
+    expect((await store.getScreenTime(after)).sessions).toEqual([]);
+  });
+
+  it("restores trails from the other pages when one was a local file", async () => {
+    const store = createStore();
+    const move = (id: string, ts: number, url: string, x: number) => ({
+      ...event(id, "cursor"),
+      ts,
+      data: { event: "move", x, y: 0.5 },
+      meta: { ...event(id, "cursor").meta, url },
+      normalizedUrl: undefined,
+    });
+    const file = "file:///home/me/Book.html";
+    const page = "https://example.com/page";
+    await store.addEvents([
+      move("file-a", 1_000, file, 0.1),
+      move("file-b", 1_500, file, 0.6),
+      move("page-a", 5_000, page, 0.2),
+      move("page-b", 5_500, page, 0.8),
+    ]);
+
+    const movement = await store.getWalkingRecordMovement([
+      { id: "file", url: file, startTs: 1_000, endTs: 2_000 },
+      { id: "page", url: page, startTs: 5_000, endTs: 6_000 },
+    ]);
+    expect(movement.traces.map(({ paths }) => paths.length)).toEqual([1, 1]);
   });
 
   it("compresses interaction events into active browsing windows", async () => {
@@ -1709,10 +1846,128 @@ describe("LocalEventStore pending uploads", () => {
       "missing",
     ]);
 
-    expect(deleted).toBe(2);
+    expect(deleted.ids.sort()).toEqual(["drop", "drop-button"]);
     const remaining = await store.queryEventPage("element", 10);
     expect(remaining.events.map(({ id }) => id)).toEqual(["keep"]);
     expect(await store.countEventsOfType("cursor")).toBe(1);
+  });
+
+  it("names the pictures a deletion let go of, and which are still in use", async () => {
+    const store = createStore();
+    const small = "https://assets.example/a.png?w=100";
+    const large = "https://assets.example/a.png?w=900";
+    await store.addEvents([
+      { ...scrapEvent("small", small), ts: Date.UTC(2026, 0, 1) },
+      { ...scrapEvent("large", large), ts: Date.UTC(2026, 0, 2) },
+      buttonScrapEvent("button"),
+    ]);
+    expect(await store.imageSrcsInUse([small, large, "https://x.test/"])).toEqual(
+      new Set([small, large]),
+    );
+
+    const removed = await store.deleteScrapEvents(["small", "button"]);
+
+    expect(removed.imageSrcs).toEqual([small]);
+    expect(await store.imageSrcsInUse([small, large])).toEqual(
+      new Set([large]),
+    );
+  });
+
+  /** Indexes a stored image as versions before October 2026 did, without its query. */
+  async function storeUnderOldIdentity(id: string, identity: string) {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open("collection_events_db");
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    await new Promise<void>((resolve, reject) => {
+      const transaction = db.transaction("events", "readwrite");
+      const events = transaction.objectStore("events");
+      const request = events.get(id);
+      request.onsuccess = () => {
+        const [, page, day] = JSON.parse(request.result.canonicalScrapKey);
+        events.put({
+          ...request.result,
+          canonicalScrapKey: JSON.stringify([identity, page, day]),
+        });
+      };
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error);
+    });
+    db.close();
+  }
+
+  it("still finds pictures stored under the identity older versions gave them", async () => {
+    const store = createStore();
+    const src = "https://assets.example/photo?id=42";
+    await store.addEvents([scrapEvent("old", src)]);
+    await storeUnderOldIdentity("old", "https://assets.example/photo");
+
+    expect(
+      await store.imageSrcsInUse([src, "https://assets.example/photo?id=43"]),
+    ).toEqual(new Set([src]));
+  });
+
+  it("deletes every encounter of a scrap, even ones the caller did not name", async () => {
+    const store = createStore();
+    const photo = "https://assets.example/photo.png";
+    const day = (n: number) => Date.UTC(2026, 0, n, 12);
+    const seen = (scrap: CollectionEvent, n: number, hash?: string) => ({
+      ...scrap,
+      ts: day(n),
+      data: {
+        ...(scrap.data as object),
+        ...(hash ? { contentHash: hash.repeat(64) } : {}),
+      },
+    });
+    await store.addEvents([
+      seen(buttonScrapEvent("button-named"), 1),
+      seen(buttonScrapEvent("button-later"), 2),
+      seen(scrapEvent("photo-named", photo), 1, "a"),
+      seen(scrapEvent("photo-later", photo), 2, "a"),
+      seen(scrapEvent("photo-unread", photo), 3),
+      seen(scrapEvent("photo-replaced", photo), 4, "b"),
+      seen(scrapEvent("other", "https://assets.example/photo.png/2"), 1),
+    ]);
+
+    const removed = await store.deleteScrapEvents(
+      ["button-named", "photo-named"],
+      { everyEncounter: true },
+    );
+
+    expect(removed.ids.sort()).toEqual([
+      "button-later",
+      "button-named",
+      "photo-later",
+      "photo-named",
+      "photo-unread",
+    ]);
+    const left = await store.queryEventPage("element", 10);
+    expect(left.events.map(({ id }) => id).sort()).toEqual([
+      "other",
+      "photo-replaced",
+    ]);
+  });
+
+  it("leaves other pictures alone that an older version stored under the same identity", async () => {
+    const store = createStore();
+    const photo = (id: string, src: string, day: number) => ({
+      ...scrapEvent(id, src),
+      ts: Date.UTC(2026, 0, day, 12),
+    });
+    await store.addEvents([
+      photo("old-42", "https://assets.example/photo?id=42", 1),
+      photo("old-43", "https://assets.example/photo?id=43", 2),
+      photo("new-42", "https://assets.example/photo?id=42", 3),
+    ]);
+    await storeUnderOldIdentity("old-42", "https://assets.example/photo");
+    await storeUnderOldIdentity("old-43", "https://assets.example/photo");
+
+    const removed = await store.deleteScrapEvents(["old-42"], {
+      everyEncounter: true,
+    });
+
+    expect(removed.ids.sort()).toEqual(["new-42", "old-42"]);
   });
 
   it("counts one event type without reading the others", async () => {
@@ -2013,6 +2268,31 @@ describe("LocalEventStore pending uploads", () => {
     expect(pages).toBe(3);
     const [firstPage] = (await store.getEventPage(null, 1)).events;
     expect((firstPage as StoredTestEvent).uploadState).toBeUndefined();
+  });
+
+  it("ends an export page early when its events are too heavy for one message", async () => {
+    const store = createStore();
+    const icon = `data:image/png;base64,${"A".repeat(3 * 1024 * 1024)}`;
+    const ids = Array.from({ length: 5 }, (_, i) => `heavy-event-${i}`);
+    await store.addEvents(
+      ids.map((id) => ({
+        ...event(id, "navigation"),
+        data: { event: "focus", favicon_url: icon },
+      })) as CollectionEvent[],
+    );
+
+    const sizes: number[] = [];
+    const seen: string[] = [];
+    let afterId: string | null = null;
+    do {
+      const page = await store.getEventPage(afterId, 1000);
+      sizes.push(page.events.length);
+      seen.push(...page.events.map(({ id }) => id));
+      afterId = page.nextAfterId;
+    } while (afterId !== null);
+
+    expect(sizes).toEqual([2, 2, 1]);
+    expect(seen).toEqual(ids);
   });
 
   it("does not return trusted restored history as pending", async () => {

@@ -43,7 +43,9 @@ describe("Collections", () => {
     vi.resetModules();
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT =
       true;
-    vi.mocked(browser.storage.local.get).mockResolvedValue({});
+    vi.mocked(browser.storage.local.get).mockResolvedValue({
+      onboarding_complete: "true",
+    });
     vi.mocked(browser.storage.local.set).mockResolvedValue(undefined);
     vi.mocked(browser.tabs.query).mockResolvedValue([
       { id: 1, url: "https://example.com" } as any,
@@ -170,7 +172,7 @@ describe("Collections", () => {
     vi.mocked(browser.storage.local.get).mockImplementation(async (keys) => {
       if (
         Array.isArray(keys) &&
-        keys.every((key) => key.startsWith("collection_mode_"))
+        keys.some((key) => key.startsWith("collection_mode_"))
       ) {
         return Object.fromEntries(keys.map((key) => [key, "off"]));
       }
@@ -186,6 +188,61 @@ describe("Collections", () => {
       expect(text).not.toContain("event data");
       expect(text).not.toContain("Local database");
       expect(text).toContain("Export data");
+    } finally {
+      cleanupRoot(root, container);
+    }
+  });
+
+  it("shows everything off and saves nothing before setup is done", async () => {
+    vi.mocked(browser.storage.local.get).mockResolvedValue({});
+
+    const { container, root } = await renderCollections();
+
+    try {
+      expect(
+        container.querySelector<HTMLInputElement>(
+          'input[name="mode-cursor"]:checked',
+        )?.value,
+      ).toBe("off");
+      expect(browser.storage.local.set).not.toHaveBeenCalledWith(
+        expect.objectContaining({ collection_mode_cursor: expect.anything() }),
+      );
+    } finally {
+      cleanupRoot(root, container);
+    }
+  });
+
+  it("follows modes and filtered words changed in another tab", async () => {
+    const { container, root } = await renderCollections();
+
+    try {
+      const stored = {
+        onboarding_complete: "true",
+        collection_mode_cursor: "off",
+        collection_keyboard_privacy_level: 100,
+        collection_keyboard_filter_substrings: ["hush"],
+      };
+      vi.mocked(browser.storage.local.get).mockResolvedValue(stored);
+      await act(async () => {
+        for (const [listener] of vi.mocked(browser.storage.onChanged.addListener)
+          .mock.calls) {
+          listener(
+            {
+              collection_mode_cursor: { newValue: "off" },
+              collection_keyboard_privacy_level: { newValue: 100 },
+              collection_keyboard_filter_substrings: { newValue: ["hush"] },
+            },
+            "local",
+          );
+        }
+      });
+
+      expect(
+        container.querySelector<HTMLInputElement>(
+          'input[name="mode-cursor"]:checked',
+        )?.value,
+      ).toBe("off");
+      expect(container.textContent).toContain("hush");
     } finally {
       cleanupRoot(root, container);
     }
@@ -233,7 +290,7 @@ describe("Collections", () => {
       }
       if (
         Array.isArray(keys) &&
-        keys.every((key) => key.startsWith("collection_mode_"))
+        keys.some((key) => key.startsWith("collection_mode_"))
       ) {
         return { collection_mode_element: "shared" };
       }

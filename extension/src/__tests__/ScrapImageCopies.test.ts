@@ -1,10 +1,11 @@
 // ABOUTME: Tests the local image copy store: sharing copies by content, collage pins, and budget trimming.
 // ABOUTME: Runs against a real IndexedDB implementation, not a stubbed store.
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Blob as StructuredCloneableBlob } from "node:buffer";
 import {
   IDBKeyRange as fakeIDBKeyRange,
+  forceCloseDatabase,
   indexedDB as fakeIndexedDB,
 } from "fake-indexeddb";
 import {
@@ -244,6 +245,18 @@ describe("ScrapImageCopies", () => {
     await trimImageCopies(50);
     expect(await hasImageCopy("https://a.test/was.png")).toBe(false);
     expect(await hasImageCopy("https://a.test/now.png")).toBe(true);
+  });
+
+  it("opens the database again after the browser closes it", async () => {
+    const open = vi.spyOn(fakeIndexedDB, "open");
+    await store("https://a.test/one.png", "one", 10);
+    const db = open.mock.results[0].value.result as never;
+    open.mockRestore();
+
+    // What a full disk does to an open database.
+    forceCloseDatabase(db);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(await hasImageCopy("https://a.test/one.png")).toBe(true);
   });
 
   it("remembers bookkeeping values", async () => {

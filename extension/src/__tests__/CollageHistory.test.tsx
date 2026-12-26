@@ -441,6 +441,13 @@ describe("a collage store that fails", () => {
     );
     expect(view.querySelectorAll(".collage-card")).toHaveLength(1);
     expect(await listCollages()).toHaveLength(1);
+
+    // Trying again once it works leaves no word of the first try behind.
+    await act(async () => buttonNamed(view, "Delete a walk").click());
+    await act(async () => buttonNamed(view, "delete for good").click());
+    await settle();
+    expect(await listCollages()).toHaveLength(0);
+    expect(view.querySelector(".collage-notice")).toBeNull();
   });
 });
 

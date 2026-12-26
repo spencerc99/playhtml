@@ -17,20 +17,11 @@ import {
 } from "@movement/components/registry";
 import type { PortraitCardProps } from "../../components/PortraitCard";
 import type { ScreenTimeSession } from "../../storage/LocalEventStore";
+import { hourBucketsForSessions } from "../../storage/screenTimeSessions";
 import { portraitDayFromSearch } from "../../utils/portraitDay";
 import { singleDay, type DayRange } from "@movement/utils/dayRange";
 import { calculateCursorDistance } from "../../utils/cursorDistance";
 import { followTheme } from "../../utils/theme";
-
-/** Convert sessions to hour buckets (total ms per hour-of-day) for PortraitCard */
-function sessionsToHourBuckets(sessions: ScreenTimeSession[]): number[] {
-  const buckets = new Array(24).fill(0);
-  for (const s of sessions) {
-    const hour = new Date(s.focusTs).getHours();
-    buckets[hour] += s.durationMs;
-  }
-  return buckets;
-}
 
 const PortraitPage = () => {
   const [events, setEvents] = useState<CollectionEvent[]>([]);
@@ -74,14 +65,17 @@ const PortraitPage = () => {
           options,
         });
         if (!isCurrent()) return;
-        setEvents((res?.events ?? []) as CollectionEvent[]);
+        if (!res?.success) throw new Error("GET_ALL_EVENTS failed");
+        setEvents((res.events ?? []) as CollectionEvent[]);
       } catch (err) {
         if (!isCurrent()) return;
+        // The trails on screen belong to an earlier selection.
+        setEvents([]);
         const msg = err instanceof Error ? err.message : String(err);
         if (msg.includes("64MiB") || msg.includes("maximum allowed size")) {
-          setError("Too much data to load at once. Try clearing old events.");
+          setError("too much to show at once. pick fewer days.");
         } else {
-          setError(msg || "Failed to load local events");
+          setError("couldn't load your trails");
         }
         console.error("Error loading local events:", err);
       } finally {
@@ -130,7 +124,7 @@ const PortraitPage = () => {
     return () => window.clearTimeout(handle);
   }, [loading]);
 
-  // Screen time stats: uses pre-computed global aggregate for unfiltered view,
+  // Screen time stats: uses the all-time stats for the unfiltered view,
   // falls back to GET_SCREEN_TIME for day-filtered views.
   const [globalStats, setGlobalStats] = useState<{
     totalTimeMs: number;
@@ -164,7 +158,7 @@ const PortraitPage = () => {
         );
       return;
     }
-    // No day filter: use pre-computed global stats (O(1) read)
+    // No day filter: all-time stats
     setDayScreenTime(null);
     browser.runtime
       .sendMessage({ type: "GET_GLOBAL_STATS" })
@@ -210,14 +204,16 @@ const PortraitPage = () => {
 
     // Day-filtered: use GET_SCREEN_TIME result for accurate per-day stats
     if (selectedDays && dayScreenTime) {
-      const uniqueUrls = new Set<string>();
+      // Events hold only the types the canvas draws, so a page read without
+      // moving the cursor is known from its visit alone.
+      const uniqueUrls = new Set(dayScreenTime.sessions.map(({ url }) => url));
       for (const evt of events) {
         if (evt.meta?.url) uniqueUrls.add(evt.meta.url);
       }
       return {
         domain: "",
         totalTimeMs: dayScreenTime.totalMs,
-        hourBuckets: sessionsToHourBuckets(dayScreenTime.sessions),
+        hourBuckets: hourBucketsForSessions(dayScreenTime.sessions),
         cursorDistancePx,
         // Local instants: a bare "YYYY-MM-DD" parses as UTC midnight, which
         // lands on the previous day west of UTC.
@@ -340,6 +336,26 @@ const PortraitPage = () => {
               {cardMinimized ? "show portrait" : "hide"}
             </button>
           </div>
+        </div>
+      )}
+
+      {error && !loading && (
+        <div
+          role="alert"
+          style={{
+            position: "absolute",
+            top: "45%",
+            left: 0,
+            right: 0,
+            zIndex: 100,
+            textAlign: "center",
+            pointerEvents: "none",
+            fontFamily: "'Martian Mono', monospace",
+            fontSize: "12px",
+            color: "var(--text-muted)",
+          }}
+        >
+          {error}
         </div>
       )}
 

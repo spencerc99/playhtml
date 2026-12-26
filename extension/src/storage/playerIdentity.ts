@@ -193,6 +193,17 @@ export async function recordDiscoveredSite(domain: string): Promise<void> {
   });
 }
 
+/** Takes the sites that match off the list of discovered sites. */
+export async function forgetDiscoveredSites(
+  matches: (domain: string) => boolean,
+): Promise<void> {
+  const result = await browser.storage.local.get(DISCOVERED_SITES_STORAGE_KEY);
+  const sites = toDiscoveredSites(result[DISCOVERED_SITES_STORAGE_KEY]);
+  const kept = sites.filter((domain) => !matches(domain));
+  if (kept.length === sites.length) return;
+  await browser.storage.local.set({ [DISCOVERED_SITES_STORAGE_KEY]: kept });
+}
+
 /** Sets the name others see this player by, keeping the rest of the identity. */
 export async function savePlayerName(name: string): Promise<PlayerIdentity | null> {
   const stored = await getStoredPlayerIdentity();

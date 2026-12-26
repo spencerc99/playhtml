@@ -53,7 +53,8 @@ function hashDate(dateStr: string): number {
   for (let i = 0; i < dateStr.length; i++) {
     h = ((h << 5) - h + dateStr.charCodeAt(i)) & 0xffffffff;
   }
-  return h;
+  // Unsigned, so it can pick a palette color.
+  return h >>> 0;
 }
 
 /** Draw vertical-stroke texture into a cell canvas, over the cell's own background */
