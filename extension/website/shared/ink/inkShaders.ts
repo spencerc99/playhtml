@@ -1,39 +1,59 @@
 // ABOUTME: WebGL2 shader sources for the ink renderer: strokes, click ripples and tile compositing.
 // ABOUTME: Strokes and ripples are distance fields, so edges stay smooth at any zoom without multisampling.
 
+import { MAX_NEARBY_PX, NEARBY_SEGMENTS } from "./inkGeometry";
+
 /** Texels per slot in the slot table, and slots per table row. */
-export const TEXELS_PER_SLOT = 8;
+export const TEXELS_PER_SLOT = 4;
 export const TABLE_WIDTH = 2048;
 export const SLOTS_PER_ROW = TABLE_WIDTH / TEXELS_PER_SLOT;
 export const POINTS_WIDTH = 4096;
 
-/** Each segment is a quad (6 vertices) drawn once per phase. */
-export const VERTICES_PER_QUAD = 6;
-export const PHASES = 3;
+/**
+ * Words per segment to draw. Each is one quad:
+ *   0: its first point (24 bits), and SEGMENT_AT_TIP
+ *   1: opacity at its start and end, 16 bits each
+ *   2: width at its start and end, 16 bits each, up to MAX_WIDTH_SCALE
+ */
+export const WORDS_PER_SEGMENT = 3;
+/** The stroke is being drawn: it ends at its tip, not its last point. */
+export const SEGMENT_AT_TIP = 1 << 24;
+export const MAX_WIDTH_SCALE = 4;
 
-// A see-through trail must not darken where it crosses itself, and overlapping
-// segments of one trail are exactly that. Every trail sits at its own depth, so
-// each pixel takes ink from a trail once. For that to keep a soft edge, the
-// solid pixels of the whole trail have to land before any of its edge pixels:
-//   phase 0: solid ink   phase 1: the antialiased rim   phase 2: the pale plate
-// All phases of one trail come before the next trail, so trails stack in order.
+/** Strokes told apart by depth. Past this, two may share one. */
+const DEPTH_IDS = 2 ** 20;
+
+// Strokes are painted piece by piece in the order they were drawn, so a stroke
+// can pass over another and later under it. A see-through stroke still must not
+// darken where it covers itself, with nothing in between. Two things see to it:
+//   - Neighboring segments split the pixels they share: each goes to the
+//     nearest one.
+//   - The depth buffer holds which stroke is on top of each pixel, and a stroke
+//     never paints over itself there. The outer part of its soft rim counts
+//     as something else: all of it would leave a dark line where a stroke
+//     crosses itself, and none of it a pale one.
+const STROKE_COMMON = `
+uniform highp usampler2D uPoints;
+uvec4 pointAt(int i) { return texelFetch(uPoints, ivec2(i % ${POINTS_WIDTH}, i / ${POINTS_WIDTH}), 0); }
+float progressOf(uvec4 point) { return float(point.z & 0xffffu) / 65535.0; }
+`;
+
 export const STROKE_VERTEX = `#version 300 es
 precision highp float;
 precision highp int;
-uniform highp usampler2D uPoints;
+layout(location = 0) in uvec3 aSegment;
 uniform highp sampler2D uTable;
 uniform vec4 uView;
 uniform float uPx;      // page units per device pixel
-uniform int uLayer;     // 0: resting stroke, 1: the stroke being drawn over it
-flat out vec4 vSegment;
+uniform float uUnder;   // opacity of the stroke's own ink below, 0: don't care
 flat out vec4 vRadii;   // start radius, end radius, plate growth, textured
-flat out vec4 vInk;     // color, opacity
-flat out vec4 vPlate;   // color, opacity
-flat out vec4 vJoins;   // directions of the segments before and after, 0: none
-flat out int vPhase;
-out vec2 vPage;
-
-uvec4 pointAt(int i) { return texelFetch(uPoints, ivec2(i % ${POINTS_WIDTH}, i / ${POINTS_WIDTH}), 0); }
+flat out vec4 vInk;     // color, _
+flat out vec4 vPlate;   // color, opacity against the ink's
+flat out vec2 vOpacity; // at the start and end
+flat out float vTo;     // progress the stroke ends at
+flat out float vNear;   // how far along the line to look for nearer segments
+flat out ivec4 vPlace;  // first point, segment, segments, slot
+${STROKE_COMMON}
 vec4 slotTexel(int slot, int k) {
   return texelFetch(uTable, ivec2((slot % ${SLOTS_PER_ROW}) * ${TEXELS_PER_SLOT} + k, slot / ${SLOTS_PER_ROW}), 0);
 }
@@ -49,91 +69,89 @@ vec2 joining(vec2 end, int first, int beyond, int count, float ahead, vec2 along
 }
 
 void main() {
-  int quad = gl_VertexID / ${VERTICES_PER_QUAD};
-  int corner = gl_VertexID - quad * ${VERTICES_PER_QUAD};
-  int slot = int(pointAt(quad / ${PHASES}).w);
-  vec4 place = slotTexel(slot, 0);      // first point, point count, textured, _
-  int first = int(place.x);
-  int count = int(place.y);
-  int local = quad - first * ${PHASES};
-  int phase = local / count;
-  int segment = local - phase * count;
-  vec4 stroke = slotTexel(slot, 3 + uLayer); // from, to, opacity, width scale
-  vec4 extra = slotTexel(slot, 5);      // end taper x2, order x2
-  float endTaper = uLayer == 0 ? extra.x : extra.y;
-  float order = uLayer == 0 ? extra.z : extra.w;
-
-  gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-  vSegment = vec4(0.0); vRadii = vec4(0.0); vInk = vec4(0.0); vPlate = vec4(0.0); vJoins = vec4(0.0);
-  vPhase = phase; vPage = vec2(0.0);
-  if (segment >= count - 1 || stroke.z <= 0.0) return;
-
-  uvec4 a = pointAt(first + segment);
-  uvec4 b = pointAt(first + segment + 1);
-  float ta = float(a.z & 0xffffu) / 65535.0;
-  float tb = float(b.z & 0xffffu) / 65535.0;
-  if (ta >= stroke.y || tb <= stroke.x) return;
-  float span = max(tb - ta, 1e-6);
-  float ua = clamp((stroke.x - ta) / span, 0.0, 1.0);
-  float ub = clamp((stroke.y - ta) / span, 0.0, 1.0);
-
+  int corner = gl_VertexID;
+  int index = int(aSegment.x & 0xffffffu);
+  bool atTip = (aSegment.x & ${SEGMENT_AT_TIP}u) != 0u;
+  uvec4 a = pointAt(index);
+  uvec4 b = pointAt(index + 1);
+  int slot = int(a.w);
+  vec4 place = slotTexel(slot, 0);      // first point, point count, textured, tip
   vec4 ink = slotTexel(slot, 1);        // color, radius
   vec4 plate = slotTexel(slot, 2);      // color, growth (0: no plate)
-  vec2 alphas = slotTexel(slot, 6).xy;  // ink's own alpha, plate opacity
+  vec4 extra = slotTexel(slot, 3);      // end taper, end once dry, ink's own alpha, plate opacity
+  int first = int(place.x);
+  int count = int(place.y);
+  int segment = index - first;
+  float to = atTip ? place.w : extra.y;
+  float endTaper = atTip ? extra.x : 1.0;
+
+  gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+  vRadii = vec4(0.0); vInk = vec4(0.0); vPlate = vec4(0.0); vOpacity = vec2(0.0);
+  vTo = to; vNear = 0.0; vPlace = ivec4(first, segment, count - 1, slot);
+  float ta = progressOf(a);
+  float tb = progressOf(b);
+  if (ta >= to) return;
+  float ub = clamp((to - ta) / max(tb - ta, 1e-6), 0.0, 1.0);
+
+  vec2 opacity = vec2(aSegment.y & 0xffffu, aSegment.y >> 16) / 65535.0;
+  vec2 widths = vec2(aSegment.z & 0xffffu, aSegment.z >> 16) / 65535.0 * ${MAX_WIDTH_SCALE}.0;
   vec2 pa = uintBitsToFloat(a.xy);
   vec2 pb = uintBitsToFloat(b.xy);
-  float ra = float((a.z >> 16) & 0xffu) / 255.0 * mix(1.0, float(a.z >> 24) / 255.0, endTaper);
-  float rb = float((b.z >> 16) & 0xffu) / 255.0 * mix(1.0, float(b.z >> 24) / 255.0, endTaper);
-  vec2 from = mix(pa, pb, ua);
-  vec2 to = mix(pa, pb, ub);
-  float radius = ink.w * stroke.w;
-  vRadii = vec4(mix(ra, rb, ua) * radius, mix(ra, rb, ub) * radius, plate.w, place.z);
-  vSegment = vec4(from, to);
-  float opacity = stroke.z;
-  vInk = vec4(ink.rgb, opacity * alphas.x);
-  vPlate = vec4(plate.rgb, opacity * alphas.y);
+  float ra = float((a.z >> 16) & 0xffu) / 255.0 * mix(1.0, float(a.z >> 24) / 255.0, endTaper) * widths.x;
+  float rb = float((b.z >> 16) & 0xffu) / 255.0 * mix(1.0, float(b.z >> 24) / 255.0, endTaper) * widths.y;
+  vec2 end = mix(pa, pb, ub);
+  vRadii = vec4(ra * ink.w, mix(ra, rb, ub) * ink.w, plate.w, place.z);
+  opacity.y = mix(opacity.x, opacity.y, ub);
+  opacity *= extra.z;
+  // Over its own dry ink, only what that doesn't already show.
+  float under = uUnder * extra.z;
+  if (uUnder > 0.0) opacity = max(vec2(0.0), 1.0 - (1.0 - opacity) / max(1.0 - under, 1e-4));
+  if (max(opacity.x, opacity.y) <= 0.0) return;
+  vOpacity = opacity;
+  vInk = vec4(ink.rgb, 0.0);
+  vPlate = vec4(plate.rgb, extra.w / max(extra.z, 1e-4));
 
-  // The solid phase only fills pixels the ink covers whole.
-  float widest = max(vRadii.x, vRadii.y);
-  float reach = phase == 0 ? widest - 0.5 * uPx : widest + plate.w + uPx;
-  if (reach <= 0.0) return;
+  float reach = max(vRadii.x, vRadii.y) + plate.w + uPx;
+  vNear = min((ink.w + plate.w + min(uPx, 2.0)) * 2.0, ${MAX_NEARBY_PX}.0);
   float wobble = place.z * 1.5;
   reach += wobble;
-  vec2 along = to - from;
+  vec2 along = end - pa;
   float len = length(along);
   along = len > 1e-6 ? along / len : vec2(1.0, 0.0);
   vec2 across = vec2(-along.y, along.x);
-  bool end = corner == 1 || corner == 2 || corner == 4;
-  bool far = corner == 2 || corner == 4 || corner == 5;
+  bool atEnd = (corner & 1) == 1;
+  bool far = (corner & 2) == 2;
   // Only the stroke's own ends need room for a round cap. Where it carries on
   // into the next segment, the quads just have to meet around the bend.
+  vec2 join = vec2(0.0);
   if (len > 1e-6) {
-    if (stroke.x < ta) vJoins.xy = joining(pa, first, segment - 1, count, -1.0, along);
-    if (stroke.y > tb) vJoins.zw = joining(pb, first, segment + 2, count, 1.0, along);
+    if (!atEnd) join = joining(pa, first, segment - 1, count, -1.0, along);
+    else if (to > tb) join = joining(pb, first, segment + 2, count, 1.0, along);
   }
-  vec2 join = end ? vJoins.zw : vJoins.xy;
   float past = join == vec2(0.0)
     ? reach
     : min(reach, reach * abs(dot(join, across)) + uPx + wobble);
-  vPage = (end ? to + along * past : from - along * past) + across * (far ? reach : -reach);
-  vec2 ndc = (vPage - uView.xy) / uView.zw * 2.0 - 1.0;
-  // Higher order is nearer. The step is well above the depth buffer's own.
-  gl_Position = vec4(ndc.x, -ndc.y, 1.0 - (order + 1.0) * ${2 ** -21}, 1.0);
+  vec2 page = (atEnd ? end + along * past : pa - along * past) + across * (far ? reach : -reach);
+  vec2 ndc = (page - uView.xy) / uView.zw * 2.0 - 1.0;
+  gl_Position = vec4(ndc.x, -ndc.y, 0.0, 1.0);
 }`;
 
 export const STROKE_FRAGMENT = `#version 300 es
 precision highp float;
 precision highp int;
+uniform vec4 uView;
 uniform float uPx;
-flat in vec4 vSegment;
+uniform float uHeight;  // device pixels
+uniform float uWhole;   // coverage from which a pixel counts as the stroke's
 flat in vec4 vRadii;
 flat in vec4 vInk;
 flat in vec4 vPlate;
-flat in vec4 vJoins;
-flat in int vPhase;
-in vec2 vPage;
+flat in vec2 vOpacity;
+flat in float vTo;
+flat in float vNear;
+flat in ivec4 vPlace;
 out vec4 outColor;
-
+${STROKE_COMMON}
 float hash(vec2 p) {
   p = fract(p * vec2(0.1031, 0.1030));
   p += dot(p, p.yx + 33.33);
@@ -151,38 +169,71 @@ float grain(vec2 p) {
   return sum - 0.47;
 }
 
+// Squared distance to a segment, how far along it, and its length. Neighbors
+// have to get the very same numbers for it as it does itself, so everything
+// comes from the page position of the pixel and the points as stored.
+vec3 segmentAt(uvec4 a, uvec4 b, vec2 page) {
+  vec2 pa = uintBitsToFloat(a.xy);
+  vec2 pb = uintBitsToFloat(b.xy);
+  float ta = progressOf(a);
+  float tb = progressOf(b);
+  if (tb > vTo) pb = mix(pa, pb, clamp((vTo - ta) / max(tb - ta, 1e-6), 0.0, 1.0));
+  vec2 along = pb - pa;
+  float square = dot(along, along);
+  vec2 offset = page - pa;
+  float at = square > 0.0 ? dot(offset, along) / square : 0.0;
+  float len = sqrt(square);
+  if (at <= 0.0) return vec3(dot(offset, offset), 0.0, len);
+  if (at >= 1.0) { vec2 past = page - pb; return vec3(dot(past, past), 1.0, len); }
+  vec2 off = offset - along * at;
+  return vec3(dot(off, off), at, len);
+}
+
 void main() {
-  vec2 page = vPage;
+  vec2 page = uView.xy + vec2(gl_FragCoord.x, uHeight - gl_FragCoord.y) * uPx;
   if (vRadii.w > 0.5) {
     // The ink style's wobble: the SVG filter shifts pixels by 2px of 0.04 noise.
     page += 2.0 * vec2(grain(page * 0.04), grain(page * 0.04 + 57.0));
   }
-  vec2 along = vSegment.zw - vSegment.xy;
-  vec2 offset = page - vSegment.xy;
-  if (vPhase > 0) {
-    // Past a joint the edge belongs to the next segment, which is nearer.
-    float slack = 0.02 * uPx;
-    vec2 beyond = page - vSegment.zw;
-    if (dot(offset, along) < 0.0 && dot(offset, vJoins.xy) < -slack) discard;
-    if (dot(beyond, along) > 0.0 && dot(beyond, vJoins.zw) > slack) discard;
+  int index = vPlace.x + vPlace.y;
+  uvec4 a = pointAt(index);
+  uvec4 b = pointAt(index + 1);
+  vec3 own = segmentAt(a, b, page);
+  float radius = mix(vRadii.x, vRadii.y, own.y);
+  float edge = radius - sqrt(own.x);
+  if ((edge + vRadii.z) / uPx + 0.5 <= 0.0) discard;
+
+  float gap = 0.0;
+  for (int i = 1; i <= ${NEARBY_SEGMENTS}; i++) {
+    if (vPlace.y + i >= vPlace.z || gap > vNear || progressOf(b) >= vTo) break;
+    a = b;
+    b = pointAt(index + i + 1);
+    vec3 other = segmentAt(a, b, page);
+    if (other.x < own.x) discard;
+    gap += other.z;
   }
-  float h = clamp(dot(offset, along) / max(dot(along, along), 1e-9), 0.0, 1.0);
-  float radius = mix(vRadii.x, vRadii.y, h);
-  float edge = radius - length(offset - along * h);
+  gap = 0.0;
+  a = pointAt(index);
+  for (int i = 1; i <= ${NEARBY_SEGMENTS}; i++) {
+    if (vPlace.y - i < 0 || gap > vNear) break;
+    b = a;
+    a = pointAt(index - i);
+    vec3 other = segmentAt(a, b, page);
+    if (other.x <= own.x) discard;
+    gap += other.z;
+  }
+
+  float cover = clamp(edge / uPx + 0.5, 0.0, 1.0);
+  float opacity = mix(vOpacity.x, vOpacity.y, own.y);
   // A stroke thinner than a pixel covers only part of it.
-  float ink = clamp(edge / uPx + 0.5, 0.0, 1.0) * min(1.0, 2.0 * radius / uPx);
-  float solid = clamp(edge / uPx + 0.5, 0.0, 1.0);
-  // Later phases leave alone what earlier ones drew because of its depth, so
-  // they only turn away pixels that are too far out, never ones too far in: the
-  // two could round differently and leave a pixel to neither.
-  if (vPhase == 0 && solid < 1.0) discard;
-  if (vPhase == 1 && solid <= 0.0) discard;
-  float inkA = ink * vInk.a;
+  float inkA = cover * min(1.0, 2.0 * radius / uPx) * opacity;
   float plateA = vRadii.z > 0.0
-    ? clamp((edge + vRadii.z) / uPx + 0.5, 0.0, 1.0) * vPlate.a * (1.0 - inkA)
+    ? clamp((edge + vRadii.z) / uPx + 0.5, 0.0, 1.0) * vPlate.a * opacity * (1.0 - inkA)
     : 0.0;
   if (inkA + plateA <= 0.0) discard;
   outColor = vec4(vInk.rgb * inkA + vPlate.rgb * plateA, inkA + plateA);
+  int id = (vPlace.w % ${DEPTH_IDS}) * 2 + (cover < uWhole ? 1 : 0) + 1;
+  gl_FragDepth = float(id) * ${2 ** -22};
 }`;
 
 /** Floats per ripple instance: see RippleInstance in InkCanvas. */
@@ -277,6 +328,26 @@ void main() {
   } else {
     outColor = texel;
   }
+}`;
+
+// A tile of ink, easing from an older drawing of it, and which stroke is on top.
+export const TILE_FRAGMENT = `#version 300 es
+precision highp float;
+precision highp int;
+uniform sampler2D uTexture;
+uniform sampler2D uBefore;
+uniform highp sampler2D uDepth;
+uniform float uFresh;    // 1: only the new drawing
+uniform int uHasDepth;
+in vec2 vUv;
+out vec4 outColor;
+void main() {
+  vec4 texel = texture(uTexture, vUv);
+  outColor = uFresh < 1.0 ? mix(texture(uBefore, vUv), texel, uFresh) : texel;
+  // Rounded to a whole id, in case the two depth buffers store it differently.
+  gl_FragDepth = uHasDepth == 1
+    ? floor(texture(uDepth, vUv).r * ${2 ** 22}.0 + 0.5) * ${2 ** -22}
+    : 1.0;
 }`;
 
 // Cursor icons: one point-sized sprite per moving trail, from an atlas.

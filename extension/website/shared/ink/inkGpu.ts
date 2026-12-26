@@ -12,26 +12,16 @@ import {
   SPRITE_VERTEX,
   STROKE_FRAGMENT,
   STROKE_VERTEX,
+  TILE_FRAGMENT,
+  WORDS_PER_SEGMENT,
 } from "./inkShaders";
 import { CursorSprites } from "./cursorSprites";
-import { TILE_PX } from "./inkTiles";
 
 export interface Surface {
   texture: WebGLTexture;
   framebuffer: WebGLFramebuffer;
   precise: boolean;
 }
-
-type MultiDraw = {
-  multiDrawArraysWEBGL(
-    mode: number,
-    firsts: Int32Array,
-    firstsOffset: number,
-    counts: Int32Array,
-    countsOffset: number,
-    drawCount: number,
-  ): void;
-};
 
 export interface Program {
   program: WebGLProgram;
@@ -41,14 +31,16 @@ export interface Program {
 /** Everything that lives on the GPU and has to be made again after a lost context. */
 export interface Gpu {
   gl: WebGL2RenderingContext;
-  multiDraw: MultiDraw | null;
   /** Whether tiles can hold 16 bits per channel. */
   canBePrecise: boolean;
   stroke: Program;
   ripple: Program;
   copy: Program;
+  tile: Program;
   sprite: Program;
   emptyVao: WebGLVertexArrayObject;
+  segmentVao: WebGLVertexArrayObject;
+  segmentBuffer: WebGLBuffer;
   rippleVao: WebGLVertexArrayObject;
   rippleBuffer: WebGLBuffer;
   spriteVao: WebGLVertexArrayObject;
@@ -56,9 +48,10 @@ export interface Gpu {
   spriteTexture: WebGLTexture;
   points: WebGLTexture;
   pointRows: number;
+  /** Stands in where a tile keeps no depth. */
+  noDepth: WebGLTexture;
   table: WebGLTexture;
   tableRows: number;
-  tileDepth: WebGLRenderbuffer;
   /** Screen-sized target the moving and rested rings are multiplied in. */
   light: (Surface & { width: number; height: number }) | null;
 }
@@ -76,7 +69,10 @@ function compile(
     const shader = gl.createShader(type)!;
     gl.shaderSource(shader, source);
     gl.compileShader(shader);
-    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS) && !gl.isContextLost()) {
+    if (
+      !gl.getShaderParameter(shader, gl.COMPILE_STATUS) &&
+      !gl.isContextLost()
+    ) {
       throw new Error(`Ink shader: ${gl.getShaderInfoLog(shader)}`);
     }
     gl.attachShader(program, shader);
@@ -140,10 +136,19 @@ export function createSurface(
   return { texture, framebuffer, precise };
 }
 
-export function deleteSurface(
+/** Remembers which stroke lies on top at each pixel of a tile. */
+export function createDepth(
   { gl }: Pick<Gpu, "gl">,
-  surface: Surface,
-): void {
+  width: number,
+  height: number,
+): WebGLTexture {
+  gl.activeTexture(gl.TEXTURE0);
+  const depth = dataTexture(gl);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, width, height);
+  return depth;
+}
+
+export function deleteSurface({ gl }: Pick<Gpu, "gl">, surface: Surface): void {
   gl.deleteFramebuffer(surface.framebuffer);
   gl.deleteTexture(surface.texture);
 }
@@ -219,26 +224,28 @@ export function createGpu(gl: WebGL2RenderingContext): Gpu {
     CursorSprites.atlasPx,
     CursorSprites.atlasPx,
   );
-  const tileDepth = gl.createRenderbuffer()!;
-  gl.bindRenderbuffer(gl.RENDERBUFFER, tileDepth);
-  gl.renderbufferStorage(
-    gl.RENDERBUFFER,
-    gl.DEPTH_COMPONENT24,
-    TILE_PX,
-    TILE_PX,
-  );
+  const segmentVao = gl.createVertexArray()!;
+  const segmentBuffer = gl.createBuffer()!;
+  gl.bindVertexArray(segmentVao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, segmentBuffer);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribIPointer(0, WORDS_PER_SEGMENT, gl.UNSIGNED_INT, 0, 0);
+  gl.vertexAttribDivisor(0, 1);
+  gl.bindVertexArray(null);
   return {
     gl,
-    multiDraw: gl.getExtension("WEBGL_multi_draw") as MultiDraw | null,
     canBePrecise: Boolean(
       gl.getExtension("EXT_color_buffer_half_float") ??
-        gl.getExtension("EXT_color_buffer_float"),
+      gl.getExtension("EXT_color_buffer_float"),
     ),
     stroke: compile(gl, STROKE_VERTEX, STROKE_FRAGMENT),
     ripple: compile(gl, RIPPLE_VERTEX, RIPPLE_FRAGMENT),
     copy: compile(gl, COPY_VERTEX, COPY_FRAGMENT),
+    tile: compile(gl, COPY_VERTEX, TILE_FRAGMENT),
     sprite: compile(gl, SPRITE_VERTEX, SPRITE_FRAGMENT),
     emptyVao: gl.createVertexArray()!,
+    segmentVao,
+    segmentBuffer,
     rippleVao: ripples.vao,
     rippleBuffer: ripples.buffer,
     spriteVao: spriteArrays.vao,
@@ -246,9 +253,9 @@ export function createGpu(gl: WebGL2RenderingContext): Gpu {
     spriteTexture,
     points: dataTexture(gl),
     pointRows: 0,
+    noDepth: createDepth({ gl }, 1, 1),
     table: dataTexture(gl),
     tableRows: 0,
-    tileDepth,
     light: null,
   };
 }

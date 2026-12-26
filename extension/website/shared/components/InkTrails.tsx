@@ -1,7 +1,13 @@
 // ABOUTME: Looping trail playback on the GPU, where every trail stays on the page.
 // ABOUTME: Same props as AnimatedTrails, which it hands over to when WebGL2 isn't available.
 
-import React, { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, {
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { InkPlayback } from "../ink/inkPlayback";
 import { useCinematicCamera } from "../hooks/useCinematicCamera";
 import { useInkCanvas, type InkProps } from "../hooks/useInkCanvas";
@@ -14,7 +20,7 @@ import { AnimatedTrails, type AnimatedTrailsProps } from "./AnimatedTrails";
 export interface InkTrailsProps extends AnimatedTrailsProps, InkProps {
   /** Every trail is on the page from the start, and the loop plays over them. */
   startDrawn?: boolean;
-  /** Opacity finished trails keep for good. COMPLETED_OPACITY by default. */
+  /** Opacity ink dries to and keeps for good. COMPLETED_OPACITY by default. */
   finishedOpacity?: number;
 }
 
@@ -38,7 +44,6 @@ function GpuTrails(props: InkTrailsProps & { onUnavailable: () => void }) {
   const {
     trailStates,
     timeRange,
-    windowSize = 50,
     finishedOpacity,
     cinematic = null,
     cinematicNextSignal = 0,
@@ -83,7 +88,6 @@ function GpuTrails(props: InkTrailsProps & { onUnavailable: () => void }) {
     const carriesOn = playback.setTrails(trailStates, {
       loopMs: timeRange.duration,
       finishedOpacity,
-      windowSize,
     });
     if (trailStates.length === 0) {
       inkRef.current.render({ view: viewRef.current }, performance.now());
@@ -174,7 +178,10 @@ function GpuTrails(props: InkTrailsProps & { onUnavailable: () => void }) {
         (documentSpace
           ? { x: window.scrollX, y: window.scrollY, w: width, h: height }
           : { x: 0, y: 0, w: width, h: height });
-      ink.render({ view: viewRef.current, cursors: playback.cursors }, timestamp);
+      ink.render(
+        { view: viewRef.current, cursors: playback.cursors },
+        timestamp,
+      );
     };
 
     return startPlaybackLoop({
@@ -194,7 +201,7 @@ function GpuTrails(props: InkTrailsProps & { onUnavailable: () => void }) {
       },
       onFrame: draw,
     });
-  }, [trailStates, timeRange.duration, windowSize, finishedOpacity]);
+  }, [trailStates, timeRange.duration, finishedOpacity]);
 
   return (
     <div

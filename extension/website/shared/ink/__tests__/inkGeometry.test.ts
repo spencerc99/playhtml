@@ -1,13 +1,12 @@
 // ABOUTME: Checks the packed centerline a trail becomes before it reaches the GPU.
-// ABOUTME: Covers smoothing, tapers, chunk bounds and the opacity used when redrawing over ink.
+// ABOUTME: Covers smoothing, tapers, and the pieces a stroke is painted in.
 
 import { describe, expect, it } from "vitest";
 import {
-  CHUNK_SEGMENTS,
+  PIECE_MS,
   WORDS_PER_POINT,
   buildInkGeometry,
   curvePointAt,
-  opacityOver,
 } from "../inkGeometry";
 
 const zigzag = Array.from({ length: 200 }, (_, i) => ({
@@ -33,7 +32,11 @@ describe("buildInkGeometry", () => {
   it("runs from the first point to the last with progress never going back", () => {
     const points = unpack(buildInkGeometry(zigzag));
     expect(points[0]).toMatchObject({ x: 0, y: 0, progress: 0 });
-    expect(points[points.length - 1]).toMatchObject({ x: 1990, y: 40, progress: 1 });
+    expect(points[points.length - 1]).toMatchObject({
+      x: 1990,
+      y: 40,
+      progress: 1,
+    });
     for (let i = 1; i < points.length; i++) {
       expect(points[i].progress).toBeGreaterThanOrEqual(points[i - 1].progress);
     }
@@ -51,28 +54,50 @@ describe("buildInkGeometry", () => {
     const tapered = unpack(buildInkGeometry(zigzag));
     expect(tapered[0].startTaper).toBe(0);
     expect(tapered[tapered.length - 1].endTaper).toBe(0);
-    const carriedOn = unpack(buildInkGeometry(zigzag, true));
+    const carriedOn = unpack(buildInkGeometry(zigzag, { bluntStart: true }));
     expect(carriedOn.every(({ startTaper }) => startTaper === 1)).toBe(true);
     expect(carriedOn[carriedOn.length - 1].endTaper).toBe(0);
   });
 
-  it("bounds every chunk's points, including the one it shares with the next", () => {
-    const geometry = buildInkGeometry(zigzag);
+  it("cuts the line into pieces of a fraction of a second, and bounds each", () => {
+    const msPerPoint = 50;
+    const geometry = buildInkGeometry(zigzag, { msPerPoint });
     const points = unpack(geometry);
-    points.slice(0, -1).forEach((_, segment) => {
-      const at = Math.floor(segment / CHUNK_SEGMENTS) * 4;
-      const [minX, minY, maxX, maxY] = geometry.chunkBounds.slice(at, at + 4);
-      for (const { x, y } of [points[segment], points[segment + 1]]) {
-        expect(x).toBeGreaterThanOrEqual(minX);
-        expect(x).toBeLessThanOrEqual(maxX);
-        expect(y).toBeGreaterThanOrEqual(minY);
-        expect(y).toBeLessThanOrEqual(maxY);
+    const { count, firsts, starts, bounds } = geometry.pieces;
+    const lengthMs = msPerPoint * (zigzag.length - 1);
+    expect(firsts[0]).toBe(0);
+    expect(firsts[count]).toBe(geometry.count - 1);
+    for (let piece = 0; piece < count; piece++) {
+      const took = (starts[piece + 1] - starts[piece]) * lengthMs;
+      expect(took).toBeLessThan(PIECE_MS * 1.5);
+      expect(points[firsts[piece]].progress).toBeCloseTo(starts[piece], 3);
+      const [minX, minY, maxX, maxY] = bounds.slice(piece * 4, piece * 4 + 4);
+      for (let i = firsts[piece]; i <= firsts[piece + 1]; i++) {
+        expect(points[i].x).toBeGreaterThanOrEqual(minX);
+        expect(points[i].x).toBeLessThanOrEqual(maxX);
+        expect(points[i].y).toBeGreaterThanOrEqual(minY);
+        expect(points[i].y).toBeLessThanOrEqual(maxY);
       }
-    });
+    }
+  });
+
+  it("keeps the pieces it had when a line grows after a rest", () => {
+    const options = { msPerPoint: 50, bluntEnd: true };
+    const before = buildInkGeometry(zigzag.slice(0, 100), options);
+    const after = buildInkGeometry(zigzag, { ...options, rests: [99] });
+    const { count, firsts } = before.pieces;
+    expect(after.pieces.firsts.slice(0, count + 1)).toEqual(firsts);
+    const place = ({ x, y }: { x: number; y: number }) => [x, y];
+    expect(unpack(after).slice(0, before.count).map(place)).toEqual(
+      unpack(before).map(place),
+    );
   });
 
   it("leaves out points a straight line doesn't need, keeping the tapers", () => {
-    const straight = Array.from({ length: 500 }, (_, i) => ({ x: i * 2, y: 0 }));
+    const straight = Array.from({ length: 500 }, (_, i) => ({
+      x: i * 2,
+      y: 0,
+    }));
     const geometry = buildInkGeometry(straight);
     expect(geometry.count).toBeLessThan(80);
     const points = unpack(geometry);
@@ -82,7 +107,9 @@ describe("buildInkGeometry", () => {
 
   it("keeps enough points that the tip stays where the cursor is", () => {
     // Someone who stops partway: the path is straight but the pace isn't.
-    const xs = Array.from({ length: 200 }, (_, i) => (i < 100 ? i * 4 : 400 + i / 10));
+    const xs = Array.from({ length: 200 }, (_, i) =>
+      i < 100 ? i * 4 : 400 + i / 10,
+    );
     const path = xs.map((x) => ({ x, y: 0 }));
     const points = unpack(buildInkGeometry(path));
     for (let progress = 0; progress < 1; progress += 0.01) {
@@ -98,18 +125,5 @@ describe("buildInkGeometry", () => {
   it("makes nothing of a trail with fewer than two points", () => {
     expect(buildInkGeometry([]).count).toBe(0);
     expect(buildInkGeometry([{ x: 1, y: 1 }]).count).toBe(0);
-  });
-});
-
-describe("opacityOver", () => {
-  it("reads as the target once it is painted over what was there", () => {
-    const under = 0.22;
-    const painted = opacityOver(0.7, under);
-    expect(painted + under * (1 - painted)).toBeCloseTo(0.7);
-  });
-
-  it("paints nothing over ink that is already darker", () => {
-    expect(opacityOver(0.2, 0.5)).toBe(0);
-    expect(opacityOver(0.5, 1)).toBe(0);
   });
 });

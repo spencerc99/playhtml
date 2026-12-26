@@ -6,9 +6,16 @@ export interface Point {
   y: number;
 }
 
-/** Points per chunk. Each chunk has its own bounds, so a zoomed-in tile draws
- * only the stretch of a long trail that crosses it. */
-export const CHUNK_SEGMENTS = 64;
+/** How long a piece of a stroke is, by the time it took to draw. Pieces are
+ * what trails stack by: where two lines cross, the later piece lies on top. */
+export const PIECE_MS = 200;
+const MAX_PIECE_SEGMENTS = 64;
+
+/** A pixel belongs to the nearest segment among this many on either side, so
+ * neighbors never paint it twice. See STROKE_FRAGMENT. */
+export const NEARBY_SEGMENTS = 16;
+/** Longest stretch of line that search ever crosses. */
+export const MAX_NEARBY_PX = 40;
 
 /** 32-bit words per packed point: x, y, (progress, tapers), owning slot. */
 export const WORDS_PER_POINT = 4;
@@ -27,12 +34,40 @@ const STRAIGHT_PX = 0.05;
 const TIP_DRIFT_PX = 0.5;
 const MAX_MERGED = 24;
 
+/** A stroke cut into the pieces it is painted in, in the order it was drawn. */
+export interface InkPieces {
+  count: number;
+  /** First segment of each piece, then the number of segments. */
+  firsts: Int32Array;
+  /** Progress at the start of each piece, then 1. */
+  starts: Float32Array;
+  /** minX, minY, maxX, maxY of each piece's centerline. */
+  bounds: Float32Array;
+  /** Progress past which nothing changes how a piece looks. Infinity: not until
+   * the stroke is finished. */
+  settled: Float32Array;
+}
+
 export interface InkGeometry {
   /** WORDS_PER_POINT words per point; the slot word is left at 0. */
   words: Uint32Array;
   count: number;
-  /** minX, minY, maxX, maxY per chunk of CHUNK_SEGMENTS segments. */
-  chunkBounds: Float32Array;
+  pieces: InkPieces;
+}
+
+export interface InkGeometryOptions {
+  /** Leaves the start at full width, for a stroke that carries on from another. */
+  bluntStart?: boolean;
+  /** Leaves the end at full width, for a stroke that may still grow. Growing it
+   * then leaves every piece but the last where it was. */
+  bluntEnd?: boolean;
+  /** Time from one point to the next. */
+  msPerPoint?: number;
+  /** How far along the line segments can still share pixels. */
+  nearPx?: number;
+  /** Points the line rested at before it grew. It runs right through them, and
+   * a new piece starts at each. */
+  rests?: readonly number[];
 }
 
 const easeTaperStart = (t: number) => t * (2 - t);
@@ -43,7 +78,10 @@ const easeTaperEnd = (t: number) => (t - 1) ** 3 + 1;
  * of its points, which is how the SVG renderer rounds its outline. Progress is
  * by point index, as everywhere else in trail playback.
  */
-export function curvePointAt(points: readonly Point[], progress: number): Point {
+export function curvePointAt(
+  points: readonly Point[],
+  progress: number,
+): Point {
   const last = points.length - 1;
   if (last <= 0) return { x: points[0]?.x ?? 0, y: points[0]?.y ?? 0 };
   const position = Math.min(last, Math.max(0, progress * last));
@@ -72,32 +110,38 @@ export function curvePointAt(points: readonly Point[], progress: number): Point 
   };
 }
 
-/** `bluntStart` leaves the start at full width, for a stroke that carries on
- * from the end of another. */
 export function buildInkGeometry(
   points: readonly Point[],
-  bluntStart = false,
+  {
+    bluntStart = false,
+    bluntEnd = false,
+    msPerPoint = 0,
+    nearPx = MAX_NEARBY_PX,
+    rests = [],
+  }: InkGeometryOptions = {},
 ): InkGeometry {
   const last = points.length - 1;
   let xs: number[] = [];
   let ys: number[] = [];
   let ts: number[] = [];
+  /** Samples a piece has to start at. */
+  const breaks = new Set<number>();
   const push = (x: number, y: number, t: number) => {
     xs.push(x);
     ys.push(y);
     ts.push(t);
   };
 
-  if (last >= 1) {
-    push(points[0].x, points[0].y, 0);
-    if (last > 1) {
+  /** Everything after `from`, up to and including `to`. */
+  const pushStretch = (from: number, to: number) => {
+    if (to - from > 1) {
       push(
-        (points[0].x + points[1].x) / 2,
-        (points[0].y + points[1].y) / 2,
-        0.5 / last,
+        (points[from].x + points[from + 1].x) / 2,
+        (points[from].y + points[from + 1].y) / 2,
+        from + 0.5,
       );
     }
-    for (let i = 1; i < last; i++) {
+    for (let i = from + 1; i < to; i++) {
       const a = points[i - 1];
       const b = points[i];
       const c = points[i + 1];
@@ -116,11 +160,22 @@ export function buildInkGeometry(
         push(
           v * v * startX + 2 * v * u * b.x + u * u * endX,
           v * v * startY + 2 * v * u * b.y + u * u * endY,
-          (i - 0.5 + u) / last,
+          i - 0.5 + u,
         );
       }
     }
-    push(points[last].x, points[last].y, 1);
+    push(points[to].x, points[to].y, to);
+  };
+
+  if (last >= 1) {
+    push(points[0].x, points[0].y, 0);
+    let from = 0;
+    for (const rest of [...rests, last]) {
+      if (rest <= from || rest > last) continue;
+      pushStretch(from, rest);
+      breaks.add(xs.length - 1);
+      from = rest;
+    }
   }
 
   const sampled = xs.length;
@@ -132,7 +187,17 @@ export function buildInkGeometry(
   }
   const total = sampled > 0 ? lengths[sampled - 1] : 0;
 
-  const kept = straighten(xs, ys, ts, lengths);
+  const pieceSpan = msPerPoint > 0 ? PIECE_MS / msPerPoint : Infinity;
+  const kept = straighten(
+    { xs, ys, ts, lengths },
+    bluntEnd ? Infinity : total,
+    pieceSpan,
+    breaks,
+  );
+  const starters = new Set<number>();
+  kept.forEach((i, at) => {
+    if (breaks.has(i)) starters.add(at);
+  });
   xs = kept.map((i) => xs[i]);
   ys = kept.map((i) => ys[i]);
   ts = kept.map((i) => ts[i]);
@@ -143,8 +208,10 @@ export function buildInkGeometry(
   const floats = new Float32Array(words.buffer);
   for (let i = 0; i < count; i++) {
     const fromStart = bluntStart ? 1 : Math.min(1, lengths[i] / TAPER_PX);
-    const toEnd = Math.min(1, (total - lengths[i]) / TAPER_PX);
-    const progress = Math.round(Math.min(1, Math.max(0, ts[i])) * 0xffff);
+    const toEnd = bluntEnd ? 1 : Math.min(1, (total - lengths[i]) / TAPER_PX);
+    const progress = Math.round(
+      Math.min(1, Math.max(0, ts[i] / last)) * 0xffff,
+    );
     const startTaper = Math.round(easeTaperStart(fromStart) * 0xff);
     const endTaper = Math.round(easeTaperEnd(toEnd) * 0xff);
     const word = i * WORDS_PER_POINT;
@@ -153,39 +220,92 @@ export function buildInkGeometry(
     words[word + 2] = (progress | (startTaper << 16) | (endTaper << 24)) >>> 0;
   }
 
-  const segments = Math.max(0, count - 1);
-  const chunks = Math.ceil(segments / CHUNK_SEGMENTS);
-  const chunkBounds = new Float32Array(chunks * 4);
-  for (let chunk = 0; chunk < chunks; chunk++) {
+  return {
+    words,
+    count,
+    pieces: cutPieces({ xs, ys, ts, lengths }, pieceSpan, starters, nearPx),
+  };
+}
+
+interface Samples {
+  xs: readonly number[];
+  ys: readonly number[];
+  /** In points of the trail. */
+  ts: readonly number[];
+  lengths: readonly number[];
+}
+
+/** Every choice looks only at the line so far, so a line that grows keeps the
+ * pieces it had. */
+function cutPieces(
+  { xs, ys, ts, lengths }: Samples,
+  span: number,
+  starters: ReadonlySet<number>,
+  nearPx: number,
+): InkPieces {
+  const segments = Math.max(0, xs.length - 1);
+  const last = ts[segments] ?? 1;
+  const firsts: number[] = [];
+  for (let segment = 0; segment < segments; segment++) {
+    const first = firsts[firsts.length - 1];
+    if (
+      first === undefined ||
+      starters.has(segment) ||
+      segment - first >= MAX_PIECE_SEGMENTS ||
+      ts[segment] - ts[first] >= span * 0.999
+    ) {
+      firsts.push(segment);
+    }
+  }
+  const count = firsts.length;
+  const starts = new Float32Array(count + 1).fill(1);
+  const bounds = new Float32Array(count * 4);
+  const settled = new Float32Array(count).fill(Infinity);
+  for (let piece = 0; piece < count; piece++) {
+    starts[piece] = ts[firsts[piece]] / last;
+    const end = firsts[piece + 1] ?? segments;
     let minX = Infinity;
     let minY = Infinity;
     let maxX = -Infinity;
     let maxY = -Infinity;
-    const end = Math.min(count - 1, (chunk + 1) * CHUNK_SEGMENTS);
-    for (let i = chunk * CHUNK_SEGMENTS; i <= end; i++) {
+    for (let i = firsts[piece]; i <= end; i++) {
       minX = Math.min(minX, xs[i]);
       minY = Math.min(minY, ys[i]);
       maxX = Math.max(maxX, xs[i]);
       maxY = Math.max(maxY, ys[i]);
     }
-    chunkBounds.set([minX, minY, maxX, maxY], chunk * 4);
+    bounds.set([minX, minY, maxX, maxY], piece * 4);
+    let beyond = end;
+    while (
+      beyond < segments &&
+      beyond - end < NEARBY_SEGMENTS &&
+      lengths[beyond] - lengths[end] <= nearPx
+    ) {
+      beyond++;
+    }
+    if (beyond < segments) settled[piece] = ts[beyond] / last;
   }
-
-  return { words, count, chunkBounds };
+  return {
+    count,
+    firsts: Int32Array.from([...firsts, segments]),
+    starts,
+    bounds,
+    settled,
+  };
 }
 
 /** The points a stroke can't do without: every quad saved is one the GPU
  * doesn't draw, every frame the stroke moves. The tapered ends keep all of
  * theirs, since width runs straight between points too. */
 function straighten(
-  xs: readonly number[],
-  ys: readonly number[],
-  ts: readonly number[],
-  lengths: readonly number[],
+  { xs, ys, ts, lengths }: Samples,
+  total: number,
+  /** Longest stretch one segment may cover, in points of the trail. */
+  span: number,
+  breaks: ReadonlySet<number>,
 ): number[] {
   const last = xs.length - 1;
   if (last < 0) return [];
-  const total = lengths[last];
   const isStraight = (from: number, to: number) => {
     const dx = xs[to] - xs[from];
     const dy = ys[to] - ys[from];
@@ -209,7 +329,9 @@ function straighten(
     let to = from + 1;
     while (
       to < last &&
+      !breaks.has(to) &&
       to - from < MAX_MERGED &&
+      ts[to + 1] - ts[from] <= span &&
       lengths[from] >= TAPER_PX &&
       total - lengths[to + 1] >= TAPER_PX &&
       isStraight(from, to + 1)
@@ -220,13 +342,4 @@ function straighten(
     from = to;
   }
   return kept;
-}
-
-/**
- * Opacity for a stroke drawn over the same line already on the page at `under`,
- * so the two together read as `target` and not darker.
- */
-export function opacityOver(target: number, under: number): number {
-  if (under >= 1) return 0;
-  return Math.max(0, 1 - (1 - target) / (1 - under));
 }

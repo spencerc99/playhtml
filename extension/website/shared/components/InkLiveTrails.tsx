@@ -23,7 +23,7 @@ export type InkLiveTrailsProps = Omit<
   "keepSettled" | "startDrawn"
 > &
   InkProps & {
-    /** Opacity finished trails keep for good. COMPLETED_OPACITY by default. */
+    /** Opacity ink dries to and keeps for good. COMPLETED_OPACITY by default. */
     finishedOpacity?: number;
   };
 
@@ -46,7 +46,9 @@ export const InkLiveTrails: React.FC<InkLiveTrailsProps> = memo((props) => {
     } = props;
     return <LiveTrails {...rest} />;
   }
-  return <GpuLiveTrails {...props} onUnavailable={() => setUnavailable(true)} />;
+  return (
+    <GpuLiveTrails {...props} onUnavailable={() => setUnavailable(true)} />
+  );
 });
 
 /** Gives each tracing trail a number the camera and sound can follow. */
@@ -150,7 +152,8 @@ function GpuLiveTrails(
     const finish = (ids: string[]) => {
       if (ids.length === 0) return;
       const { onTrailsRemoved, soundEngine } = latest.current;
-      for (const number of numbers.retire(ids)) soundEngine?.retireTrail(number);
+      for (const number of numbers.retire(ids))
+        soundEngine?.retireTrail(number);
       onTrailsRemoved?.(ids);
     };
 

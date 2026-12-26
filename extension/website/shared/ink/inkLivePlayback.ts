@@ -1,62 +1,44 @@
 // ABOUTME: Draws live trails on an InkCanvas as their points stream in, and keeps every one.
-// ABOUTME: A trail that stops moving settles into the page as ink, and its events can be freed.
+// ABOUTME: Once someone stops moving their events can be freed: the ink stays without them.
 
 import type { TrailState } from "../types";
 import type { TrailRenderer } from "../styles/trailRenderers";
 import { COMPLETED_OPACITY } from "../components/trailPrimitives";
 import { getPacedDrawDuration } from "../utils/trailAnimation";
-import type { InkCanvas, InkCursor, StrokeState } from "./InkCanvas";
+import type { InkCanvas, InkCursor } from "./InkCanvas";
 import { curvePointAt } from "./inkGeometry";
-import {
-  inkRipple,
-  splitStroke,
-  type InkPlaybackSettings,
-} from "./inkPlayback";
+import { inkRipple, type InkPlaybackSettings } from "./inkPlayback";
 
-/** A stroke that has drawn up to its tip and gained nothing for this long is
- * finished. Longer than the gaps between batches, so someone still moving
- * keeps a solid line. */
+/** A trail that has drawn up to its tip and gained nothing for this long is
+ * finished. */
 export const SETTLE_MS = 8000;
-const DIM_FADE_MS = 1200;
-/** When finished strokes end up fainter than COMPLETED_OPACITY, they stay at that
- * for a while, so the page shows who was here lately, then sink the rest of the
- * way. On a busy page the newest ones push the older ones out sooner. */
-const RECENT_MS = 60_000;
-const MAX_RECENT = 60;
-const SINK_MS = 8000;
-/** With more than this many waiting to settle, or sinking, they do it faster,
- * so a crowd never leaves thousands of strokes to redraw every frame. */
-const EASY_CROWD = 150;
-const MIN_SETTLE_MS = 2500;
-const MIN_SINK_MS = 1000;
+/** Someone who stops for this long has lifted the pen. Their line may still
+ * grow, but not change. */
+const REST_MS = 300;
 
-const hurried = (ms: number, leastMs: number, count: number) =>
-  Math.max(leastMs, ms * Math.min(1, EASY_CROWD / Math.max(1, count)));
-const TAPER_MS = 400;
-
-/** One stretch of a person's trail. Coming back after a rest starts another. */
-interface Segment {
+/** The stroke a trail is drawing. */
+interface LiveStroke {
   slot: number;
-  /** Place among all strokes, by when each started. */
-  order: number;
-  /** Varied points of the trail this stretch covers. */
+  /** First point of the trail in this stroke. */
   from: number;
-  to: number;
-  settledAt: number | null;
-  sinksAt: number;
-  /** How far it has sunk to its lasting opacity, 0 to 1. */
-  sunk: number;
+  /** Points of the stroke where the line rested before it grew. */
+  rests: number[];
+  msPerPoint: number;
 }
 
 interface LiveEntry {
   trail: TrailState;
-  segments: Segment[];
+  stroke: LiveStroke;
+  /** The page changed size. The ink was stretched to follow, but new points no
+   * longer fit it exactly, so they start another stroke. */
+  resized: boolean;
   /** How long drawing the whole trail takes. */
   drawMs: number;
   /** When the drawing would have started, for it to be where it is now. */
   seenAt: number;
   progress: number;
   caughtUpAt: number | null;
+  rested: boolean;
   clicksOpened: number;
   /** No longer in the data: nothing more is coming. */
   left: boolean;
@@ -82,36 +64,13 @@ interface LiveFrameOptions {
   }) => void;
 }
 
-/** How visible a stretch is, some ms after it finished and part way sunk. */
-export function settledOpacity(
-  sinceSettled: number,
-  sunk: number,
-  lasting: number,
-): number {
-  const dimmed = Math.min(1, Math.max(0, sinceSettled / DIM_FADE_MS));
-  const recent = Math.max(COMPLETED_OPACITY, lasting);
-  const opacity = 1 - (1 - recent) * dimmed;
-  return opacity + (lasting - opacity) * sunk;
-}
-
 export class InkLivePlayback {
   readonly heads: LiveHead[] = [];
   readonly cursors: InkCursor[] = [];
   private entries = new Map<string, LiveEntry>();
   /** Trails that are ink now but still in the data, and the points they had. */
   private inked = new Map<string, number>();
-  /** Finished stretches that haven't begun to sink, oldest first. */
-  private recent: Segment[] = [];
-  private readonly under: { slot: number; at: number; state: StrokeState }[] = [];
-  private readonly over: { slot: number; at: number; state: StrokeState }[] = [];
   private strokesStarted = 0;
-  /** Stretches done sinking, to hand over as ink this frame. */
-  private readonly sunk: Segment[] = [];
-  /** How many strokes last frame were sinking, or done and waiting for more. */
-  private sinking = 0;
-  private waiting = 0;
-  private settleMs = SETTLE_MS;
-  private lastClockMs: number | null = null;
 
   constructor(
     private readonly ink: InkCanvas,
@@ -122,9 +81,10 @@ export class InkLivePlayback {
   ) {
     this.applyRippleStyle();
     this.applyStrokeStyle();
+    this.applyOpacity();
   }
 
-  /** Takes the current data. Trails that left it settle where they stand. */
+  /** Takes the current data. Trails that left it stay as they are. */
   setTrails(trails: readonly TrailState[], clockMs: number): void {
     const present = new Set<string>();
     for (const trail of trails) {
@@ -159,9 +119,7 @@ export class InkLivePlayback {
     if (recolored || settings.strokeWidth !== before.strokeWidth) {
       this.applyStrokeStyle();
     }
-    if (settings.trailOpacity !== before.trailOpacity) {
-      this.ink.scaleRested(settings.trailOpacity / before.trailOpacity);
-    }
+    this.applyOpacity();
     // Rings already on the page are in the old style's colors.
     if (recolored) this.ink.clearRipples();
   }
@@ -172,49 +130,28 @@ export class InkLivePlayback {
   }
 
   setFinishedOpacity(opacity: number): void {
-    if (opacity === this.finishedOpacity) return;
-    this.ink.scaleRested(opacity / this.finishedOpacity);
     this.finishedOpacity = opacity;
+    this.applyOpacity();
   }
 
   /** Draws one frame. Returns the trails whose data is no longer needed. */
   frame({ clockMs, showClicks, onClick }: LiveFrameOptions): string[] {
     const finished: string[] = [];
-    this.under.length = 0;
-    this.over.length = 0;
-    this.sunk.length = 0;
     this.heads.length = 0;
     this.cursors.length = 0;
-    const sinkMs = hurried(SINK_MS, MIN_SINK_MS, this.sinking);
-    const sinkStep = (clockMs - (this.lastClockMs ?? clockMs)) / sinkMs;
-    this.lastClockMs = clockMs;
-    this.settleMs = hurried(SETTLE_MS, MIN_SETTLE_MS, this.waiting);
-    this.sinking = 0;
-    this.waiting = 0;
-
     for (const [id, entry] of this.entries) {
       const tracing = this.advance(entry, clockMs);
-      this.drawSegments(entry, clockMs, sinkStep);
       if (tracing) this.addHead(id, entry);
       if (showClicks) this.openClicks(entry, clockMs, onClick);
-      if (entry.segments.length === 0) {
+      if (tracing) continue;
+      if (entry.left || clockMs - entry.caughtUpAt! >= SETTLE_MS) {
+        this.rest(entry, clockMs);
         this.entries.delete(id);
         this.inked.set(id, entry.trail.variedPoints.length);
         finished.push(id);
       }
     }
-
-    // Finished strokes lie in the order they finished, like the ink they turn
-    // into, and the ones above them in the order they started.
-    const lasting = this.finishedOpacity * this.settings.trailOpacity;
-    this.sunk.sort((a, b) => a.settledAt! - b.settledAt!);
-    for (const { slot } of this.sunk) this.ink.rest(slot, lasting, true);
-    this.under.sort((a, b) => a.at - b.at);
-    for (const { slot, state } of this.under) this.ink.drawStroke(slot, state);
-    this.over.sort((a, b) => a.at - b.at);
-    for (const { slot, state } of this.over) {
-      this.ink.drawActiveStroke(slot, state);
-    }
+    this.ink.advanceInk(clockMs);
     return finished;
   }
 
@@ -226,33 +163,38 @@ export class InkLivePlayback {
     const drawMs = getPacedDrawDuration(trail.variedPoints, trail.durationMs);
     const entry: LiveEntry = {
       trail,
-      segments: [],
+      stroke: this.addStroke(trail, drawMs, from),
+      resized: false,
       drawMs,
       seenAt: clockMs - progress * drawMs,
       progress,
       caughtUpAt: null,
+      rested: false,
       clicksOpened: trail.clicksWithProgress.filter(
         (click) => click.progress < progress,
       ).length,
       left: false,
     };
-    this.addSegment(entry, from);
     this.entries.set(trail.trail.id, entry);
   }
 
-  private addSegment(entry: LiveEntry, from: number): void {
-    const { trail, variedPoints } = entry.trail;
+  private addStroke(
+    { trail, variedPoints }: TrailState,
+    drawMs: number,
+    from: number,
+  ): LiveStroke {
     const order = this.strokesStarted++;
-    const tone = { color: trail.color, variant: 1 + ((order * 7 + 3) % 5) };
-    entry.segments.push({
-      slot: this.ink.addStroke(variedPoints.slice(from), tone, from > 0),
-      order,
+    const msPerPoint = drawMs / (variedPoints.length - 1);
+    return {
+      slot: this.ink.addStroke(
+        variedPoints.slice(from),
+        { color: trail.color, variant: 1 + ((order * 7 + 3) % 5) },
+        { bluntStart: from > 0, bluntEnd: true, msPerPoint },
+      ),
       from,
-      to: variedPoints.length - 1,
-      settledAt: null,
-      sinksAt: Infinity,
-      sunk: 0,
-    });
+      rests: [],
+      msPerPoint,
+    };
   }
 
   private updateEntry(
@@ -269,111 +211,71 @@ export class InkLivePlayback {
       first.y !== points[0].y ||
       before[middle].x !== points[middle]?.x;
     const grown = points.length > before.length;
+    if (moved) entry.resized = true;
+    const startsAnew = entry.resized || !this.ink.hasStroke(entry.stroke.slot);
+    if (grown && startsAnew) {
+      this.trace(entry, 1, clockMs);
+      this.ink.finishStroke(entry.stroke.slot, clockMs);
+    }
     entry.trail = trail;
     entry.left = false;
-    if (!moved && !grown) return;
-
-    const last = points.length - 1;
-    if (moved) {
-      // The window changed size: the same path, somewhere else.
-      for (const segment of entry.segments) {
-        if (segment.settledAt === null) segment.to = last;
-        this.ink.updateStroke(
-          segment.slot,
-          points.slice(segment.from, segment.to + 1),
-        );
-      }
-    }
     if (!grown) return;
 
     // Carry on from the same place on the page, at the new trail's pace.
     const priorLast = before.length - 1;
+    const last = points.length - 1;
     entry.progress = (entry.progress * priorLast) / last;
     entry.drawMs = getPacedDrawDuration(points, trail.durationMs);
     entry.seenAt = clockMs - entry.progress * entry.drawMs;
     entry.caughtUpAt = null;
-    const current = entry.segments.find(({ settledAt }) => settledAt === null);
-    if (!current) {
-      this.addSegment(entry, priorLast);
-    } else if (!moved) {
-      current.to = last;
-      this.ink.updateStroke(current.slot, points.slice(current.from));
+    if (startsAnew) {
+      entry.stroke = this.addStroke(entry.trail, entry.drawMs, priorLast);
+      entry.resized = false;
+    } else {
+      const { slot, from, rests, msPerPoint } = entry.stroke;
+      if (entry.rested) rests.push(priorLast - from);
+      this.ink.growStroke(slot, points.slice(from), {
+        bluntStart: from > 0,
+        bluntEnd: true,
+        msPerPoint,
+        rests,
+      });
     }
+    entry.rested = false;
   }
 
   /** Moves the drawing along. True while the head is still tracing. */
   private advance(entry: LiveEntry, clockMs: number): boolean {
     entry.progress = Math.min(1, (clockMs - entry.seenAt) / entry.drawMs);
-    if (entry.progress < 1) return true;
-    entry.caughtUpAt ??= clockMs;
-    if (entry.left || clockMs - entry.caughtUpAt >= this.settleMs) {
-      for (const segment of entry.segments) {
-        if (segment.settledAt === null) this.settle(segment, clockMs);
-      }
+    if (entry.progress < 1) {
+      this.trace(entry, entry.progress, clockMs);
+      return true;
     }
+    if (entry.caughtUpAt === null) {
+      entry.caughtUpAt = clockMs;
+      this.trace(entry, 1, entry.seenAt + entry.drawMs);
+    }
+    if (clockMs - entry.caughtUpAt >= REST_MS) this.rest(entry, clockMs);
     return false;
   }
 
-  private settle(segment: Segment, clockMs: number): void {
-    segment.settledAt = clockMs;
-    segment.sinksAt =
-      clockMs +
-      (this.finishedOpacity < COMPLETED_OPACITY ? RECENT_MS : DIM_FADE_MS);
-    this.recent = this.recent.filter(({ sinksAt }) => sinksAt > clockMs);
-    this.recent.push(segment);
-    if (this.recent.length > MAX_RECENT) this.recent.shift()!.sinksAt = clockMs;
+  /** Draws up to `progress` of the whole trail, reached at `at`. */
+  private trace(entry: LiveEntry, progress: number, at: number): void {
+    const { stroke, drawMs } = entry;
+    const last = entry.trail.variedPoints.length - 1;
+    const length = last - stroke.from;
+    this.ink.traceStroke(
+      stroke.slot,
+      Math.min(1, (progress * last - stroke.from) / length),
+      at,
+      (drawMs * length) / last,
+    );
   }
 
-  private drawSegments(
-    entry: LiveEntry,
-    clockMs: number,
-    sinkStep: number,
-  ): void {
-    const { trailOpacity } = this.settings;
-    const last = entry.trail.variedPoints.length - 1;
-    const lasting = this.finishedOpacity;
-    entry.segments = entry.segments.filter((segment) => {
-      const { slot, from, to, settledAt } = segment;
-      if (settledAt === null) {
-        if (entry.progress >= 1) this.waiting++;
-        this.over.push({
-          slot,
-          at: segment.order,
-          state: {
-            to: Math.min(1, (entry.progress * last - from) / (to - from)),
-            opacity: trailOpacity,
-          },
-        });
-        return true;
-      }
-      if (clockMs > segment.sinksAt) {
-        segment.sunk += lasting < COMPLETED_OPACITY ? sinkStep : 1;
-        this.sinking++;
-      }
-      if (segment.sunk >= 1) {
-        this.sunk.push(segment);
-        return false;
-      }
-      const since = clockMs - settledAt;
-      const share = splitStroke(
-        settledOpacity(since, segment.sunk, lasting) * trailOpacity,
-        since / DIM_FADE_MS,
-      );
-      const shape = { to: 1, endTaper: Math.min(1, since / TAPER_MS) };
-      this.under.push({
-        slot,
-        at: settledAt,
-        state: { ...shape, opacity: share.under },
-      });
-      if (share.over > 0) {
-        this.over.push({
-          slot,
-          at: segment.order,
-          state: { ...shape, opacity: share.over },
-        });
-      }
-      return true;
-    });
+  private rest(entry: LiveEntry, clockMs: number): void {
+    if (entry.rested) return;
+    entry.rested = true;
+    this.ink.finishStroke(entry.stroke.slot, clockMs);
   }
 
   private addHead(id: string, entry: LiveEntry): void {
@@ -427,6 +329,11 @@ export class InkLivePlayback {
     this.ink.setStyle(({ color, variant }) =>
       renderer.getInkStyle(color, strokeWidth, variant),
     );
+  }
+
+  private applyOpacity(): void {
+    const { trailOpacity } = this.settings;
+    this.ink.setOpacity(trailOpacity, trailOpacity * this.finishedOpacity);
   }
 
   private applyRippleStyle(): void {

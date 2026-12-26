@@ -1,5 +1,5 @@
 // ABOUTME: Plays a loop of recorded trails on an InkCanvas, keeping every trail on the page.
-// ABOUTME: Holds the GPU strokes and click rings across loop restarts and data refreshes.
+// ABOUTME: Ink stacks in the order it was drawn, across loop restarts and data refreshes.
 
 import type { TrailState } from "../types";
 import type { TrailRenderer } from "../styles/trailRenderers";
@@ -12,38 +12,20 @@ import {
   RESTING_OPACITY,
   strokeVariant,
 } from "../components/trailPrimitives";
-import {
-  InkCanvas,
-  type InkCursor,
-  type InkRipple,
-  type StrokeState,
-} from "./InkCanvas";
-import { curvePointAt, opacityOver, type Point } from "./inkGeometry";
-import {
-  TrailLedger,
-  settlingMs,
-  settlingOpacity,
-  type DrawingTrail,
-  type SettlingPace,
-  type SettlingTrail,
-} from "./trailLedger";
+import { InkBacklog, type PastTrail } from "./inkBacklog";
+import type { InkCanvas, InkCursor, InkRipple } from "./InkCanvas";
+import { curvePointAt, type Point } from "./inkGeometry";
+import { DRY_MS } from "./inkTimeline";
+import { TrailLedger, type FinishedTrail } from "./trailLedger";
 
-/** Milliseconds of each frame that may go to building strokes for trails that
- * finished before this window opened, so joining a long loop doesn't stall. */
-const CATCH_UP_MS = 6;
 /** A click further behind the playhead than this gets its ring already open,
  * and no sound. */
 const LATE_CLICK_MS = 1000;
-/** Trails brought onto a page already playing come in one by one over this long,
- * each fading in. */
+/** Trails brought onto a page already playing come in one by one over this
+ * long. */
 const ARRIVE_OVER_MS = 6000;
-const ARRIVE_FADE_MS = 2000;
-/** The end of a finished stroke narrows to its taper over this long. */
-const TAPER_MS = 400;
 /** About how many points smoothing turns each of a trail's points into. */
 const SMOOTHED_POINTS_PER_POINT = 2.5;
-/** The latest trails ease down to their lasting opacity after at most this. */
-const MAX_RECENT_MS = 30_000;
 
 export interface InkPlaybackSettings extends RippleSettings {
   strokeWidth: number;
@@ -52,11 +34,8 @@ export interface InkPlaybackSettings extends RippleSettings {
 
 export interface InkPlaylist {
   loopMs: number;
-  /** Opacity finished trails keep for good. */
+  /** Opacity ink keeps for good once dry. */
   finishedOpacity?: number;
-  /** When finished trails end up fainter than COMPLETED_OPACITY, about how many
-   * of the latest stay at that before easing down. */
-  windowSize?: number;
 }
 
 /** A trail drawing right now. */
@@ -86,30 +65,6 @@ interface FrameOptions {
     y: number;
     holdDuration: number | undefined;
   }) => void;
-}
-
-/** Split of a stroke between a copy on top of the page and one among the
- * finished lines. Together they read as `opacity`. Moving the share from one to
- * the other lets a stroke change depth without a jump. */
-export function splitStroke(
-  opacity: number,
-  sunk: number,
-): { over: number; under: number } {
-  const over = opacity * (1 - Math.min(1, Math.max(0, sunk)));
-  return { over, under: opacityOver(opacity, over) };
-}
-
-/** How long a finished trail stays among the `windowSize` latest, on average. */
-function recentTime(trails: readonly TrailState[], windowSize: number): number {
-  if (trails.length === 0) return COMPLETION_FADE_MS;
-  const lastStart = trails.reduce(
-    (last, { startOffsetMs }) => Math.max(last, startOffsetMs),
-    0,
-  );
-  return Math.min(
-    MAX_RECENT_MS,
-    Math.max(COMPLETION_FADE_MS, (lastStart / trails.length) * windowSize),
-  );
 }
 
 /** Tiny deterministic hash to 0..1, so a click's ring is the same size every
@@ -174,62 +129,26 @@ function samePoints(a: readonly Point[], b: readonly Point[]): boolean {
   return last < 0 || (a[last].x === b[last].x && a[last].y === b[last].y);
 }
 
-/** The unfinished stroke of a trail that new data cut off, fading out. */
-interface CutStroke {
-  slot: number;
-  /** Nothing else needs its geometry. */
-  disposable: boolean;
-  progress: number;
-  startedAt: number;
-  cutAt: number;
-}
-
-/** A finished trail fading in on a page that is already playing. */
-interface ArrivingTrail {
-  index: number;
-  arrivesAt: number;
-}
-
-/** A finished line that isn't ink yet. They lie in the order they will turn
- * into it. */
-interface LineStroke {
-  slot: number;
-  restsAt: number;
-  state: StrokeState;
-}
-
-interface FrontStroke {
-  slot: number;
-  startedAt: number;
-  state: StrokeState;
-}
-
 /**
- * Trails draw on top of the page, the latest started highest, and finished ones
- * lie under them in the order they finished. A trail that finishes dissolves
- * from the first place into the second, so nothing on the page changes in one
- * step: not when a trail finishes, the loop restarts, or more data arrives.
+ * Every bit of a trail lies where it was drawn, over whatever was drawn before
+ * it, and nothing later moves it: not the trail finishing, the loop restarting,
+ * or more data arriving. A trail drawn again goes on top, as a pen would.
  */
 export class InkPlayback {
   readonly heads: TrailHead[] = [];
   readonly cursors: InkCursor[] = [];
   private trails: readonly TrailState[] = [];
-  private pace: SettlingPace = {
-    finishedOpacity: COMPLETED_OPACITY,
-    recentMs: COMPLETION_FADE_MS,
-  };
-  private ledger = new TrailLedger([], 1, this.pace);
+  private finishedOpacity = COMPLETED_OPACITY;
+  private ledger = new TrailLedger([], 1);
   /** GPU stroke per trail; -1 until it is first drawn. */
   private slots = new Int32Array(0);
   private nextClick = new Int32Array(0);
   /** Clicks of each trail whose ring is already on the page for good. */
   private inkedClicks = new Int32Array(0);
-  /** Trails at rest whose stroke hasn't been handed to the tiles yet. */
-  private toRest: number[] = [];
-  private arriving: ArrivingTrail[] = [];
-  private cuts: CutStroke[] = [];
-  private readonly lines: LineStroke[] = [];
-  private readonly front: FrontStroke[] = [];
+  /** Trails from before the page was playing, which go under everything. */
+  private readonly past: InkBacklog;
+  /** Trails brought in while it plays. */
+  private readonly arriving: InkBacklog;
   private loopedMs = 0;
   private showClicks = true;
 
@@ -238,8 +157,14 @@ export class InkPlayback {
     private renderer: TrailRenderer,
     private settings: InkPlaybackSettings,
   ) {
+    const onDone = ({ index }: PastTrail) => {
+      if (index >= 0) this.restClicks(index);
+    };
+    this.past = new InkBacklog(ink, onDone);
+    this.arriving = new InkBacklog(ink, onDone, ARRIVE_OVER_MS);
     this.applyRippleStyle();
     this.applyStrokeStyle();
+    this.applyOpacity();
   }
 
   /**
@@ -249,11 +174,7 @@ export class InkPlayback {
    */
   setTrails(
     trails: readonly TrailState[],
-    {
-      loopMs,
-      finishedOpacity = COMPLETED_OPACITY,
-      windowSize = 0,
-    }: InkPlaylist,
+    { loopMs, finishedOpacity = COMPLETED_OPACITY }: InkPlaylist,
   ): boolean {
     const previous = this.trails;
     // A batch can bring back a trail the last one left finished on the page.
@@ -304,87 +225,83 @@ export class InkPlayback {
     // ones that left stays.
     const startOver = moved >= surviving;
 
-    const pace: SettlingPace = {
-      finishedOpacity,
-      recentMs: recentTime(trails, windowSize),
-    };
-    const ledger = new TrailLedger(trails, loopMs, pace);
+    const { now } = this.ledger;
+    const ledger = new TrailLedger(trails, loopMs);
     const slots = new Int32Array(trails.length).fill(-1);
     const inkedClicks = new Int32Array(trails.length);
     const nextClick = new Int32Array(trails.length);
-    const waiting = new Set(this.toRest);
-    const toRest: number[] = [];
+    /** Trails whose line has to be built and laid again. */
+    const redone: number[] = [];
 
     if (startOver) {
       this.ink.removeAllStrokes();
       this.ink.clearRipples();
-      this.cuts = [];
-      this.toRest = [];
-      for (const trail of this.ledger.stillSettling) trail.slot = -1;
+      this.past.clear();
+      this.arriving.clear();
     } else {
-      if (!carryOn) this.cutOff(this.ledger.inProgress);
-      for (const trail of this.ledger.stillSettling) {
-        const { index } = trail;
-        if (index < 0 || moves[index] >= 0) continue;
-        trail.slot = this.slotFor(index);
-        this.restClicks(index);
+      // What a trail had drawn so far stays, as if the pen was lifted there.
+      if (!carryOn) {
+        for (const { index } of this.ledger.inProgress) {
+          if (this.slots[index] >= 0) {
+            this.ink.finishStroke(this.slots[index], now);
+          }
+        }
       }
-      for (const index of waiting) {
-        if (moves[index] < 0) this.restStroke(index, false);
-      }
-      for (const { index } of this.arriving) {
-        if (moves[index] < 0) this.restStroke(index, false);
-      }
+      previous.forEach((_, before) => {
+        if (moves[before] < 0 && this.ledger.isLaid(before)) {
+          this.restClicks(before);
+        }
+      });
     }
-    /** Trails whose line has to be built again. They come back at rest. */
-    const redone = new Set<number>();
     previous.forEach((_, before) => {
       const index = moves[before];
       if (index < 0) return;
-      const kept = !startOver && same[before];
-      if (kept) {
+      if (!startOver && same[before]) {
         slots[index] = this.slots[before];
         inkedClicks[index] = this.inkedClicks[before];
         if (carryOn) nextClick[index] = this.nextClick[before];
-        if (waiting.has(before)) toRest.push(index);
         return;
       }
       if (!startOver && this.slots[before] >= 0) {
-        const slot = this.slots[before];
-        this.ink.removeStroke(slot);
-        this.cuts = this.cuts.filter((cut) => cut.slot !== slot);
+        this.ink.removeStroke(this.slots[before]);
       }
-      if (this.ledger.isLaid(before)) {
-        toRest.push(index);
-        redone.add(index);
-      }
+      if (this.ledger.isLaid(before)) redone.push(index);
     });
-    this.arriving = this.arriving
-      .map((trail) => ({ ...trail, index: moves[trail.index] }))
-      .filter(({ index }) => index >= 0 && !redone.has(index));
+    const again = new Set(redone);
+    for (const backlog of [this.past, this.arriving]) {
+      backlog.drop(({ index }) => index >= 0 && again.has(moves[index]));
+      for (const trail of backlog.pending()) {
+        if (trail.index >= 0) trail.index = moves[trail.index];
+      }
+    }
     ledger.takeOver(this.ledger, (index) => moves[index], carryOn);
-    ledger.skipSettling(redone);
-    trails.forEach(({ startOffsetMs, durationMs }, index) => {
-      if (startOffsetMs + durationMs > 0 || known.has(index)) return;
-      ledger.lay(index);
-      toRest.push(index);
-    });
+    const ended = trails.flatMap(({ startOffsetMs, durationMs }, index) =>
+      startOffsetMs + durationMs > 0 || known.has(index) ? [] : [index],
+    );
+    for (const index of ended) ledger.lay(index);
+    // Stacked as they were: this pass had drawn over the one before it.
+    const drawnThisPass = this.loopedMs;
 
     const points = trails.reduce(
       (sum, state) => sum + state.variedPoints.length,
       0,
     );
     this.ink.reserve(points * SMOOTHED_POINTS_PER_POINT);
-    if (finishedOpacity !== this.pace.finishedOpacity) {
-      this.ink.scaleRested(finishedOpacity / this.pace.finishedOpacity);
-    }
     this.trails = trails;
-    this.pace = pace;
+    this.finishedOpacity = finishedOpacity;
     this.ledger = ledger;
     this.slots = slots;
     this.inkedClicks = inkedClicks;
     this.nextClick = nextClick;
-    this.toRest = toRest;
+    this.applyOpacity();
+    this.past.add([
+      ...redone.map((index) => {
+        const { startOffsetMs, durationMs } = trails[index];
+        const again = startOffsetMs + durationMs <= drawnThisPass;
+        return this.pastTrail(index, startOffsetMs - (again ? 0 : loopMs));
+      }),
+      ...ended.map((index) => this.pastTrail(index)),
+    ]);
     if (!carryOn) this.loopedMs = 0;
     return carryOn;
   }
@@ -403,9 +320,7 @@ export class InkPlayback {
     this.settings = settings;
     this.applyRippleStyle();
     if (recolored || resized) this.applyStrokeStyle();
-    if (settings.trailOpacity !== before.trailOpacity) {
-      this.ink.scaleRested(settings.trailOpacity / before.trailOpacity);
-    }
+    this.applyOpacity();
     if (recolored) {
       this.ink.clearRipples();
       this.trails.forEach((_, index) => {
@@ -421,16 +336,9 @@ export class InkPlayback {
     const missing = this.trails.flatMap((_, index) =>
       this.ledger.isLaid(index) ? [] : [index],
     );
-    missing.forEach((index, i) => {
-      this.ledger.lay(index);
-      if (!gently) {
-        this.toRest.push(index);
-        return;
-      }
-      const arrivesAt =
-        this.ledger.now + (i / missing.length) * ARRIVE_OVER_MS;
-      this.arriving.push({ index, arrivesAt });
-    });
+    for (const index of missing) this.ledger.lay(index);
+    const backlog = gently ? this.arriving : this.past;
+    backlog.add(missing.map((index) => this.pastTrail(index)));
   }
 
   /** Works out this frame and hands its strokes, rings and cursors to the canvas. */
@@ -443,173 +351,100 @@ export class InkPlayback {
     onClick,
   }: FrameOptions): void {
     this.showClicks = showClicks;
-    const { drawing, settling, rested, cut } = this.ledger.advance(
+    const { started, drawing, finished, cut } = this.ledger.advance(
       loopedMs,
       wrapped,
     );
     if (wrapped) this.nextClick.fill(0);
     this.loopedMs = loopedMs;
-    this.cutOff(cut);
-    this.settle(rested);
-    this.catchUp();
+    const clockMs = this.ledger.now;
+    for (const { index } of cut) {
+      if (this.slots[index] >= 0) {
+        this.ink.finishStroke(this.slots[index], clockMs);
+      }
+    }
+
+    // On joining a loop partway, whatever is long done goes straight to ink.
+    const isPast = ({ finishedAt }: FinishedTrail) =>
+      clockMs - finishedAt > DRY_MS;
+    const missed = new Set(finished.filter(isPast).map(({ index }) => index));
+    for (const index of started) {
+      this.arriving.drop((trail) => trail.index === index);
+      if (!missed.has(index)) this.ink.beginStroke(this.slotFor(index));
+    }
+    this.past.add(
+      finished
+        .filter(isPast)
+        .map(({ index, startedAt }) => this.pastTrail(index, startedAt)),
+    );
+    for (const { index, finishedAt } of finished) {
+      if (missed.has(index)) continue;
+      const slot = this.slotFor(index);
+      const { durationMs } = this.trails[index];
+      this.ink.traceStroke(slot, 1, finishedAt, durationMs);
+      this.ink.finishStroke(slot, finishedAt);
+      if (showClicks && !wrapped)
+        this.openClicks(index, loopedMs, now, onClick);
+      this.restClicks(index);
+    }
 
     this.heads.length = 0;
     this.cursors.length = 0;
-    this.front.length = 0;
-    this.lines.length = 0;
-    const { trailOpacity } = this.settings;
-    const lineOpacity = this.lineOpacity();
-    const clockMs = this.ledger.now;
-
-    /** Strokes whose fresh copy is being drawn on top this frame. */
-    const redrawn = new Set<number>();
-    for (const { index, startedAt, progress } of drawing) {
-      const slot = this.slotFor(index);
-      redrawn.add(slot);
+    for (const { index, progress } of drawing) {
       const breath = breathOf?.(index);
-      this.front.push({
-        slot,
-        startedAt,
-        state: {
-          to: progress,
-          opacity: trailOpacity * (breath?.opacityScale ?? 1),
-          widthScale: breath?.widthScale ?? 1,
-        },
-      });
+      this.ink.traceStroke(
+        this.slotFor(index),
+        progress,
+        clockMs,
+        this.trails[index].durationMs,
+        breath && { strength: breath.opacityScale, width: breath.widthScale },
+      );
       this.addHead(index, this.trails[index], progress);
       if (showClicks) this.openClicks(index, loopedMs, now, onClick);
     }
 
-    for (const trail of settling) {
-      const { index, startedAt, finishedAt, redraw } = trail;
-      const slot = index < 0 ? trail.slot : this.slotFor(index);
-      const age = clockMs - finishedAt;
-      const sunk = age / COMPLETION_FADE_MS;
-      const breath = index < 0 ? undefined : breathOf?.(index);
-      const opacity =
-        settlingOpacity(age, this.pace) *
-        trailOpacity *
-        (breath?.opacityScale ?? 1);
-      const shape = {
-        to: 1,
-        widthScale: breath?.widthScale ?? 1,
-        endTaper: Math.min(1, age / TAPER_MS),
-      };
-      const share = splitStroke(opacity, redrawn.has(slot) ? 1 : sunk);
-      if (!redraw) {
-        this.lines.push({
-          slot,
-          restsAt: finishedAt + settlingMs(this.pace),
-          state: { ...shape, opacity: share.under },
-        });
-      }
-      // A redrawn line only has to add what its own ink doesn't already show.
-      const over = redraw
-        ? Math.max(share.over, opacityOver(opacity, lineOpacity))
-        : share.over;
-      if (over > 0) {
-        this.front.push({ slot, startedAt, state: { ...shape, opacity: over } });
-      }
-      if (index >= 0 && showClicks) {
-        this.openClicks(index, loopedMs, now, onClick);
-      }
-    }
-
-    this.arriving = this.arriving.filter(({ index, arrivesAt }) => {
-      if (arrivesAt > clockMs) return true;
-      const arrived = (clockMs - arrivesAt) / ARRIVE_FADE_MS;
-      if (arrived >= 1) {
-        this.restStroke(index, true);
-        return false;
-      }
-      this.lines.push({
-        slot: this.slotFor(index),
-        restsAt: arrivesAt + ARRIVE_FADE_MS,
-        state: { to: 1, opacity: lineOpacity * arrived, endTaper: 1 },
-      });
-      return true;
-    });
-
-    this.cuts = this.cuts.filter(
-      ({ slot, disposable, progress, startedAt, cutAt }) => {
-        const left = 1 - (clockMs - cutAt) / COMPLETION_FADE_MS;
-        if (left <= 0 || redrawn.has(slot)) {
-          if (disposable) this.ink.removeStroke(slot);
-          return false;
-        }
-        const state = { to: progress, opacity: trailOpacity * left };
-        this.front.push({ slot, startedAt, state });
-        return true;
-      },
-    );
-
-    this.lines.sort((a, b) => a.restsAt - b.restsAt);
-    for (const { slot, state } of this.lines) this.ink.drawStroke(slot, state);
-    this.front.sort((a, b) => a.startedAt - b.startedAt);
-    for (const { slot, state } of this.front) {
-      this.ink.drawActiveStroke(slot, state);
-    }
+    this.past.run(clockMs);
+    this.arriving.run(clockMs);
+    this.ink.holdInk(!this.past.isEmpty);
+    this.ink.advanceInk(clockMs);
   }
 
   // --- Internals -------------------------------------------------------------
 
   private slotFor(index: number): number {
-    if (this.slots[index] >= 0) return this.slots[index];
-    const { trail, variedPoints } = this.trails[index];
-    return (this.slots[index] = this.ink.addStroke(variedPoints, {
-      color: trail.color,
-      variant: strokeVariant(trail.id),
-    }));
+    const slot = this.slots[index];
+    if (slot >= 0 && this.ink.hasStroke(slot)) return slot;
+    return (this.slots[index] = this.addStroke(this.trails[index]));
   }
 
-  /** Moves trails that finished settling off the per-frame list. */
-  private settle(rested: readonly SettlingTrail[]): void {
-    for (const { index, slot, redraw } of rested) {
-      if (redraw) continue;
-      if (index < 0) this.ink.rest(slot, this.lineOpacity(), true);
-      else if (this.slots[index] >= 0) this.restStroke(index, true);
-      else this.toRest.push(index);
-    }
+  private addStroke({ trail, variedPoints, durationMs }: TrailState): number {
+    return this.ink.addStroke(
+      variedPoints,
+      { color: trail.color, variant: strokeVariant(trail.id) },
+      { msPerPoint: durationMs / Math.max(1, variedPoints.length - 1) },
+    );
   }
 
-  /** Lets go of trails partway through their stroke. */
-  private cutOff(trails: readonly DrawingTrail[]): void {
-    for (const { index, startedAt, progress } of trails) {
-      const slot = this.slots[index];
-      if (slot < 0) continue;
-      const disposable = !this.ledger.isLaid(index);
-      // Its next pass draws a stroke of its own.
-      if (disposable) this.slots[index] = -1;
-      this.cuts.push({
-        slot,
-        disposable,
-        progress,
-        startedAt,
-        cutAt: this.ledger.now,
-      });
-    }
+  /** A trail to put on the page as if it had been drawn from `startsAt`. */
+  private pastTrail(
+    index: number,
+    startsAt = this.trails[index].startOffsetMs,
+  ): PastTrail {
+    const state = this.trails[index];
+    const past: PastTrail = {
+      index,
+      startsAt,
+      durationMs: state.durationMs,
+      // It may have left the data by the time its turn comes.
+      slot: () =>
+        past.index >= 0 ? this.slotFor(past.index) : this.addStroke(state),
+    };
+    return past;
   }
 
-  private lineOpacity(): number {
-    return this.pace.finishedOpacity * this.settings.trailOpacity;
-  }
-
-  private catchUp(): void {
-    if (this.toRest.length === 0) return;
-    const startedAt = performance.now();
-    let done = 0;
-    while (
-      done < this.toRest.length &&
-      performance.now() - startedAt < CATCH_UP_MS
-    ) {
-      this.restStroke(this.toRest[done++], false);
-    }
-    this.toRest.splice(0, done);
-  }
-
-  private restStroke(index: number, shown: boolean): void {
-    this.ink.rest(this.slotFor(index), this.lineOpacity(), shown);
-    this.restClicks(index);
+  private applyOpacity(): void {
+    const { trailOpacity } = this.settings;
+    this.ink.setOpacity(trailOpacity, trailOpacity * this.finishedOpacity);
   }
 
   private restClicks(index: number): void {
