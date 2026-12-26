@@ -28,7 +28,7 @@ export const EXPORT_MENU_STYLES = `
     border: 1px solid color-mix(in srgb, var(--c-ink) 20%, transparent);
     border-radius: 4px;
     background: var(--c-surface);
-    box-shadow: 0 10px 28px color-mix(in srgb, var(--c-ink) 20%, transparent);
+    box-shadow: 0 10px 28px color-mix(in srgb, var(--c-shade, var(--c-ink)) 20%, transparent);
   }
 
   /* On a phone the bar is the screen's width and share sits left of export,
@@ -155,7 +155,7 @@ export const EXPORT_MENU_STYLES = `
     padding: 14px 16px calc(16px + env(safe-area-inset-bottom));
     border-radius: 14px 14px 0 0;
     background: var(--c-surface);
-    box-shadow: 0 -10px 30px color-mix(in srgb, var(--c-ink) 18%, transparent);
+    box-shadow: 0 -10px 30px color-mix(in srgb, var(--c-shade, var(--c-ink)) 18%, transparent);
   }
 
   .collage-ready__list {

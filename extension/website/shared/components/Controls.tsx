@@ -199,9 +199,9 @@ const ShareConfigSection: React.FC<{
             fontFamily: "'Martian Mono', 'Space Mono', monospace",
             letterSpacing: "0.5px",
             textTransform: "uppercase",
-            background: copyFeedback === "ok" ? "#e6f4f1" : "#faf9f6",
-            color: copyFeedback === "err" ? "#c4724e" : "#3d3833",
-            border: "1px solid rgba(0,0,0,0.12)",
+            background: copyFeedback === "ok" ? "var(--wwo-active-bg, #e6f4f1)" : "var(--wwo-bg, #faf9f6)",
+            color: copyFeedback === "err" ? "var(--wwo-accent-rust, #c4724e)" : "var(--wwo-text, #3d3833)",
+            border: "1px solid color-mix(in srgb, var(--wwo-ink, #000) 12%, transparent)",
             borderRadius: 3,
             cursor: "pointer",
           }}
@@ -220,9 +220,9 @@ const ShareConfigSection: React.FC<{
             fontFamily: "'Martian Mono', 'Space Mono', monospace",
             letterSpacing: "0.5px",
             textTransform: "uppercase",
-            background: defaultFeedback === "ok" ? "#e6f4f1" : "#faf9f6",
-            color: defaultFeedback === "err" ? "#c4724e" : "#3d3833",
-            border: "1px solid rgba(0,0,0,0.12)",
+            background: defaultFeedback === "ok" ? "var(--wwo-active-bg, #e6f4f1)" : "var(--wwo-bg, #faf9f6)",
+            color: defaultFeedback === "err" ? "var(--wwo-accent-rust, #c4724e)" : "var(--wwo-text, #3d3833)",
+            border: "1px solid color-mix(in srgb, var(--wwo-ink, #000) 12%, transparent)",
             borderRadius: 3,
             cursor: "pointer",
           }}
@@ -251,7 +251,7 @@ const ShareConfigSection: React.FC<{
             flex: 1,
             fontSize: 11,
             padding: "5px 8px",
-            border: "1px solid rgba(0,0,0,0.12)",
+            border: "1px solid color-mix(in srgb, var(--wwo-ink, #000) 12%, transparent)",
             borderRadius: 3,
           }}
         />
@@ -266,9 +266,9 @@ const ShareConfigSection: React.FC<{
             fontFamily: "'Martian Mono', 'Space Mono', monospace",
             letterSpacing: "0.5px",
             textTransform: "uppercase",
-            background: "#faf9f6",
-            color: "#3d3833",
-            border: "1px solid rgba(0,0,0,0.12)",
+            background: "var(--wwo-bg, #faf9f6)",
+            color: "var(--wwo-text, #3d3833)",
+            border: "1px solid color-mix(in srgb, var(--wwo-ink, #000) 12%, transparent)",
             borderRadius: 3,
             cursor: "pointer",
           }}
@@ -280,9 +280,9 @@ const ShareConfigSection: React.FC<{
       {saved.length > 0 && (
         <div
           style={{
-            border: "1px solid rgba(0,0,0,0.08)",
+            border: "1px solid color-mix(in srgb, var(--wwo-ink, #000) 8%, transparent)",
             borderRadius: 3,
-            background: "#fdfcf9",
+            background: "var(--wwo-raised, #fdfcf9)",
             maxHeight: 180,
             overflowY: "auto",
           }}
@@ -301,11 +301,11 @@ const ShareConfigSection: React.FC<{
                 border: "none",
                 borderBottom:
                   idx < recent.length - 1
-                    ? "1px solid rgba(0,0,0,0.05)"
+                    ? "1px solid color-mix(in srgb, var(--wwo-ink, #000) 5%, transparent)"
                     : "none",
                 padding: "5px 8px",
                 cursor: "pointer",
-                color: "#3d3833",
+                color: "var(--wwo-text, #3d3833)",
                 fontSize: 11,
                 whiteSpace: "nowrap",
                 overflow: "hidden",
@@ -326,7 +326,7 @@ const ShareConfigSection: React.FC<{
             rel="noreferrer"
             style={{
               fontSize: 10,
-              color: "#5b8db8",
+              color: "var(--wwo-accent-blue, #5b8db8)",
               textDecoration: "none",
               fontFamily: "'Martian Mono', monospace",
               letterSpacing: "0.5px",
@@ -468,12 +468,12 @@ const FilterChipInput: React.FC<{
                 alignItems: "center",
                 gap: 4,
                 padding: "2px 6px",
-                background: "#f5f0e8",
-                border: "1px solid rgba(61,56,51,0.18)",
+                background: "var(--wwo-surface, #f5f0e8)",
+                border: "1px solid color-mix(in srgb, var(--wwo-ink, #3d3833) 18%, transparent)",
                 borderRadius: 3,
                 fontFamily: "'Martian Mono', monospace",
                 fontSize: 10,
-                color: "#3d3833",
+                color: "var(--wwo-text, #3d3833)",
                 maxWidth: "100%",
                 wordBreak: "break-all",
               }}
@@ -489,7 +489,7 @@ const FilterChipInput: React.FC<{
                   padding: "0 2px",
                   fontSize: 12,
                   lineHeight: 1,
-                  color: "#8a8279",
+                  color: "var(--wwo-text-muted, #8a8279)",
                 }}
               >
                 ×
@@ -503,9 +503,9 @@ const FilterChipInput: React.FC<{
               fontSize: 10,
               cursor: "pointer",
               background: "none",
-              border: "1px dashed rgba(61,56,51,0.25)",
+              border: "1px dashed color-mix(in srgb, var(--wwo-ink, #3d3833) 25%, transparent)",
               borderRadius: 3,
-              color: "#8a8279",
+              color: "var(--wwo-text-muted, #8a8279)",
             }}
             title="Clear all filters"
           >
@@ -568,7 +568,7 @@ const FilterChipInput: React.FC<{
       <div
         style={{
           fontSize: 10,
-          color: "#8a8279",
+          color: "var(--wwo-text-muted, #8a8279)",
           marginTop: 4,
           fontStyle: "italic",
         }}
@@ -637,7 +637,7 @@ const UserFilterInput: React.FC<{
             flex: 1,
             fontFamily: "'Martian Mono', monospace",
             fontSize: 10,
-            background: isDirty ? "#fff8ec" : undefined,
+            background: isDirty ? "var(--wwo-gold-bg, #fff8ec)" : undefined,
           }}
         />
         {(draft || pidFilter) && (
@@ -657,7 +657,7 @@ const UserFilterInput: React.FC<{
       <div
         style={{
           fontSize: 10,
-          color: "#8a8279",
+          color: "var(--wwo-text-muted, #8a8279)",
           marginTop: 4,
           fontStyle: "italic",
         }}
@@ -683,7 +683,7 @@ const CollapsibleSection: React.FC<{
 }> = ({ title, expanded, onToggle, children }) => (
   <div
     style={{
-      borderBottom: "1px solid #eee",
+      borderBottom: "1px solid var(--wwo-border, #eee)",
       paddingBottom: "8px",
       marginBottom: "8px",
     }}
@@ -700,7 +700,7 @@ const CollapsibleSection: React.FC<{
         cursor: "pointer",
         fontSize: "13px",
         fontWeight: "600",
-        color: "#333",
+        color: "var(--wwo-text, #333)",
         display: "flex",
         alignItems: "center",
         justifyContent: "space-between",
@@ -2408,9 +2408,9 @@ export const Controls: React.FC<ControlsProps> = memo(
                       style={{
                         fontSize: "10px",
                         padding: "3px 8px",
-                        border: `1px solid ${active ? "#4a9a8a" : "rgba(0,0,0,0.15)"}`,
-                        background: active ? "#4a9a8a" : "transparent",
-                        color: active ? "#faf9f6" : "#3d3833",
+                        border: `1px solid ${active ? "var(--wwo-accent-teal, #4a9a8a)" : "color-mix(in srgb, var(--wwo-ink, #000) 15%, transparent)"}`,
+                        background: active ? "var(--wwo-accent-teal, #4a9a8a)" : "transparent",
+                        color: active ? "var(--wwo-bg, #faf9f6)" : "var(--wwo-text, #3d3833)",
                         cursor: "pointer",
                         borderRadius: "2px",
                         textTransform: "lowercase",
@@ -2427,7 +2427,7 @@ export const Controls: React.FC<ControlsProps> = memo(
                     style={{
                       fontSize: "10px",
                       padding: "3px 8px",
-                      border: "1px solid rgba(0,0,0,0.15)",
+                      border: "1px solid color-mix(in srgb, var(--wwo-ink, #000) 15%, transparent)",
                       background: "transparent",
                       cursor: "pointer",
                       borderRadius: "2px",
@@ -2446,7 +2446,7 @@ export const Controls: React.FC<ControlsProps> = memo(
               marginTop: "8px",
               maxHeight: "320px",
               overflowY: "auto",
-              border: "1px solid rgba(0,0,0,0.08)",
+              border: "1px solid color-mix(in srgb, var(--wwo-ink, #000) 8%, transparent)",
               borderRadius: "2px",
             }}
           >
@@ -2485,16 +2485,16 @@ export const Controls: React.FC<ControlsProps> = memo(
                       border: "none",
                       borderBottom:
                         i < rankedHotspots.length - 1
-                          ? "1px solid rgba(0,0,0,0.05)"
+                          ? "1px solid color-mix(in srgb, var(--wwo-ink, #000) 5%, transparent)"
                           : "none",
                       background: isSelected
-                        ? "rgba(74, 154, 138, 0.15)"
+                        ? "color-mix(in srgb, var(--wwo-accent-teal, #4a9a8a) 15%, transparent)"
                         : "transparent",
                       cursor: "pointer",
                       fontFamily:
                         '"Atkinson Hyperlegible", system-ui, sans-serif',
                       fontSize: "11px",
-                      color: "#3d3833",
+                      color: "var(--wwo-text, #3d3833)",
                       display: "block",
                     }}
                   >
@@ -2514,7 +2514,7 @@ export const Controls: React.FC<ControlsProps> = memo(
                           fontFamily:
                             '"Martian Mono", "Space Mono", monospace',
                           fontSize: "10px",
-                          color: "#4a9a8a",
+                          color: "var(--wwo-accent-teal, #4a9a8a)",
                           fontWeight: 600,
                         }}
                         title="Average unique people across the window (sustained presence)"
@@ -2551,9 +2551,9 @@ export const Controls: React.FC<ControlsProps> = memo(
                 padding: "6px 10px",
                 cursor: "pointer",
                 width: "100%",
-                background: "#faf9f6",
-                color: "#3d3833",
-                border: "1px solid rgba(196,114,78,0.55)",
+                background: "var(--wwo-bg, #faf9f6)",
+                color: "var(--wwo-text, #3d3833)",
+                border: "1px solid color-mix(in srgb, var(--wwo-accent-rust, #c4724e) 55%, transparent)",
                 borderRadius: "3px",
                 fontWeight: 600,
                 letterSpacing: "0.3px",
@@ -2571,7 +2571,7 @@ export const Controls: React.FC<ControlsProps> = memo(
           style={{
             paddingTop: "8px",
             marginTop: "8px",
-            borderTop: "1px solid #eee",
+            borderTop: "1px solid var(--wwo-border, #eee)",
           }}
         >
           <button

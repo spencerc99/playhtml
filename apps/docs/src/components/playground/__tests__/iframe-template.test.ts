@@ -60,6 +60,23 @@ describe("buildIframeSrcdoc", () => {
     expect(result).toContain('"playhtml": "blob:test"');
   });
 
+  it("points the old unpkg import in saved drafts and remixes at the same build", () => {
+    const result = buildIframeSrcdoc({
+      recipeHtml,
+      playhtmlUrl: "blob:test",
+      roomId: "edit-test-abcd1234",
+    });
+    const importmap = result.match(
+      /<script type="importmap">([\s\S]*?)<\/script>/,
+    )?.[1];
+
+    expect(JSON.parse(importmap ?? "").imports).toEqual({
+      playhtml: "blob:test",
+      "https://cdn.jsdelivr.net/npm/playhtml": "blob:test",
+      "https://unpkg.com/playhtml@latest": "blob:test",
+    });
+  });
+
   it("keeps recipe sources copy-pasteable into any hosted page", () => {
     for (const recipe of playableRecipes) {
       expect(recipe.html).toContain(`from "${PLAYHTML_CDN_URL}"`);

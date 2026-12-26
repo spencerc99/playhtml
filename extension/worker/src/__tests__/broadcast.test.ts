@@ -94,7 +94,7 @@ describe('broadcastLiveEvents', () => {
     expect(body.events.map((e) => e.id)).toEqual(['a', 'b', 'c', 'd']);
   });
 
-  it('projects navigation events to the event kind and a sanitized favicon', async () => {
+  it('projects navigation events to the event kind and a favicon that keeps its query', async () => {
     const stubFetch = vi.fn(async () => new Response(null, { status: 204 }));
     const ns = fakeNamespace(stubFetch);
     const navigation = {
@@ -106,7 +106,7 @@ describe('broadcastLiveEvents', () => {
         title: 'Private secret title',
         canonical_url: 'https://example.com/secret-canonical',
         state: { secret: true },
-        favicon_url: 'https://example.com/favicon.ico?token=secret',
+        favicon_url: 'https://user:pw@example.com/favicon.ico?v=7#frag',
         quantity: 2,
       },
     } as CollectionEvent;
@@ -120,7 +120,7 @@ describe('broadcastLiveEvents', () => {
     expect(body.events[0].data).toEqual({
       event: 'popstate',
       quantity: 2,
-      favicon_url: 'https://example.com/favicon.ico',
+      favicon_url: 'https://example.com/favicon.ico?v=7',
     });
   });
 

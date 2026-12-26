@@ -34,8 +34,8 @@
     padding: 5px 7px;
     border: 1px solid $border;
     border-radius: 999px;
-    background: rgba($bg, 0.92);
-    box-shadow: 0 2px 10px rgba($text, 0.08);
+    background: alpha($bg, 0.92);
+    box-shadow: 0 2px 10px alpha($text, 0.08);
     font-family: $font-mono;
     font-size: 9px;
     transform: translateX(-50%);
@@ -154,7 +154,7 @@
     gap: 12px;
     margin-bottom: 20px;
     padding: 12px;
-    border: 1px solid rgba($accent-teal, 0.25);
+    border: 1px solid alpha($accent-teal, 0.25);
     border-radius: 10px;
     background: $surface;
   }
@@ -240,15 +240,15 @@
 
     &--active {
       background: $accent-teal;
-      color: white;
+      color: $on-fill;
       border-color: $accent-teal;
 
       .setup-step__preset-subhead {
-        color: rgba(255, 255, 255, 0.85);
+        color: alpha($on-fill, 0.85);
       }
       .setup-step__preset-chip {
-        background: rgba(255, 255, 255, 0.2);
-        color: white;
+        background: alpha($on-fill, 0.2);
+        color: $on-fill;
       }
     }
   }
@@ -276,7 +276,7 @@
     padding: 2px 6px;
     border-radius: 10px;
     background: $accent-teal;
-    color: white;
+    color: $on-fill;
   }
 
   &__preset-description {
@@ -358,7 +358,7 @@
   // The card tints are see-through, so the drifting trails would show behind
   // the text. An opaque page color under each tint keeps them out.
   .collector-card--local {
-    background: linear-gradient(rgba(196, 114, 78, 0.06) 0 100%), $bg;
+    background: linear-gradient(alpha($accent-rust, 0.06) 0 100%), $bg;
   }
 
   .collector-card--shared {
@@ -553,7 +553,7 @@
     border: 1px solid $border;
     border-radius: 5px;
     background: $surface;
-    box-shadow: 0 1px 2px rgba($text, 0.1);
+    box-shadow: 0 1px 2px alpha($text, 0.1);
     vertical-align: middle;
 
     img {
@@ -578,7 +578,7 @@
     overflow: hidden;
     border: 1px solid $border-strong;
     border-radius: 10px;
-    background: white;
+    background: $raised;
   }
 
   &__trail-lines {
@@ -591,7 +591,7 @@
       height: 5px;
       margin-bottom: 14px;
       border-radius: 999px;
-      background: rgba($text-muted, 0.16);
+      background: alpha($text-muted, 0.16);
 
       &:nth-child(2) {
         width: 54%;
@@ -639,7 +639,7 @@
     font-size: 14px;
     cursor: pointer;
     text-decoration: underline;
-    text-decoration-color: rgba($accent-teal, 0.35);
+    text-decoration-color: alpha($accent-teal, 0.35);
     text-underline-offset: 3px;
 
     &:hover {
@@ -654,8 +654,8 @@
     overflow: hidden;
     border: 1px solid $border;
     border-radius: 10px;
-    background: #fff;
-    box-shadow: 0 2px 8px rgba($text, 0.06);
+    background: $raised;
+    box-shadow: 0 2px 8px alpha($text, 0.06);
   }
 
   &__wiki-address {
@@ -696,7 +696,7 @@
       width: 88%;
       height: 3px;
       border-radius: 2px;
-      background: #dedbd5;
+      background: var(--wwo-border-strong, #dedbd5);
     }
 
     > i:nth-of-type(2) {
@@ -705,7 +705,7 @@
 
     > .setup-step__wiki-link {
       width: 48%;
-      background: rgba($accent-blue, 0.45);
+      background: alpha($accent-blue, 0.45);
     }
   }
 
@@ -719,7 +719,7 @@
     em {
       padding: 1px 3px;
       border-radius: 2px;
-      background: rgba($bg, 0.9);
+      background: alpha($bg, 0.9);
       font-family: $font-mono;
       font-size: 7px;
       font-style: normal;

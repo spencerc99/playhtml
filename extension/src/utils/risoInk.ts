@@ -19,7 +19,8 @@ function seededUnit(seed: number): number {
   return (value >>> 0) / 0xffffffff;
 }
 
-export function risoInkColor(index: number): string {
+/** `lift` raises the lightness, for inks drawn on a dark ground. */
+export function risoInkColor(index: number, lift = 0): string {
   const normalizedIndex = Math.abs(Math.trunc(index));
   const baseColor = RISO_INKS[normalizedIndex % RISO_INKS.length];
   const base = parseColorToHsl(baseColor);
@@ -36,5 +37,5 @@ export function risoInkColor(index: number): string {
   const saturation = Math.max(22, Math.min(56, base.s + saturationOffset));
   const lightness = Math.max(38, Math.min(58, base.l + lightnessOffset));
 
-  return `hsl(${hue}, ${saturation}%, ${lightness}%)`;
+  return `hsl(${hue}, ${saturation}%, ${lightness + lift}%)`;
 }
