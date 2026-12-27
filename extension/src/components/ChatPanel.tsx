@@ -13,7 +13,11 @@ interface ChatPanelProps {
   currentArticleName: string | null;
   sendError: string | null;
   focusNonce: number;
-  onSend: (text: string) => void;
+  /** Unsent text from the last time the panel was open. */
+  initialDraft: string;
+  onDraftChange: (text: string) => void;
+  /** Returns false when the message was refused, so the text stays in the box. */
+  onSend: (text: string) => boolean;
   onClose: () => void;
   onReroll: () => void;
   onUsePage: () => void;
@@ -31,19 +35,24 @@ export function ChatPanel({
   currentArticleName,
   sendError,
   focusNonce,
+  initialDraft,
+  onDraftChange,
   onSend,
   onClose,
   onReroll,
   onUsePage,
   onClearError,
 }: ChatPanelProps) {
-  const [value, setValue] = useState("");
+  const [value, setValueState] = useState(initialDraft);
   const [inputFocused, setInputFocused] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    inputRef.current?.focus();
+    const input = inputRef.current;
+    input?.focus();
+    // Carry on after any unsent text rather than in front of it.
+    input?.setSelectionRange(input.value.length, input.value.length);
   }, []);
 
   // Focus the input whenever the manager bumps the nonce (e.g. "/" pressed
@@ -64,14 +73,22 @@ export function ChatPanel({
     return () => window.removeEventListener("keydown", handler);
   }, [onClose]);
 
+  function setValue(next: string) {
+    setValueState(next);
+    onDraftChange(next);
+  }
+
   function attemptSend() {
-    const v = value.trim();
-    if (v.length === 0) return;
-    onSend(value);
-    setValue("");
+    if (onSend(value)) setValue("");
   }
 
   function onKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
+    // Enter and Escape belong to the input method while it is composing text.
+    // Safari ends the composition before this event, so it only shows as 229.
+    if (e.nativeEvent.isComposing || e.keyCode === 229) {
+      e.stopPropagation();
+      return;
+    }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       attemptSend();

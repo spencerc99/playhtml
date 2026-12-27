@@ -118,7 +118,7 @@ const CursorController = withSharedState(
               value={cursorUrl}
               onChange={(e) => setCursorUrl(e.target.value)}
             />
-            <img src={cursorUrl} alt="preview" />
+            {cursorUrl && <img src={cursorUrl} alt="preview" />}
           </div>
           <div
             className="testArea"

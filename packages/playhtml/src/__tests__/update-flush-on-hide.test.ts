@@ -43,4 +43,19 @@ describe("outgoing update batching", () => {
       setVisibility("visible");
     }
   });
+
+  it("sends a waiting batch before the page unloads", async () => {
+    // Firefox has already closed the socket by pagehide.
+    await playhtml.init({ host: "http://localhost:1999", room: "/flush-on-leave" } as any);
+    const notes = playhtml.createPageData("notes", { text: "" });
+    await new Promise((r) => setTimeout(r, UPDATE_SEND_INTERVAL_MS * 2));
+
+    const provider = (globalThis as any).PLAYHTML_TEST_PROVIDERS[0];
+    notes.setData({ text: "first" });
+    notes.setData({ text: "second" });
+    provider.ws.send.mockClear();
+
+    window.dispatchEvent(new Event("beforeunload"));
+    expect(provider.ws.send).toHaveBeenCalledTimes(1);
+  });
 });

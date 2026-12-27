@@ -188,4 +188,107 @@ describe("remote cursor rendering", () => {
 
     client.destroy();
   });
+
+  it("keeps the opacity and transform from getCursorStyle", () => {
+    const transport = createFakePresenceTransport();
+    const { client } = createTransportCursorClient(
+      {
+        enabled: true,
+        playerIdentity: makeIdentity("local", "#ff0000"),
+        getCursorStyle: () => ({ opacity: "0.4", transform: "scale(2)" }),
+      },
+      transport,
+    );
+    emitRemoteCursors(transport, { remote: { x: 10, y: 10 } });
+    emitRemoteCursors(transport, { remote: { x: 20, y: 20 } });
+
+    const [cursor] = cursorElements();
+    expect(cursor.style.opacity).toBe("0.4");
+    expect(cursor.style.transform).toBe("scale(2)");
+
+    client.destroy();
+  });
+
+  it("removes a filtered-out cursor while its person keeps moving", () => {
+    let page = "/a";
+    const transport = createFakePresenceTransport();
+    const { client } = createTransportCursorClient(
+      {
+        enabled: true,
+        playerIdentity: makeIdentity("local", "#ff0000"),
+        shouldRenderCursor: () => page === "/a",
+      },
+      transport,
+    );
+    emitRemoteCursors(transport, { remote: { x: 10, y: 10 } });
+    page = "/b";
+    for (let i = 0; i < 10; i++) {
+      emitRemoteCursors(transport, { remote: { x: 10 + i, y: 10 } });
+      vi.advanceTimersByTime(50);
+    }
+    expect(cursorElements()).toEqual([]);
+
+    client.destroy();
+  });
+
+  it("re-runs shouldRenderCursor and shares the new page after navigation", () => {
+    let page = "/a";
+    const transport = createFakePresenceTransport();
+    const { client } = createTransportCursorClient(
+      {
+        enabled: true,
+        playerIdentity: makeIdentity("local", "#ff0000"),
+        shouldRenderCursor: () => page === "/a",
+      },
+      transport,
+    );
+    emitRemoteCursors(transport, { remote: { x: 10, y: 10 } });
+    document.dispatchEvent(
+      new MouseEvent("mousemove", { clientX: 50, clientY: 50, bubbles: true }),
+    );
+    vi.advanceTimersByTime(100);
+
+    page = "/b";
+    const update = vi.spyOn(transport, "update");
+    const originalPath = window.location.pathname;
+    window.history.replaceState({}, "", "/b");
+    client.refreshCursorStyles();
+    window.history.replaceState({}, "", originalPath);
+
+    expect(update).toHaveBeenCalledWith(
+      "cursor",
+      expect.objectContaining({ page: "/b" }),
+    );
+    vi.advanceTimersByTime(300);
+    expect(cursorElements()).toEqual([]);
+
+    client.destroy();
+  });
+
+  it("cuts a long name tag between characters and drops unsafe colors", () => {
+    const transport = createFakePresenceTransport();
+    const { client } = createTransportCursorClient(
+      { enabled: true, playerIdentity: makeIdentity("local", "#ff0000") },
+      transport,
+    );
+    transport.emit({
+      type: "presence-sync",
+      peers: {
+        remote: {
+          identity: {
+            ...makeIdentity("remote", "red;position:fixed;width:100vw"),
+            name: "abcdefghi\u{1F600}xyz",
+          },
+          cursor: { cursor: { x: 1, y: 1, pointer: "mouse" }, at: Date.now() },
+        },
+      },
+    } as any);
+
+    const tag = document.querySelector<HTMLElement>(".playhtml-cursor-name")!;
+    expect(tag.textContent).toBe("abcdefghi\u{1F600}..");
+    expect(tag.style.position).toBe("absolute");
+    expect(tag.style.width).toBe("");
+
+    client.destroy();
+  });
 });

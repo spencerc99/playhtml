@@ -14,7 +14,7 @@ import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
 import trainIceUrl from "../../assets/train-ice.png";
 import {
-  PlayProvider,
+  playhtml,
   usePlayContext,
   useUsers,
   withSharedState,
@@ -61,6 +61,7 @@ import {
   getMyCommuteRiderStart,
   getCommuteRiderStart,
   getSharedCommutePosition,
+  getSharedCommuteSeatId,
   getStandingPosition,
   moveCommuteAvatar,
   moveCommuteAvatarToward,
@@ -76,7 +77,8 @@ import {
   type HostedSlowModeRide,
 } from "../../features/slowMode/slowModeHostedBridge";
 import { getPublicPlayerIdentity } from "../../storage/playerIdentity";
-import { createCommuteInitOptions } from "./commuteIdentity";
+import { getCommuteTrainRoom } from "./commuteIdentity";
+import { CommuteTrainRoom } from "./CommuteTrainRoom";
 import {
   boardCommuteTrain,
   createCommuteTrainBoardRequest,
@@ -518,6 +520,7 @@ function LandscapeWindow({
   edge,
   stops,
   stopIndex,
+  serverNow,
 }: {
   currentStop: CommuteStop;
   platformStop: CommuteStop;
@@ -526,6 +529,7 @@ function LandscapeWindow({
   edge: "upper" | "lower";
   stops: CommuteStop[];
   stopIndex: number;
+  serverNow: number;
 }) {
   const passingSites = getPassingSceneryStops(
     stops,
@@ -555,7 +559,7 @@ function LandscapeWindow({
             <span className="passing-site__domain" title={stop.domain}>
               {stop.domain}
             </span>
-            <i>{formatStopAge(stop)} ago</i>
+            <i>{formatStopAge(stop, serverNow)}</i>
           </span>
         ))}
       <Platform
@@ -714,9 +718,10 @@ const CommuteCar = withSharedState<CarData, RiderAwareness, CommuteCarProps>(
     const ridersBySeat = useMemo(() => {
       const riders = new Map<number, { label?: string; color: string }>();
       for (const [stableId, awareness] of awarenessByStableId) {
-        if (awareness.seatId === null) continue;
+        const seatId = getSharedCommuteSeatId(awareness);
+        if (seatId === null) continue;
         const user = usersById.get(stableId);
-        riders.set(awareness.seatId, {
+        riders.set(seatId, {
           color: user?.color ?? "#5b8db8",
         });
       }
@@ -728,7 +733,7 @@ const CommuteCar = withSharedState<CarData, RiderAwareness, CommuteCarProps>(
     const seatedRiderIds = useMemo(() => {
       const riderIds = new Set<string>();
       for (const [stableId, awareness] of awarenessByStableId) {
-        if (awareness.seatId !== null) riderIds.add(stableId);
+        if (getSharedCommuteSeatId(awareness) !== null) riderIds.add(stableId);
       }
       return riderIds;
     }, [awarenessByStableId]);
@@ -885,6 +890,8 @@ const CommuteCar = withSharedState<CarData, RiderAwareness, CommuteCarProps>(
       () => new Set(displayedRiders.keys()),
       [displayedRiders],
     );
+    const occupiedSeatIdsRef = useRef(occupiedSeatIds);
+    occupiedSeatIdsRef.current = occupiedSeatIds;
     const nearbySeat =
       mobileBoarded && mySeatId === null
         ? findNearbyCommuteSeat(avatarPosition, SEATS, occupiedSeatIds)
@@ -1120,7 +1127,8 @@ const CommuteCar = withSharedState<CarData, RiderAwareness, CommuteCarProps>(
           pendingSeatId.current = null;
           clickDestination.current = null;
           setAvatarWalking(false);
-          if (seatId !== null) {
+          // Someone else may have sat down while we were walking over.
+          if (seatId !== null && !occupiedSeatIdsRef.current.has(seatId)) {
             cancelPositionPublish();
             setMyAwarenessRef.current({ seatId });
           }
@@ -1304,6 +1312,7 @@ function Banner({
   currentStop,
   hasSeat,
   routeComplete,
+  serverNow,
   slowModePlatformPhase,
 }: {
   phase: CommutePhase;
@@ -1312,6 +1321,7 @@ function Banner({
   currentStop: CommuteStop;
   hasSeat: boolean;
   routeComplete: boolean;
+  serverNow: number;
   slowModePlatformPhase?: SlowModePlatformPhase;
 }) {
   let message: React.ReactNode;
@@ -1365,7 +1375,7 @@ function Banner({
     mobileMessage = `stopped · ${secondsLeft}s`;
   } else if (phase === "arriving") {
     message = `now arriving at ${stopName}`;
-    aside = `last visited ${formatStopAge(currentStop)} ago`;
+    aside = `last visited ${formatStopAge(currentStop, serverNow)}`;
     mobileMessage = "arriving";
   } else {
     message = `${secondsLeft} ${
@@ -1488,6 +1498,7 @@ function SlowModeProgress({
       : stopIndex - 1;
   const stopsLeft = Math.max(0, destinationStopIndex - completedIndex);
 
+  const stopsLeftLabel = `${stopsLeft} ${stopsLeft === 1 ? "stop" : "stops"}`;
   return (
     <section className="slow-mode-progress" aria-label="Scenic route progress">
       <div className="slow-mode-progress__map" aria-hidden="true">
@@ -1506,8 +1517,8 @@ function SlowModeProgress({
           </React.Fragment>
         ))}
       </div>
-      <strong>{stopsLeft} stops until {destinationDomain}</strong>
-      <span className="slow-mode-progress__pill">{stopsLeft} stops</span>
+      <strong>{stopsLeftLabel} until {destinationDomain}</strong>
+      <span className="slow-mode-progress__pill">{stopsLeftLabel}</span>
     </section>
   );
 }
@@ -1532,17 +1543,25 @@ function InternetCommute({
   assignment,
   bridgeUnavailable,
   extensionCursorColor,
+  mobileBoarded,
+  onMobileBoardStateChange,
   ride,
   serverTimeOffsetMs,
 }: {
   assignment: CommuteTrainAssignment;
   bridgeUnavailable: boolean;
   extensionCursorColor: string | null;
+  mobileBoarded: boolean;
+  onMobileBoardStateChange: (boarded: boolean) => void;
   ride: HostedSlowModeRide | null;
   serverTimeOffsetMs: number;
 }) {
   const riders = useUsers();
-  const { cursors } = usePlayContext();
+  const { cursors, isLoading } = usePlayContext();
+  // Changing trains also changes rooms; board once the new one is connected.
+  const inTrainRoom =
+    !isLoading &&
+    playhtml.roomId.endsWith(getCommuteTrainRoom(assignment.trainId));
   const cursorColor = (extensionCursorColor ?? cursors.color) || "#3d3833";
   const [debugVisible, setDebugVisible] = useCommuteDebug();
   const recentRoute = useRecentRoute();
@@ -1566,7 +1585,6 @@ function InternetCommute({
   const [clockNow, setClockNow] = useState(() => Date.now());
   const [slowModeIntroStartedAt] = useState(() => Date.now());
   const [hasSeat, setHasSeat] = useState(false);
-  const [mobileBoarded, setMobileBoarded] = useState(false);
   const [routeNotice, setRouteNotice] = useState<string | null>(null);
   const previousStopCount = useRef(assignment.stops.length);
   const reducedMotion = usePrefersReducedMotion();
@@ -1599,11 +1617,10 @@ function InternetCommute({
     return () => window.clearInterval(timer);
   }, []);
 
+  const serverNow = clockNow + serverTimeOffsetMs;
   const elapsedSeconds = Math.max(
     0,
-    Math.floor(
-      (clockNow + serverTimeOffsetMs - assignment.createdAt) / 1_000,
-    ),
+    Math.floor((serverNow - assignment.createdAt) / 1_000),
   );
   const sharedRouteTiming = getCommuteTiming(
     elapsedSeconds,
@@ -1710,6 +1727,7 @@ function InternetCommute({
           }
           hasSeat={hasSeat}
           routeComplete={timing.complete}
+          serverNow={serverNow}
           slowModePlatformPhase={slowModePlatformPhase}
         />
 
@@ -1774,15 +1792,16 @@ function InternetCommute({
               edge="upper"
               stops={sceneryStops}
               stopIndex={timing.stopIndex}
+              serverNow={serverNow}
             />
             <CommuteCar
               id="internet-commute-car"
               currentStop={currentStop}
               phase={timing.phase}
               atOrigin={timing.atOrigin}
-              serviceReady
+              serviceReady={inTrainRoom}
               mobileBoarded={mobileBoarded}
-              onMobileBoardStateChange={setMobileBoarded}
+              onMobileBoardStateChange={onMobileBoardStateChange}
               onSeatStateChange={setHasSeat}
               navigateCurrentTabOnExit={false}
               onExitStop={
@@ -1814,6 +1833,7 @@ function InternetCommute({
               edge="lower"
               stops={sceneryStops}
               stopIndex={timing.stopIndex}
+              serverNow={serverNow}
             />
           </CommuteStage>
         )}
@@ -1851,42 +1871,49 @@ function CommuteBoardingRoot({
 }) {
   const connection = useCommuteTrain(ride);
 
-  if (connection.status === "error") {
-    return (
-      <main className="commute-page commute-board-status">
-        <strong>the next train is delayed</strong>
-        <button type="button" onClick={() => window.location.reload()}>
-          check the platform again
-        </button>
-      </main>
-    );
-  }
-  if (!connection.assignment) {
-    return (
-      <main className="commute-page commute-board-status">
-        <strong>finding your train…</strong>
-      </main>
-    );
-  }
+  // Someone on a phone boards once per visit, not once per train.
+  const [mobileBoarded, setMobileBoarded] = useState(false);
+  const { assignment } = connection;
+  const lastTrainId = useRef<string | null>(null);
+  if (assignment) lastTrainId.current = assignment.trainId;
 
-  return (
-    <PlayProvider
-      key={connection.assignment.trainId}
-      initOptions={createCommuteInitOptions(
-        playerIdentity,
-        connection.assignment.trainId,
+  const scene = assignment ? (
+    <InternetCommute
+      key={assignment.trainId}
+      assignment={assignment}
+      bridgeUnavailable={bridgeUnavailable}
+      extensionCursorColor={
+        playerIdentity?.playerStyle.colorPalette[0] ?? null
+      }
+      mobileBoarded={mobileBoarded}
+      onMobileBoardStateChange={setMobileBoarded}
+      ride={ride}
+      serverTimeOffsetMs={connection.serverTimeOffsetMs}
+    />
+  ) : (
+    <main className="commute-page commute-board-status">
+      {connection.status === "error" ? (
+        <>
+          <strong>the next train is delayed</strong>
+          <button type="button" onClick={() => window.location.reload()}>
+            check the platform again
+          </button>
+        </>
+      ) : (
+        <strong>finding your train…</strong>
       )}
+    </main>
+  );
+
+  // Nothing to connect to until the first train is assigned.
+  if (lastTrainId.current === null) return scene;
+  return (
+    <CommuteTrainRoom
+      playerIdentity={playerIdentity}
+      trainId={lastTrainId.current}
     >
-      <InternetCommute
-        assignment={connection.assignment}
-        bridgeUnavailable={bridgeUnavailable}
-        extensionCursorColor={
-          playerIdentity?.playerStyle.colorPalette[0] ?? null
-        }
-        ride={ride}
-        serverTimeOffsetMs={connection.serverTimeOffsetMs}
-      />
-    </PlayProvider>
+      {scene}
+    </CommuteTrainRoom>
   );
 }
 

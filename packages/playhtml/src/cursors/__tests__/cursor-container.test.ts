@@ -230,9 +230,47 @@ describe("cursor client with container option", () => {
     expect(calls.length).toBeGreaterThan(before);
   });
 
+  it("keeps the opacity from getCursorStyle through later cursor updates", () => {
+    const { client, transport } = createTransportCursorClient({
+      enabled: true,
+      playerIdentity: {
+        publicKey: "local-key",
+        playerStyle: { colorPalette: ["#ff0000"] },
+      } as any,
+      getCursorStyle: () => ({ opacity: "0.3" }),
+    });
+    clients.push(client);
+
+    const move = (x: number) =>
+      transport.emit({
+        type: "presence-sync",
+        peers: {
+          remote: {
+            identity: {
+              publicKey: "remote-dim",
+              playerStyle: { colorPalette: ["#00ff00"] },
+            },
+            cursor: {
+              cursor: { x, y: 0, pointer: "mouse" },
+              page: "/",
+              at: Date.now(),
+            },
+          },
+        },
+      });
+    move(0);
+    move(40);
+    document.dispatchEvent(new Event("mouseleave"));
+
+    const cursor = document.querySelector<HTMLElement>(
+      ".playhtml-cursor-other",
+    );
+    expect(cursor?.style.opacity).toBe("0.3");
+  });
+
   it("removes stale keys when getCursorStyle returns fewer properties on re-apply", () => {
     // Note: use style properties that aren't also managed by the cursor
-    // client's visibility logic (which sets display/opacity/transform).
+    // client's visibility logic (which sets display/transform).
     // `filter` and non-shorthand properties like `backgroundColor` are
     // safe; shorthands like `border` can linger in jsdom after removeProperty.
     let returnStyles: Record<string, string> = {
@@ -406,5 +444,26 @@ describe("cursor client with container option", () => {
     expect(pagesSeen).toContain("/a");
     expect(pagesSeen).toContain("/b");
     void client;
+  });
+
+  it("puts the chat box and styles back after the head and body are swapped", () => {
+    const { client } = createTransportCursorClient({
+      enabled: true,
+      enableChat: true,
+      playerIdentity: {
+        publicKey: "local-key",
+        playerStyle: { colorPalette: ["#ff0000"] },
+      } as any,
+    });
+    clients.push(client);
+    document.head.innerHTML = "";
+    document.body.replaceWith(document.createElement("body"));
+
+    client.refreshContainer();
+
+    expect(document.querySelectorAll(".playhtml-chat-container")).toHaveLength(1);
+    expect(document.querySelectorAll("#playhtml-cursor-styles")).toHaveLength(1);
+    client.refreshContainer();
+    expect(document.querySelectorAll(".playhtml-chat-container")).toHaveLength(1);
   });
 });
