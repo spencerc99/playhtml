@@ -81,6 +81,24 @@ export class EventBuffer {
   private warnedMissingIdentity = false;
   private warnedHeldOverflow = false;
   private disposed = false;
+  private abandonStore: (() => void) | null = null;
+
+  constructor() {
+    window.addEventListener('pageshow', this.handlePageShow);
+  }
+
+  /**
+   * Chrome can drop the reply to a message that was waiting when the page
+   * entered the back/forward cache, so its promise never settles and would
+   * hold up everything after it. Ask again once the page is back. Events the
+   * background already stored keep their ids, so sending them twice is safe.
+   */
+  private handlePageShow = (event: PageTransitionEvent): void => {
+    if (!event.persisted) return;
+    this.participantIdRequest = null;
+    this.metadataBasePromise = null;
+    this.abandonStore?.();
+  };
 
   /**
    * Add an event — stores it in the background service worker and schedules a flush
@@ -125,6 +143,7 @@ export class EventBuffer {
    */
   dispose(): void {
     this.disposed = true;
+    window.removeEventListener('pageshow', this.handlePageShow);
     if (this.batchTimer !== null) {
       clearTimeout(this.batchTimer);
       this.batchTimer = null;
@@ -236,12 +255,13 @@ export class EventBuffer {
         return { ...event, meta: { ...event.meta, pid } };
       },
     );
-    const flushPromise = browser.runtime
-      .sendMessage({
-        type: 'STORE_EVENTS',
-        events,
-      })
-      .then(
+    const abandoned = new Promise<null>((resolve) => {
+      this.abandonStore = () => resolve(null);
+    });
+    const flushPromise = Promise.race([
+      browser.runtime.sendMessage({ type: 'STORE_EVENTS', events }),
+      abandoned,
+    ]).then(
         (response) => {
           if (response?.success === true) {
             this.storeRetryDelayMs = STORE_RETRY_INITIAL_MS;
@@ -249,7 +269,9 @@ export class EventBuffer {
           }
 
           this.requeueEventsForStorageRetry(held);
-          console.error('[EventBuffer] Background failed to store events');
+          if (response !== null) {
+            console.error('[EventBuffer] Background failed to store events');
+          }
           return false;
         },
         (error) => {
@@ -265,6 +287,7 @@ export class EventBuffer {
     } finally {
       if (this.storeFlushPromise === flushPromise) {
         this.storeFlushPromise = null;
+        this.abandonStore = null;
       }
     }
   }

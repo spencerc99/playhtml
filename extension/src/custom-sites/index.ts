@@ -3,6 +3,7 @@
 
 import type { PageDataChannel, PresenceAPI, PresenceRoom } from "@playhtml/common";
 import type { InitOptions } from "../../../packages/playhtml/src/index";
+import { canonicalWikipediaPath } from "./wikipedia-path";
 
 export interface CustomSiteDeps {
   createPageData: <T>(name: string, defaultValue: T) => PageDataChannel<T>;
@@ -116,6 +117,22 @@ export function shouldEnableCursors(): boolean {
 
 export function shouldEnableCursorsForHostname(hostname: string): boolean {
   return getCustomSiteSettingsForHostname(hostname)?.cursorsEnabled ?? false;
+}
+
+/**
+ * The room for the current page. Differs from playhtml's default room only for
+ * Wikipedia addresses that are spelled unusually, so rooms that already hold
+ * data keep their names.
+ */
+export function getCustomSiteRoom(): string {
+  const { includeSearch } =
+    getCustomSiteSettings()?.defaultRoomOptions ??
+    DEFAULT_CUSTOM_SITE_SETTINGS.defaultRoomOptions;
+  const pathname = isWikipediaHostname(location.hostname)
+    ? canonicalWikipediaPath(location.pathname)
+    : location.pathname;
+  const path = pathname.replace(/\.[^/.]+$/, "");
+  return includeSearch ? path + location.search : path;
 }
 
 export async function initCustomSite(deps: CustomSiteDeps): Promise<(() => void) | null> {

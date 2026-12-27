@@ -369,28 +369,46 @@ function flushPendingUploads(): Promise<void> {
   return uploadFlushFollowUp
 }
 
+/** The events the person shares under their current collection and site settings. */
+async function selectSharedEvents(
+  events: CollectionEvent[],
+): Promise<CollectionEvent[]> {
+  const types = Array.from(new Set(events.map((e) => e.type)))
+  const keys = types.map((t) => collectionModeStorageKey(t))
+  const result = await browser.storage.local.get([...keys, SITE_SETTINGS_KEY])
+
+  const siteSettings = parseSiteSettings(result[SITE_SETTINGS_KEY])
+  return events.filter((e) => {
+    if (!supportsSharedCollection(e.type)) return false
+    // Sites set to "just me" (or off) keep their events on this device.
+    if (siteLevelFor(siteSettings, e.meta?.url ?? '') !== 'everyone') {
+      return false
+    }
+    const mode = normalizeCollectionMode(
+      e.type,
+      result[collectionModeStorageKey(e.type)],
+    )
+    return mode === 'shared'
+  })
+}
+
+/**
+ * Settles events that are not shared as they are stored. Left pending, they
+ * would be uploaded if the person turned sharing on before the next upload.
+ */
+async function settleLocalOnlyEvents(
+  events: CollectionEvent[],
+): Promise<CollectionEvent[]> {
+  const shared = new Set(await selectSharedEvents(events))
+  return events.map((e) => (shared.has(e) ? e : { ...e, uploaded: true }))
+}
+
 async function drainPendingUploads(): Promise<void> {
   try {
     const pending = await store.getPendingEvents(500)
     if (pending.length === 0) return
 
-    const types = Array.from(new Set(pending.map((e) => e.type)))
-    const keys = types.map((t) => collectionModeStorageKey(t))
-    const result = await browser.storage.local.get([...keys, SITE_SETTINGS_KEY])
-
-    const siteSettings = parseSiteSettings(result[SITE_SETTINGS_KEY])
-    const uploadable = pending.filter((e) => {
-      if (!supportsSharedCollection(e.type)) return false
-      // Sites set to "just me" (or off) keep their events on this device.
-      if (siteLevelFor(siteSettings, e.meta?.url ?? '') !== 'everyone') {
-        return false
-      }
-      const mode = normalizeCollectionMode(
-        e.type,
-        result[collectionModeStorageKey(e.type)],
-      )
-      return mode === 'shared'
-    })
+    const uploadable = await selectSharedEvents(pending)
 
     if (uploadable.length > 0) {
       await uploadEvents(uploadable)
@@ -886,8 +904,8 @@ export default defineBackground(() => {
 
     if (message.type === 'STORE_EVENTS') {
       const events = (message.events || []) as CollectionEvent[]
-      store
-        .addEvents(events)
+      settleLocalOnlyEvents(events)
+        .then((settled) => store.addEvents(settled))
         .then((inserted) => {
           // Copies are queued once fingerprinting has handed over its
           // downloads, whether or not it succeeded.

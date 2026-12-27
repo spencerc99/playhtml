@@ -10,7 +10,7 @@ export interface BottleAnchor {
   offsetY: number; // -1..3, fraction of anchor element height (>1 means below the element)
 }
 
-interface ResolvedPosition {
+export interface ResolvedPosition {
   x: number; // viewport pixels (center of bottle)
   y: number; // viewport pixels (center of bottle)
   rotate: number; // degrees, deterministic from anchor

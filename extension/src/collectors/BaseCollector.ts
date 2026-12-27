@@ -43,9 +43,9 @@ export abstract class BaseCollector<T = unknown> {
   }
 
   /**
-   * Emit any pending debounced data before this collector stops accepting emissions.
+   * Emit any data still waiting on a timer, without stopping the collector.
    */
-  protected drainPendingEvents(): void {}
+  drainPendingEvents(): void {}
   
   /**
    * Enable this collector

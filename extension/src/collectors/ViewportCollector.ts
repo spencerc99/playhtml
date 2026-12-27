@@ -116,7 +116,7 @@ export class ViewportCollector extends BaseCollector<ViewportEventData> {
     this.flushPendingEvents();
   }
 
-  protected drainPendingEvents(): void {
+  drainPendingEvents(): void {
     this.flushPendingEvents();
   }
 

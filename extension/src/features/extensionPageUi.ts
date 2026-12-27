@@ -8,6 +8,8 @@
 export const EXTENSION_HOST_SELECTOR =
   '[id^="we-were-online"], [id^="wewere-"], [id^="wwo-"], [id^="playhtml-historical-overlay"]';
 
+export const SATCHEL_HOST_ID = "we-were-online-satchel";
+
 /** Everything the extension adds to a page's light DOM: shadow hosts plus peer cursors. */
 const EXTENSION_PAGE_UI_SELECTOR = `${EXTENSION_HOST_SELECTOR}, .playhtml-cursor-other, #playhtml-cursor-styles`;
 
@@ -38,6 +40,14 @@ export function isExtensionPageUi(node: Node | null): boolean {
     registeredShadowRoots.has(element) ||
     element.closest(EXTENSION_PAGE_UI_SELECTOR) !== null
   );
+}
+
+/**
+ * True for a click in the satchel. An armed tool takes clicks before the page
+ * does, and must leave these alone so it can still be put away.
+ */
+export function isSatchelEvent(event: Event): boolean {
+  return event.target instanceof Element && event.target.id === SATCHEL_HOST_ID;
 }
 
 const NON_TEXT_INPUT_TYPES = new Set([
@@ -86,4 +96,22 @@ export function isTypingEvent(event: Event): boolean {
     }
   }
   return false;
+}
+
+/**
+ * Keeps what is typed in a registered shadow root away from the page. A page
+ * with single-key shortcuts checks whether the key came from a text field, but
+ * only sees our host element, so it would run them and can take the focus.
+ * Escape and modified keys still pass, for the extension's own listeners.
+ * Listeners the page adds in the capture phase run before this and still see
+ * the key.
+ */
+export function keepTypingFromPage(host: HTMLElement): void {
+  const stop = (event: KeyboardEvent) => {
+    if (event.key === "Escape" || event.ctrlKey || event.metaKey) return;
+    if (isTypingEvent(event)) event.stopPropagation();
+  };
+  for (const type of ["keydown", "keypress", "keyup"] as const) {
+    host.addEventListener(type, stop);
+  }
 }

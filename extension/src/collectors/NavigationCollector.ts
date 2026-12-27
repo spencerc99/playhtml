@@ -40,9 +40,11 @@ export class NavigationCollector extends BaseCollector<NavigationEventData> {
   private visibilityChangeHandler?: () => void;
   private popstateHandler?: (e: PopStateEvent) => void;
   private beforeunloadHandler?: (e: BeforeUnloadEvent) => void;
+  private pagehideHandler?: () => void;
   private activityHandler?: () => void;
 
-  // Idle detection: the clock stops after IDLE_TIMEOUT_MS without input
+  // Idle detection: the clock stops after IDLE_TIMEOUT_MS without input, or
+  // when the page starts to unload
   private idle = false;
   private lastActivityTs = 0;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -64,7 +66,7 @@ export class NavigationCollector extends BaseCollector<NavigationEventData> {
 
       if (document.hidden) {
         this.clearIdleTimer();
-        // Going idle already emitted the blur that closes this session
+        // Going idle or unloading already closed this session
         if (this.idle) {
           this.idle = false;
           return;
@@ -110,12 +112,29 @@ export class NavigationCollector extends BaseCollector<NavigationEventData> {
     
     // Beforeunload handler (page leaving)
     this.beforeunloadHandler = (e: BeforeUnloadEvent) => {
-      // Don't dedupe beforeunload - it only fires once anyway
+      // Never deduped: each one closes the session it leaves
       this.emitDiscreteEvent({
         event: 'beforeunload',
         from_url: window.location.href,
         ...this.getPageSnapshot(window.location.href),
       });
+      this.updateLastEvent('beforeunload');
+      // The page may stay (a download link) or come back from the
+      // back/forward cache; the next input then opens a new session.
+      this.idle = true;
+    };
+
+    // Input while the next page loads opens a session that beforeunload can no
+    // longer close, so leaving closes it here.
+    this.pagehideHandler = () => {
+      if (this.idle || document.visibilityState !== 'visible') return;
+      this.idle = true;
+      this.emitDiscreteEvent({
+        event: 'blur',
+        visibility_state: 'visible',
+        ...this.getPageSnapshot(),
+      });
+      this.updateLastEvent('blur');
     };
     
     // Any input marks the tab active and resumes a session that went idle
@@ -138,6 +157,7 @@ export class NavigationCollector extends BaseCollector<NavigationEventData> {
     document.addEventListener('visibilitychange', this.visibilityChangeHandler);
     window.addEventListener('popstate', this.popstateHandler);
     window.addEventListener('beforeunload', this.beforeunloadHandler);
+    window.addEventListener('pagehide', this.pagehideHandler);
     for (const type of ACTIVITY_EVENTS) {
       window.addEventListener(type, this.activityHandler, { capture: true, passive: true });
     }
@@ -184,6 +204,11 @@ export class NavigationCollector extends BaseCollector<NavigationEventData> {
     if (this.beforeunloadHandler) {
       window.removeEventListener('beforeunload', this.beforeunloadHandler);
       this.beforeunloadHandler = undefined;
+    }
+
+    if (this.pagehideHandler) {
+      window.removeEventListener('pagehide', this.pagehideHandler);
+      this.pagehideHandler = undefined;
     }
   }
 

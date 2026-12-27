@@ -28,7 +28,7 @@ vi.mock("../collectors/CollectorManager", () => ({
     registerCollector = vi.fn();
     setSiteOff = vi.fn().mockResolvedValue(undefined);
     init = vi.fn().mockResolvedValue(undefined);
-    stopAll = vi.fn();
+    flushForUnload = vi.fn(() => Promise.resolve());
     pauseAll = vi.fn();
     resumeAll = vi.fn();
     getCollectorStatuses = vi.fn(() => []);

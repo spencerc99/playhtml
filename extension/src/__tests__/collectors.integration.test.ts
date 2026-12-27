@@ -331,17 +331,17 @@ describe("Collector Integration", () => {
       flushSpy.mockRestore();
     });
 
-    it("flushes queued events when collectors stop", async () => {
+    it("flushes queued events when the page unloads", async () => {
       const eventBuffer = manager.getEventBuffer();
       const flushSpy = vi.spyOn(eventBuffer, "manualFlush");
 
-      await manager.stopAll();
+      await manager.flushForUnload();
 
       expect(flushSpy).toHaveBeenCalled();
       flushSpy.mockRestore();
     });
 
-    it("stores cursor clicks when collectors stop", async () => {
+    it("stores cursor clicks when the page unloads", async () => {
       const cursorCollector = new CursorCollector();
       manager.registerCollector(cursorCollector);
       vi.mocked(browser.runtime.sendMessage).mockImplementation((message) => {
@@ -355,7 +355,7 @@ describe("Collector Integration", () => {
 
       const target = createTestElement("button", { id: "stop-click-target" });
       await simulateClick(100, 100, 50, 0, target);
-      await manager.stopAll();
+      await manager.flushForUnload();
 
       expect(browser.runtime.sendMessage).toHaveBeenCalledWith({
         type: "STORE_EVENTS",
@@ -372,6 +372,46 @@ describe("Collector Integration", () => {
         ],
       });
     });
+  });
+
+  it("collects again after being turned off while paused", async () => {
+    const cursorCollector = new CursorCollector();
+    manager.registerCollector(cursorCollector);
+    await manager.enableCollector("cursor");
+
+    manager.pauseAll();
+    await manager.disableCollector("cursor");
+    manager.resumeAll();
+    await manager.enableCollector("cursor");
+
+    const addSpy = vi.spyOn(manager.getEventBuffer(), "addEvent");
+    const target = createTestElement("button", { id: "resumed-target" });
+    await simulateClick(100, 100, 50, 0, target);
+    await cursorCollector.waitForPendingEvents();
+
+    expect(addSpy).toHaveBeenCalled();
+  });
+
+  it("keeps collecting when the page survives beforeunload", async () => {
+    // A download link, a mail link, "Stay on page", and the back/forward
+    // cache all fire beforeunload without ending the page.
+    const cursorCollector = new CursorCollector();
+    manager.registerCollector(cursorCollector);
+    await manager.enableCollector("cursor");
+    await manager.flushForUnload();
+
+    const addSpy = vi.spyOn(manager.getEventBuffer(), "addEvent");
+    const target = createTestElement("button", { id: "after-unload-target" });
+    await simulateClick(100, 100, 50, 0, target);
+    await cursorCollector.waitForPendingEvents();
+
+    expect(cursorCollector.isEnabled()).toBe(true);
+    expect(addSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "cursor",
+        data: expect.objectContaining({ event: "click" }),
+      }),
+    );
   });
 
   describe("shutdown", () => {
