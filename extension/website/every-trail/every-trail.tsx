@@ -17,6 +17,7 @@ import { DEFAULT_CINEMATIC_CONFIG } from "@movement/utils/cinematicCamera";
 import type { TrailState } from "@movement/types";
 import { EMPTY_PLAYLIST, appendTrails, type Playlist } from "./growingPlaylist";
 import { BATCH_MS, LiveCrowd } from "./liveCrowd";
+import { InspectLayer, STAGE_COLORS } from "./InspectLayer";
 import { makeTrails } from "./makeTrails";
 import { usePanZoom } from "./usePanZoom";
 import "./every-trail.css";
@@ -33,6 +34,7 @@ const CHOICES = {
   style: ["color", "monochrome"],
   drawnBy: ["gpu", "svg"],
   start: ["full", "empty"],
+  inspect: ["off", "labels", "stages"],
 } as const;
 
 interface Controls {
@@ -40,6 +42,9 @@ interface Controls {
   style: (typeof CHOICES.style)[number];
   drawnBy: (typeof CHOICES.drawnBy)[number];
   start: (typeof CHOICES.start)[number];
+  /** Shows how far each trail has faded, over the trails as they look or with
+   * each stage in its own color. */
+  inspect: (typeof CHOICES.inspect)[number];
   trails: number;
   moving: number;
   speed: number;
@@ -60,6 +65,7 @@ const DEFAULTS: Controls = {
   style: "color",
   drawnBy: "gpu",
   start: "full",
+  inspect: "off",
   trails: 3000,
   moving: 60,
   speed: 1,
@@ -91,6 +97,7 @@ function readControls(): Controls {
     style: choice("style"),
     drawnBy: choice("drawnBy"),
     start: choice("start"),
+    inspect: choice("inspect"),
     trails: number("trails", 1, 50_000),
     moving: number("moving", 1, 5000),
     speed: number("speed", 0, 20),
@@ -346,6 +353,7 @@ function EveryTrail() {
     getView,
     allowSoftware,
     fade,
+    stageColors: controls.inspect === "stages" ? STAGE_COLORS : null,
   };
   const loop = {
     ...shared,
@@ -376,6 +384,10 @@ function EveryTrail() {
           />
         )}
       </div>
+
+      {usesGpu && controls.inspect !== "off" && (
+        <InspectLayer handleRef={handleRef} fade={fade} />
+      )}
 
       {!chromeHidden && (
         <>
@@ -456,6 +468,14 @@ function EveryTrail() {
                     onChange={(linger) => change({ linger })}
                   />
                 </>
+              )}
+              {usesGpu && (
+                <Choice
+                  label="inspect"
+                  options={CHOICES.inspect}
+                  value={controls.inspect}
+                  onChange={(inspect) => change({ inspect })}
+                />
               )}
               <Slider
                 label="screens wide"

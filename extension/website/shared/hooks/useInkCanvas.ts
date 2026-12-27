@@ -7,8 +7,10 @@ import {
   type MutableRefObject,
   type RefObject,
 } from "react";
-import { InkCanvas, type InkStats } from "../ink/InkCanvas";
+import { InkCanvas, type InkStats, type StageColors } from "../ink/InkCanvas";
 import { INK_FADE, type InkFade } from "../ink/inkFade";
+import type { Point } from "../ink/inkGeometry";
+import type { InkSpot, TrailAge } from "../ink/inkInspect";
 import type { Rect } from "../ink/inkTiles";
 
 /** What a page can ask of the canvas while it plays. */
@@ -16,6 +18,10 @@ export interface InkTrailsHandle {
   /** The trails as shown now, redrawn at any size on a transparent background. */
   snapshot(width: number, height: number): HTMLCanvasElement;
   stats(): InkStats;
+  /** What is on the page and how old it is. Ages are against `now`. */
+  survey(): { now: number; view: Rect; trails: TrailAge[] };
+  /** The topmost ink within `slack` of a point, in the trails' space. */
+  inkAt(at: Point, slack: number): InkSpot | null;
 }
 
 /** Props shared by the components that draw trails on the GPU. */
@@ -27,6 +33,8 @@ export interface InkProps {
   getView?: () => Rect | null;
   /** How trails fade with age. INK_FADE by default. */
   fade?: InkFade;
+  /** Colors trails by how far they have faded, for tuning. */
+  stageColors?: StageColors | null;
   /** Use WebGL even without a GPU, for tests and screenshots. */
   allowSoftware?: boolean;
 }
@@ -36,6 +44,7 @@ interface UseInkCanvasOptions {
   allowSoftware: boolean;
   handleRef: InkProps["handleRef"];
   fade: InkProps["fade"];
+  stageColors: InkProps["stageColors"];
   /** Called with each new canvas, before anything is drawn on it. */
   onReady: (ink: InkCanvas) => void;
   onUnavailable: () => void;
@@ -109,6 +118,7 @@ export function useInkCanvas(options: UseInkCanvasOptions): InkCanvasRefs {
       ),
     );
     ink.setFade(latest.current.fade ?? INK_FADE);
+    ink.setStageColors(latest.current.stageColors ?? null);
     latest.current.onReady(ink);
     const { handleRef } = latest.current;
     if (handleRef) {
@@ -116,6 +126,12 @@ export function useInkCanvas(options: UseInkCanvasOptions): InkCanvasRefs {
         snapshot: (width, height) =>
           ink.snapshot(viewRef.current, width, height),
         stats: () => ink.stats,
+        survey: () => ({
+          now: ink.inkTime,
+          view: viewRef.current,
+          trails: ink.survey(),
+        }),
+        inkAt: (at, slack) => ink.inkAt(at, slack),
       };
     }
 
@@ -150,10 +166,13 @@ export function useInkCanvas(options: UseInkCanvasOptions): InkCanvasRefs {
     };
   }, [allowSoftware, hostRef]);
 
-  const { fade = INK_FADE } = options;
+  const { fade = INK_FADE, stageColors = null } = options;
   useLayoutEffect(() => {
     inkRef.current?.setFade(fade);
   }, [fade]);
+  useLayoutEffect(() => {
+    inkRef.current?.setStageColors(stageColors);
+  }, [stageColors]);
 
   return { inkRef, viewRef };
 }

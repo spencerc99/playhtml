@@ -301,6 +301,12 @@ export class InkTimeline {
     return { progress: tip, taper };
   }
 
+  /** Whether the tip of a stroke is on the page and may still move. */
+  isDrawing(slot: number): boolean {
+    const stroke = this.strokes.get(slot);
+    return Boolean(stroke && stroke.begun > 0 && stroke.finishedAt === null);
+  }
+
   isLatestPass(piece: WetPiece): boolean {
     return this.strokes.get(piece.slot)?.pass === piece.pass;
   }

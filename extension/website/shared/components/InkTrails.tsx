@@ -31,6 +31,7 @@ export const InkTrails: React.FC<InkTrailsProps> = memo((props) => {
       allowSoftware: _allow,
       startDrawn: _drawn,
       fade: _fade,
+      stageColors: _stages,
       ...rest
     } = props;
     return <AnimatedTrails {...rest} />;
@@ -59,6 +60,7 @@ function GpuTrails(props: InkTrailsProps & { onUnavailable: () => void }) {
     allowSoftware,
     handleRef: props.handleRef,
     fade: props.fade,
+    stageColors: props.stageColors,
     onReady: (ink) => {
       const { settings } = latest.current;
       playbackRef.current = new InkPlayback(

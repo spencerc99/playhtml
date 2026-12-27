@@ -1,6 +1,7 @@
 // ABOUTME: WebGL2 shader sources for the ink renderer: strokes, click ripples, tiles and how ink fades.
 // ABOUTME: Strokes and ripples are distance fields, so edges stay smooth at any zoom without multisampling.
 
+import { ALL_GONE, QUICK_GONE } from "./inkFade";
 import { MAX_NEARBY_PX, NEARBY_SEGMENTS } from "./inkGeometry";
 import { MAX_TRAIT } from "./inkTimeline";
 
@@ -360,6 +361,8 @@ uniform sampler2D uFresh;
 uniform float uOpacity;
 uniform float uMinimum;
 uniform float uLinger;
+uniform bool uShowStages;
+uniform vec3 uStageColors[3]; // fading, lingering, faintest
 out vec4 outColor;
 void main() {
   ivec2 at = ivec2(gl_FragCoord.xy);
@@ -367,6 +370,16 @@ void main() {
   if (color.a <= 0.0) discard;
   vec2 fresh = texelFetch(uFresh, at, 0).xy / color.a;
   float left = mix(fresh.x, fresh.y, uLinger);
+  if (uShowStages) {
+    // The same choice as stageAt.
+    float quick = (1.0 - uMinimum) * (1.0 - uLinger) * fresh.x;
+    float slow = (1.0 - uMinimum) * uLinger * fresh.y;
+    int stage = quick + slow < ${ALL_GONE} ? 2
+      : quick < ${QUICK_GONE} && slow > quick ? 1 : 0;
+    // Still paler with age, so trails stand apart, but never hard to see.
+    outColor = vec4(uStageColors[stage], 1.0) * color.a * mix(0.4, 1.0, left);
+    return;
+  }
   outColor = color * min(1.0, uOpacity * (uMinimum + (1.0 - uMinimum) * left));
 }`;
 

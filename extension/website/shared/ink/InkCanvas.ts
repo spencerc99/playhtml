@@ -9,7 +9,13 @@ import {
   type InkPieces,
   type Point,
 } from "./inkGeometry";
-import { INK_FADE, SLOW, fadeAt, type InkFade } from "./inkFade";
+import {
+  INK_FADE,
+  SLOW,
+  fadeAt,
+  type FadeStage,
+  type InkFade,
+} from "./inkFade";
 import {
   InkTimeline,
   MAX_TRAIT,
@@ -55,8 +61,18 @@ import {
   type Program,
 } from "./inkGpu";
 import { CursorSprites, SPRITE_PX } from "./cursorSprites";
+import {
+  inkAt,
+  surveyTrails,
+  type InkSpot,
+  type LineOf,
+  type TrailAge,
+} from "./inkInspect";
 
-type Rgb = readonly [number, number, number];
+/** Each from 0 to 1. */
+export type Rgb = readonly [number, number, number];
+
+export type StageColors = Readonly<Record<FadeStage, Rgb>>;
 
 export interface InkStyle {
   color: Rgb;
@@ -275,6 +291,7 @@ export class InkCanvas {
   private readonly timeline = new InkTimeline();
   private fade: InkFade = INK_FADE;
   private opacity = 1;
+  private stageColors: StageColors | null = null;
   /** Milliseconds on the clock ink ages by, which stops when playback does. */
   private inkNow = 0;
   /** When the last ink or ring was put down, on that clock. */
@@ -420,6 +437,13 @@ export class InkCanvas {
   setFade(fade: InkFade): void {
     if (fade.halfLifeMs !== this.fade.halfLifeMs) this.epoch++;
     this.fade = fade;
+    this.lastFrameKey = "";
+  }
+
+  /** Paints trails in the color of the stage their fade is at, instead of as
+   * they look. */
+  setStageColors(colors: StageColors | null): void {
+    this.stageColors = colors;
     this.lastFrameKey = "";
   }
 
@@ -717,6 +741,32 @@ export class InkCanvas {
   }
   private tilesDrawnTotal = 0;
 
+  /** The clock ink ages by, in milliseconds. */
+  get inkTime(): number {
+    return this.inkNow;
+  }
+
+  /** Every trail on the page, and when it was drawn. */
+  survey(): TrailAge[] {
+    return surveyTrails(this.timeline, this.lines());
+  }
+
+  /** The topmost ink within `slack` of a point on the page. */
+  inkAt(at: Point, slack: number): InkSpot | null {
+    return inkAt(this.timeline, this.lines(), at, slack, this.maxReach);
+  }
+
+  private lines(): LineOf {
+    const words = this.pointWords;
+    const floats = new Float32Array(words.buffer);
+    return (slot) => {
+      const stroke = this.slots[slot];
+      if (!stroke) return null;
+      const { first, pieces, style } = stroke;
+      return { floats, words, first, pieces, reach: style.width / 2 };
+    };
+  }
+
   /**
    * The page as last drawn, as a picture of any size. The ink is redrawn at
    * that size rather than scaled from the screen.
@@ -800,7 +850,7 @@ export class InkCanvas {
     clearSurface(gl, framebuffer, width, height);
     paint.ink(target);
     this.drawWet(gpu, target);
-    this.show(gpu, surface, onto, this.opacity);
+    this.show(gpu, surface, onto, this.opacity, this.stageColors);
   }
 
   private show(
@@ -808,6 +858,7 @@ export class InkCanvas {
     surface: InkSurface,
     onto: WebGLFramebuffer | null,
     opacity: number,
+    stageColors: StageColors | null = null,
   ): void {
     const { gl, show } = gpu;
     gl.bindFramebuffer(gl.FRAMEBUFFER, onto);
@@ -817,6 +868,14 @@ export class InkCanvas {
     gl.uniform1f(show.uniform("uOpacity"), opacity);
     gl.uniform1f(show.uniform("uMinimum"), this.fade.minimum);
     gl.uniform1f(show.uniform("uLinger"), this.fade.linger);
+    gl.uniform1i(show.uniform("uShowStages"), stageColors ? 1 : 0);
+    if (stageColors) {
+      const { fading, lingering, faintest } = stageColors;
+      gl.uniform3fv(
+        show.uniform("uStageColors"),
+        [fading, lingering, faintest].flat(),
+      );
+    }
     drawOver(gl);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }

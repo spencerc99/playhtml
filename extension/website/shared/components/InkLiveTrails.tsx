@@ -38,6 +38,7 @@ export const InkLiveTrails: React.FC<InkLiveTrailsProps> = memo((props) => {
       getView: _view,
       allowSoftware: _allow,
       fade: _fade,
+      stageColors: _stages,
       ...rest
     } = props;
     return <LiveTrails {...rest} />;
@@ -95,6 +96,7 @@ function GpuLiveTrails(
     allowSoftware,
     handleRef: props.handleRef,
     fade: props.fade,
+    stageColors: props.stageColors,
     onReady: (ink) => {
       const { settings } = latest.current;
       playbackRef.current = new InkLivePlayback(

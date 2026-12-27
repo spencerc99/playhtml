@@ -28,3 +28,46 @@ export function fadeAt(
   const left = (1 - linger) * 2 ** -halvings + linger * 2 ** (-halvings / SLOW);
   return minimum + (1 - minimum) * left;
 }
+
+/** Where ink is on the way down: fading while its quick part still shows,
+ * lingering once only the slow part does, then at its faintest. */
+export type FadeStage = "fading" | "lingering" | "faintest";
+
+/** Opacity too small to see: the quick part of a fade is over below the first,
+ * and all of it below the second. */
+export const QUICK_GONE = 0.01;
+export const ALL_GONE = 0.005;
+
+/** The stage of ink this old. The stage shader makes the same choice. */
+export function stageAt(ageMs: number, fade: InkFade): FadeStage {
+  const { halfLifeMs, minimum, linger } = fade;
+  if (fadeAt(ageMs, fade) - minimum < ALL_GONE) return "faintest";
+  const halvings = Math.max(0, ageMs) / halfLifeMs;
+  const quick = (1 - minimum) * (1 - linger) * 2 ** -halvings;
+  const slow = (1 - minimum) * linger * 2 ** (-halvings / SLOW);
+  return quick < QUICK_GONE && slow > quick ? "lingering" : "fading";
+}
+
+/** Age in milliseconds at which each later stage begins. With nothing
+ * lingering, both are the same. */
+export function stageStarts(fade: InkFade): {
+  lingering: number;
+  faintest: number;
+} {
+  /** The first age past the given stages, which only ever come in order. */
+  const firstPast = (stages: readonly FadeStage[]) => {
+    let from = 0;
+    let to = fade.halfLifeMs * SLOW * 10;
+    if (!stages.includes(stageAt(from, fade))) return 0;
+    while (to - from > 1) {
+      const middle = (from + to) / 2;
+      if (stages.includes(stageAt(middle, fade))) from = middle;
+      else to = middle;
+    }
+    return to;
+  };
+  return {
+    lingering: firstPast(["fading"]),
+    faintest: firstPast(["fading", "lingering"]),
+  };
+}
