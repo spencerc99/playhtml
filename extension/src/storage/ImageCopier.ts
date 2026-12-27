@@ -117,15 +117,16 @@ export class ImageCopier {
   /**
    * Queues images an earlier run of the background never got to. Each is
    * taken off the list first, so one that stops the background is tried again
-   * only once.
+   * only once. Those there is no room for stay on it for a later call.
    */
   async resumeWaiting(): Promise<void> {
     try {
       const left = (await listWaitingSources())
         .filter((src) => !this.expected.has(src) && !this.queued.has(src))
-        .slice(0, MAX_QUEUED);
+        .slice(0, Math.max(0, MAX_QUEUED - this.queue.length));
       await settleWaitingSources(left);
-      this.enqueue(left);
+      // New scraps may have filled the queue meanwhile.
+      await noteWaitingSources(this.enqueue(left));
     } catch (error) {
       console.warn("[ImageCopier] waiting pictures not resumed:", error);
     }
@@ -136,18 +137,22 @@ export class ImageCopier {
     this.enqueue(events.flatMap((event) => imageSrcOf(event) ?? []));
   }
 
-  private enqueue(srcs: readonly string[]): void {
+  /** Returns the images the queue had no room for. */
+  private enqueue(srcs: readonly string[]): string[] {
+    const noRoom: string[] = [];
     for (const src of srcs) {
       if (this.queued.has(src)) continue;
       if (this.queue.length >= MAX_QUEUED) {
         this.dropHanded(src);
         this.expected.delete(src);
+        noRoom.push(src);
         continue;
       }
       this.queue.push(src);
       this.queued.add(src);
     }
     this.drain();
+    return noRoom;
   }
 
   /**
@@ -200,7 +205,9 @@ export class ImageCopier {
     for (const entry of await listCollages()) {
       if (pinned.has(entry.id)) continue;
       if ("unreadable" in entry) {
-        throw new Error(`collage ${entry.id} cannot say which pictures it holds`);
+        throw new Error(
+          `collage ${entry.id} cannot say which pictures it holds`,
+        );
       }
       const record = await loadCollage(entry.id);
       if (!record) continue;
@@ -316,10 +323,14 @@ export class ImageCopier {
         if (!src || seen.has(src)) continue;
         seen.add(src);
         while (this.running || this.queue.length > 0) {
-          await new Promise((resolve) => setTimeout(resolve, BACKFILL_PAUSE_MS));
+          await new Promise((resolve) =>
+            setTimeout(resolve, BACKFILL_PAUSE_MS),
+          );
         }
         if (await this.copy(src)) {
-          await new Promise((resolve) => setTimeout(resolve, BACKFILL_PAUSE_MS));
+          await new Promise((resolve) =>
+            setTimeout(resolve, BACKFILL_PAUSE_MS),
+          );
         }
         await writeImageCopyMeta(BACKFILL_REACHED_KEY, event.ts);
       }

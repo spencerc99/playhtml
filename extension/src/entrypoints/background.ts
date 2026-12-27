@@ -1507,7 +1507,10 @@ export default defineBackground(() => {
       ;(async () => {
         try {
           const events = message.events as CollectionEvent[]
-          const stored = await store.addImportedEventBatch(events)
+          const stored = await store.addImportedEventBatch(
+            events,
+            message.importSize,
+          )
           reply({
             success: true,
             imported: stored.length,
@@ -1519,6 +1522,12 @@ export default defineBackground(() => {
           reply({ success: false, error: String(e) })
         }
       })()
+      return true
+    }
+
+    if (message.type === 'IMPORT_STILL_RUNNING') {
+      store.importStillRunning()
+      reply({ success: true })
       return true
     }
 

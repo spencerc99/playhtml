@@ -15,6 +15,8 @@ import {
 
 vi.mock("./DeveloperFeaturesPage.scss", () => ({}));
 vi.mock("../features/featureAccess", () => ({
+  FEATURE_ACCESS_STORAGE_KEY: "wwoFeatureAccess",
+  FEATURE_OVERRIDES_STORAGE_KEY: "wwoFeatureOverrides",
   clearFeatureOverrides: vi.fn().mockResolvedValue(undefined),
   getAllFeatureStates: vi.fn(),
   getFeatureOverrides: vi.fn(),

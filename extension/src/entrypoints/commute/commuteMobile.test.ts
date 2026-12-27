@@ -11,6 +11,7 @@ import {
   getMyCommuteRiderStart,
   getCommuteRiderStart,
   getSharedCommutePosition,
+  getSharedCommuteSeatId,
   getStandingPosition,
   isNearCommuteDoor,
   moveCommuteAvatar,
@@ -54,6 +55,14 @@ describe("mobile commute geometry", () => {
       y: 32,
     });
     expect(getSharedCommutePosition({ x: "500", y: 200 })).toBeNull();
+  });
+
+  it("reads another rider's seat and treats malformed presence as standing", () => {
+    expect(getSharedCommuteSeatId({ seatId: 6 })).toBe(6);
+    expect(getSharedCommuteSeatId({ seatId: null })).toBeNull();
+    expect(getSharedCommuteSeatId({ seatId: "6" })).toBeNull();
+    expect(getSharedCommuteSeatId({})).toBeNull();
+    expect(getSharedCommuteSeatId(null)).toBeNull();
   });
 
   it("normalizes diagonal movement and clamps it inside the carriage", () => {

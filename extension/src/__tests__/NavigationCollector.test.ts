@@ -262,6 +262,38 @@ describe("NavigationCollector", () => {
 
       expect(emitCallback).not.toHaveBeenCalled();
     });
+
+    it("opens a new session on input when the page stays", () => {
+      collector.enable();
+      emitCallback.mockClear();
+
+      window.dispatchEvent(new Event("beforeunload"));
+      window.dispatchEvent(new Event("pointermove"));
+      window.dispatchEvent(new Event("pointermove"));
+
+      expect(emitCallback.mock.calls.map(([data]) => data.event)).toEqual([
+        "beforeunload",
+        "focus",
+      ]);
+    });
+
+    it("closes a session opened while the next page was loading", () => {
+      collector.enable();
+      emitCallback.mockClear();
+
+      window.dispatchEvent(new Event("beforeunload"));
+      collector.leavePage();
+      expect(emitCallback).toHaveBeenCalledTimes(1);
+
+      window.dispatchEvent(new Event("pointermove"));
+      collector.leavePage();
+
+      expect(emitCallback.mock.calls.map(([data]) => data.event)).toEqual([
+        "beforeunload",
+        "focus",
+        "blur",
+      ]);
+    });
   });
 
   describe("multiple events", () => {

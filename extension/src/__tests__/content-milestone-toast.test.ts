@@ -59,9 +59,9 @@ vi.mock("../collectors/CollectorManager", () => ({
     registerCollector = vi.fn();
     setSiteLevel = vi.fn().mockResolvedValue(undefined);
     init = vi.fn().mockResolvedValue(undefined);
-    stopAll = vi.fn().mockResolvedValue(undefined);
-    flushAll = vi.fn().mockResolvedValue(undefined);
-    resume = vi.fn().mockResolvedValue(undefined);
+    stopAll = vi.fn(() => Promise.resolve());
+    flushAll = vi.fn(() => Promise.resolve());
+    resume = vi.fn(() => Promise.resolve());
     pauseAll = vi.fn();
     resumeAll = vi.fn();
     getCollectorStatuses = vi.fn(() => []);
@@ -102,6 +102,11 @@ type RuntimeMessageListener = (
   sendResponse: (response?: unknown) => void,
 ) => boolean | void;
 
+/** Toast hosts, which sit beside <body>. */
+function toastCount(): number {
+  return document.querySelectorAll("body ~ div").length;
+}
+
 describe("content milestone toasts", () => {
   beforeEach(() => {
     vi.resetModules();
@@ -109,7 +114,7 @@ describe("content milestone toasts", () => {
     vi.stubGlobal("defineContentScript", (definition: unknown) => definition);
     vi.stubGlobal("requestAnimationFrame", vi.fn(() => 0));
     vi.stubGlobal("cancelAnimationFrame", vi.fn());
-    document.body.innerHTML = "";
+    document.querySelectorAll("body ~ div").forEach((host) => host.remove());
   });
 
   it("replaces the existing milestone toast when another milestone arrives", async () => {
@@ -130,7 +135,7 @@ describe("content milestone toasts", () => {
     });
 
     expect(firstResponse).toEqual({ success: true });
-    expect(document.body.childElementCount).toBe(1);
+    expect(toastCount()).toBe(1);
 
     const secondResponse = await new Promise((resolve) => {
       listener(
@@ -146,7 +151,7 @@ describe("content milestone toasts", () => {
     });
 
     expect(secondResponse).toEqual({ success: true });
-    expect(document.body.childElementCount).toBe(1);
+    expect(toastCount()).toBe(1);
   });
 
   it("dismisses a visible milestone when popups are disabled", async () => {
@@ -159,7 +164,7 @@ describe("content milestone toasts", () => {
     const messageListener = vi.mocked(browser.runtime.onMessage.addListener)
       .mock.calls[0][0] as RuntimeMessageListener;
     messageListener({ type: "SHOW_MILESTONE", milestone }, {}, () => {});
-    expect(document.body.childElementCount).toBe(1);
+    expect(toastCount()).toBe(1);
 
     const storageListeners = vi.mocked(browser.storage.onChanged.addListener)
       .mock.calls.map(([listener]) => listener);
@@ -170,8 +175,8 @@ describe("content milestone toasts", () => {
       );
     }
 
-    expect(document.body.childElementCount).toBe(0);
+    expect(toastCount()).toBe(0);
     messageListener({ type: "SHOW_MILESTONE", milestone }, {}, () => {});
-    expect(document.body.childElementCount).toBe(0);
+    expect(toastCount()).toBe(0);
   });
 });

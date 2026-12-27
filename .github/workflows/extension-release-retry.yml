@@ -1,0 +1,45 @@
+# ABOUTME: Re-runs Extension Release jobs that GitHub dropped without a runner, a few times with a gap.
+# ABOUTME: Jobs that started are never re-run, so no store gets the same version submitted twice.
+name: Extension Release Retry
+
+on:
+  workflow_run:
+    workflows: ["Extension Release"]
+    types: [completed]
+
+# One watcher per release run. A re-run's own completion can start another
+# watcher; it waits here and then re-reads the run, so the attempt cap holds.
+concurrency:
+  group: extension-release-retry-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  retry:
+    name: Re-run jobs that never got a runner
+    # A person cancelling a run ends it as cancelled, which is left alone.
+    if: github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Re-run dropped jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          # The first attempt plus up to three re-runs, five minutes apart on
+          # top of GitHub's own 15 minute wait for a runner.
+          MAX_ATTEMPTS: "4"
+          RETRY_GAP_SECONDS: "300"
+        run: node .github/scripts/retry-dropped-release-jobs.mjs

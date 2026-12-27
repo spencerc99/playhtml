@@ -42,7 +42,8 @@ export class NavigationCollector extends BaseCollector<NavigationEventData> {
   private beforeunloadHandler?: (e: BeforeUnloadEvent) => void;
   private activityHandler?: () => void;
 
-  // Idle detection: the clock stops after IDLE_TIMEOUT_MS without input
+  // Idle detection: the clock stops after IDLE_TIMEOUT_MS without input, or
+  // when the page starts to unload
   private idle = false;
   private lastActivityTs = 0;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -64,7 +65,7 @@ export class NavigationCollector extends BaseCollector<NavigationEventData> {
 
       if (document.hidden) {
         this.clearIdleTimer();
-        // Going idle already emitted the blur that closes this session
+        // Going idle or unloading already closed this session
         if (this.idle) {
           this.idle = false;
           return;

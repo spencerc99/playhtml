@@ -3,12 +3,20 @@
 
 import type { PlayerIdentity } from "@playhtml/common";
 
+export function getCommuteTrainRoom(trainId: string): string {
+  return `wwo-internet-commute-train-${trainId}`;
+}
+
+/**
+ * playhtml connects once per page, so the room is read again whenever the
+ * rider changes trains instead of being fixed to the first one.
+ */
 export function createCommuteInitOptions(
   playerIdentity: PlayerIdentity | null,
-  trainId: string,
+  getTrainId: () => string,
 ) {
   return {
-    room: `wwo-internet-commute-train-${trainId}`,
+    room: () => getCommuteTrainRoom(getTrainId()),
     cursors: {
       enabled: true,
       enableChat: false,

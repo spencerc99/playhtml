@@ -36,8 +36,7 @@ class MemoryPageDataChannel<T> implements PageDataChannel<T> {
   setData(next: T | ((draft: T) => void)): void {
     if (typeof next === "function") {
       (next as (draft: T) => void)(this.data);
-    }
-    else this.data = next;
+    } else this.data = next;
   }
 
   onUpdate(): () => void {
@@ -50,7 +49,8 @@ class MemoryPageDataChannel<T> implements PageDataChannel<T> {
 describe("bottles inventory visibility", () => {
   beforeEach(() => {
     vi.useFakeTimers();
-    document.body.innerHTML = "<p id='essay'>A readable page with enough text for a bottle.</p>";
+    document.body.innerHTML =
+      "<p id='essay'>A readable page with enough text for a bottle.</p>";
   });
 
   afterEach(() => {
@@ -63,11 +63,13 @@ describe("bottles inventory visibility", () => {
     const inventoryManager = new InventoryManager();
     const channel = new MemoryPageDataChannel<BottlePageData>({ bottles: {} });
     const cleanup = await bottlesExperiment.init({
-      createPageData: <T,>() => channel as unknown as PageDataChannel<T>,
+      createPageData: <T>() => channel as unknown as PageDataChannel<T>,
+      getRoomId: () => "room",
       presence: {} as PresenceAPI,
       playerColor: "#4a9a8a",
       playerPid: "me",
       inventory: inventoryManager.api,
+      onPageChange: () => () => {},
     });
     const host = document.querySelector<HTMLElement>("#we-were-online-bottles");
 

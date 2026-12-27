@@ -21,6 +21,7 @@ import {
   getStoredPlayerIdentity,
 } from "../storage/playerIdentity";
 import type { ExportContents } from "../utils/importStream";
+import { getFeatureOverrides } from "../features/featureAccess";
 import { readSetupForExport } from "../utils/exportedSetup";
 import {
   browserName,
@@ -609,6 +610,7 @@ export function Collections({
       const pictures = await picturesToExport(choices.scraps, choices.collages);
       const you = choices.you ? await getStoredPlayerIdentity() : null;
       const setup = choices.you ? await readSetupForExport() : null;
+      const experiments = choices.you ? await getFeatureOverrides() : undefined;
       const contents: ExportContents = {
         ...(choices.history ? { history: counts.history } : {}),
         ...(choices.scraps ? { scraps: counts.scraps } : {}),
@@ -699,6 +701,7 @@ export function Collections({
         identity: await getPublicPlayerIdentity(),
         you,
         setup,
+        experiments,
         onProgress: (section, count) => {
           written[section] = count;
           advanceTo(section);

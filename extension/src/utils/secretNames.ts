@@ -24,19 +24,23 @@ const SECRET_WORD =
 /** A word ending in "pass", as in `userpass`, but not an ordinary one. */
 const PASS_WORD = /(?<!^(?:com|encom|by|over|under|tres))pass$/;
 
-/**
- * Whether a name, such as `secret_value` or `newPassword`, or a label, such as
- * "API key", says that a field holds a secret. Capitals, digits, and
- * separators all start a new word.
- */
-export function namesSecret(name: string): boolean {
-  const words = name
+/** The words of a field's name in lower case. Capitals, digits, and separators all start a new one. */
+export function nameWords(name: string): string[] {
+  return name
     .replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu, "$1 $2")
     .replace(/(\p{Ll})(\p{Lu})/gu, "$1 $2")
     .replace(/(\p{L})(\d)/gu, "$1 $2")
     .replace(/(\d)(\p{L})/gu, "$1 $2")
     .toLowerCase()
     .split(/[^\p{L}\d]+/u);
+}
+
+/**
+ * Whether a name, such as `secret_value` or `newPassword`, or a label, such as
+ * "API key", says that a field holds a secret.
+ */
+export function namesSecret(name: string): boolean {
+  const words = nameWords(name);
   return (
     SECRET_NAME.test(words.join("")) ||
     words.some((word) => SECRET_WORD.test(word) || PASS_WORD.test(word))

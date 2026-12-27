@@ -19,11 +19,21 @@ import {
   listWaitingSources,
   pinCollageSources,
   readImageCopy,
+  settleWaitingSources,
   storeImageCopy,
   unpinCollage,
 } from "../storage/ScrapImageCopies";
 
 vi.mock("../storage/imageCopyMaking", () => ({ makeImageCopy: vi.fn() }));
+vi.mock("../storage/ScrapImageCopies", async (importActual) => {
+  const actual = await importActual<
+    typeof import("../storage/ScrapImageCopies")
+  >();
+  return {
+    ...actual,
+    settleWaitingSources: vi.fn(actual.settleWaitingSources),
+  };
+});
 
 const originalIndexedDB = globalThis.indexedDB;
 const originalIDBKeyRange = globalThis.IDBKeyRange;
@@ -225,6 +235,48 @@ describe("ImageCopier picking up after a stop", () => {
     );
     expect(await copied()).toEqual(["https://a.test/fine.png"]);
     quiet.mockRestore();
+  });
+
+  it("keeps waiting on pictures the queue has no room for", async () => {
+    vi.mocked(makeImageCopy).mockImplementation(() => new Promise(() => {}));
+    const left = ["https://a.test/left-1.png", "https://a.test/left-2.png"];
+    await new ImageCopier(store).expect(left.map((src) => scrap(src)));
+
+    // The first is being copied, so 499 of the 500 places are taken.
+    const busy = new ImageCopier(store);
+    busy.noteCollected(
+      Array.from({ length: 500 }, (_, i) =>
+        scrap(`https://a.test/new-${i}.png`),
+      ),
+    );
+    await busy.resumeWaiting();
+    expect(await listWaitingSources()).toEqual([left[1]]);
+
+    await busy.resumeWaiting();
+    expect(await listWaitingSources()).toEqual([left[1]]);
+  });
+
+  it("puts back pictures whose places new scraps took meanwhile", async () => {
+    vi.mocked(makeImageCopy).mockImplementation(() => new Promise(() => {}));
+    const src = "https://a.test/overtaken.png";
+    await new ImageCopier(store).expect([scrap(src)]);
+
+    // The new scraps arrive once the picture is chosen but not yet queued:
+    // one is being copied and the rest take all 500 places.
+    const busy = new ImageCopier(store);
+    vi.mocked(settleWaitingSources).mockImplementationOnce(async (srcs) => {
+      const { settleWaitingSources: settle } = await vi.importActual<
+        typeof import("../storage/ScrapImageCopies")
+      >("../storage/ScrapImageCopies");
+      await settle(srcs);
+      const arrive = (i: number) => scrap(`https://a.test/new-${i}.png`);
+      busy.noteCollected([arrive(0)]);
+      busy.noteCollected(Array.from({ length: 500 }, (_, i) => arrive(i + 1)));
+      expect(await listWaitingSources()).toEqual([]);
+    });
+    await busy.resumeWaiting();
+
+    expect(await listWaitingSources()).toEqual([src]);
   });
 
   it("leaves alone pictures this run is still getting to", async () => {

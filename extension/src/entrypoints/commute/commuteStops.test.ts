@@ -176,10 +176,24 @@ describe("formatStopAge", () => {
         },
         1_000_000,
       ),
-    ).toBe("1m");
+    ).toBe("1m ago");
   });
 
   it("keeps the authored sample age", () => {
-    expect(formatStopAge(SAMPLE_STOPS[0], 1_000_000)).toBe("3m");
+    expect(formatStopAge(SAMPLE_STOPS[0], 1_000_000)).toBe("3m ago");
+  });
+
+  it("does not say when a stop with no recorded visit was last seen", () => {
+    expect(
+      formatStopAge(
+        {
+          ...SAMPLE_STOPS[0],
+          visitedAt: null,
+          sampleAge: null,
+          source: "live",
+        },
+        1_000_000,
+      ),
+    ).toBe("recently");
   });
 });

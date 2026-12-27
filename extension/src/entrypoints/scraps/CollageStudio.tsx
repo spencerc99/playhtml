@@ -874,6 +874,8 @@ export function CollageStudio({
   // to that copy; otherwise its next edit would put the older one back.
   const elsewhereRef = useRef({ unwritten: false, onStoredElsewhere });
   elsewhereRef.current = { unwritten: autosave.unwritten, onStoredElsewhere };
+  /** Set as this studio gives way to one opened on another tab's copy. */
+  const replacedRef = useRef(false);
   useEffect(() => {
     if (shared) return;
     const follow = async (id: string) => {
@@ -894,6 +896,7 @@ export function CollageStudio({
         !unwritten &&
         !sameArrangement(stored, draftRef.current.record)
       ) {
+        replacedRef.current = true;
         reopen();
         return;
       }
@@ -3531,6 +3534,7 @@ export function CollageStudio({
                   coverFor={publishCollageCover}
                   signer={signer}
                   changedAt={changedAt}
+                  isReplaced={() => replacedRef.current}
                   onShared={(next) => {
                     if (!mountedRef.current) {
                       noteLateLink(next);
