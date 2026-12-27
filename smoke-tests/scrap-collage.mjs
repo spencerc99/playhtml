@@ -305,6 +305,7 @@ async function launchProfile(dir) {
   // The isolated tester has early access; a real user still opts in.
   await openedWorker.evaluate(async () => {
     await chrome.storage.local.set({
+      onboarding_complete: "true",
       wwoFeatureAccess: {
         features: {
           SCRAPS: { stage: "beta", available: true },

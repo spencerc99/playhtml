@@ -5,7 +5,7 @@ sidebar:
   order: 1
 ---
 
-Install with `npm install playhtml`, or import from `https://unpkg.com/playhtml` with no build step.
+Install with `npm install playhtml`, or import from `https://cdn.jsdelivr.net/npm/playhtml` with no build step.
 
 Every option below can be passed either to `playhtml.init({…})` (vanilla) or to `<PlayProvider initOptions={{…}}>` (React). The underlying `InitOptions` interface is the same. Options are locked to the first declaration: a later call that passes genuinely conflicting options warns and is ignored. Passing the same options again — or none — is fine and silent.
 
@@ -126,7 +126,7 @@ playhtml.init({ defaultRoomOptions: { includeSearch: true } });
 
 **Type:** `() => void` &nbsp; **Default:** `undefined`
 
-Callback for connection failures. Handy for showing an error UI or logging to your own monitoring system.
+Runs when playhtml can't connect, or loses its connection and can't get it back on the first try. playhtml keeps retrying on its own, and `onError` runs once per outage, not once per retry. Use it to show an error message or log to your own monitoring system.
 
 ```js
 playhtml.init({

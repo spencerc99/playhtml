@@ -11,8 +11,9 @@ migrations=(
   20261108220000_extension_delete_participant_site_events.sql
   20261118010000_extension_events_urlhash_type_ts_index.sql
   20261118010100_extension_page_events.sql
-  20261221070000_extension_collection_events_rpcs.sql
-  20261221080000_extension_collection_events_v2.sql
+  20261226200000_extension_delete_site_events_underscore.sql
+  20261227090000_extension_collection_events_rpcs.sql
+  20261227090100_extension_collection_events_v2.sql
 )
 container="collection-events-v2-test-$$"
 
@@ -226,6 +227,11 @@ assert_equals "0|0" "$(run_sql "select (select count(*) from public.collection_e
 # Other participants and sites are untouched.
 assert_equals "t" "$(run_sql "select count(*) > 0 from public.collection_events_v2 e join public.event_participants p using (participant_no) join public.event_domains d using (domain_no) where p.pid = 'pk_1' and d.domain = 'a.example'")"
 assert_equals "t" "$(run_sql "select count(*) > 0 from public.collection_events_v2 e join public.event_participants p using (participant_no) join public.event_domains d using (domain_no) where p.pid = 'pk_2' and d.domain like '%b.example'")"
+# A site with an underscore in its name: the underscore is matched literally, not as LIKE's
+# any-character wildcard, so myzapp.example survives a delete of my_app.example.
+as_worker "select public.ingest_collection_events('[{\"id\":\"us_1\",\"type\":\"cursor\",\"ts\":\"2026-12-02T00:00:00Z\",\"participant_id\":\"pk_3\",\"session_id\":\"sid_3\",\"url\":\"https://x.my_app.example/\",\"data\":{}},{\"id\":\"us_2\",\"type\":\"cursor\",\"ts\":\"2026-12-02T00:00:01Z\",\"participant_id\":\"pk_3\",\"session_id\":\"sid_3\",\"url\":\"https://x.myzapp.example/\",\"data\":{}}]')" >/dev/null
+assert_equals "1" "$(as_worker "select public.delete_participant_site_events('pk_3', 'my_app.example')")"
+assert_equals "us_2|us_2" "$(run_sql "select (select string_agg(id, ',') from public.collection_events where participant_id = 'pk_3') || '|' || (select string_agg(e.id, ',') from public.collection_events_v2 e join public.event_participants p using (participant_no) where p.pid = 'pk_3')")"
 # In v2 it deletes in batches.
 set_phase v2
 remaining="$(run_sql "select count(*) from public.collection_events_v2 e join public.event_participants p using (participant_no) join public.event_domains d using (domain_no) where p.pid = 'pk_0' and d.domain = 'a.example'")"

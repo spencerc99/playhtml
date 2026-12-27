@@ -102,7 +102,7 @@ export function StudioTools({
           aria-label="back to collages"
           onClick={onBack}
         >
-          &#8592; collages
+          &#8592;<span className="collage-leave__word"> collages</span>
         </button>
       )}
       <div className="collage-tools" role="toolbar" aria-label="History">

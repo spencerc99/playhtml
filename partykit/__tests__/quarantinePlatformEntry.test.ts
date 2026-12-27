@@ -66,7 +66,7 @@ const supabaseStub = {
                       data:
                         persistedRow.document === null
                           ? null
-                          : { document: persistedRow.document },
+                          : { document: persistedRow.document, version: "1" },
                       error: null,
                     };
                   },
@@ -76,10 +76,13 @@ const supabaseStub = {
           },
         };
       },
-      async upsert(row: { name: string; document: string }) {
-        upsertCalls.push(row);
-        persistedRow.document = row.document;
-        return { error: null };
+      upsert(row: { name: string; document: string }) {
+        const single = async () => {
+          upsertCalls.push(row);
+          persistedRow.document = row.document;
+          return { data: { version: "1" }, error: null };
+        };
+        return { select: () => ({ single }) };
       },
     };
   },
@@ -707,5 +710,40 @@ describe("global quarantine admin endpoint", () => {
     );
 
     expect(response.status).toBe(401);
+  });
+});
+
+describe("busy room response", () => {
+  test("returns 503 and logs which room was busy", async () => {
+    const originalWarn = console.warn;
+    const warnings: string[] = [];
+    console.warn = (message: string) => warnings.push(message);
+    try {
+      const response = await worker.fetch(
+        new Request(
+          "https://api.playhtml.fun/parties/presence/example.com-lobby?_pk=visitor"
+        ),
+        {
+          Presence: {
+            idFromName: (name: string) => name,
+            get: () => ({
+              fetch: async () => {
+                throw new Error("Durable Object is overloaded.");
+              },
+            }),
+          },
+        } as never
+      );
+
+      expect(response.status).toBe(503);
+      expect(response.headers.get("Retry-After")).toBe("5");
+      expect(warnings).toEqual([
+        "[ServerLimits] Room too busy, returned 503: " +
+          "path=/parties/presence/example.com-lobby, skippedSinceLastLog=0, " +
+          'error="Durable Object is overloaded."',
+      ]);
+    } finally {
+      console.warn = originalWarn;
+    }
   });
 });

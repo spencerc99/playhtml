@@ -183,7 +183,7 @@ const LIGHTBOX_STYLES = `
     align-items: center;
     justify-content: center;
     padding: 32px;
-    background: rgba(250, 247, 242, 0.88);
+    background: color-mix(in srgb, var(--wwo-bg, #faf7f2) 88%, transparent);
     backdrop-filter: blur(6px);
     opacity: 0;
     transition: opacity 240ms ease;
@@ -198,8 +198,8 @@ const LIGHTBOX_STYLES = `
     inset: 0 0 auto;
     z-index: 1;
     height: 68px;
-    border-bottom: 1px solid rgba(61, 56, 51, 0.08);
-    background: #faf7f2;
+    border-bottom: 1px solid color-mix(in srgb, var(--wwo-ink, #3d3833) 8%, transparent);
+    background: var(--wwo-bg, #faf7f2);
     content: "";
   }
 
@@ -227,7 +227,7 @@ const LIGHTBOX_STYLES = `
     position: relative;
     display: block;
     transform-origin: center;
-    filter: drop-shadow(0 26px 40px rgba(61, 56, 51, 0.28));
+    filter: drop-shadow(0 26px 40px color-mix(in srgb, var(--wwo-shade, #3d3833) 28%, transparent));
     transition:
       transform ${LIFT_DURATION_MS}ms cubic-bezier(0.22, 1, 0.36, 1),
       filter ${LIFT_DURATION_MS}ms ease;
@@ -255,11 +255,11 @@ const LIGHTBOX_STYLES = `
     max-height: 100%;
     overflow-y: auto;
     padding: 20px;
-    border: 1px solid rgba(61, 56, 51, 0.2);
+    border: 1px solid color-mix(in srgb, var(--wwo-ink, #3d3833) 20%, transparent);
     border-radius: 4px;
-    background: #f5f0e8;
-    box-shadow: 0 14px 34px rgba(61, 56, 51, 0.16);
-    color: #3d3833;
+    background: var(--wwo-surface, #f5f0e8);
+    box-shadow: 0 14px 34px color-mix(in srgb, var(--wwo-shade, #3d3833) 16%, transparent);
+    color: var(--wwo-text, #3d3833);
     font-family: "Atkinson Hyperlegible", system-ui, sans-serif;
     font-size: 13px;
     line-height: 1.55;
@@ -268,10 +268,10 @@ const LIGHTBOX_STYLES = `
   .scrap-lightbox__chip {
     display: inline-block;
     padding: 3px 8px;
-    border: 1px solid rgba(74, 154, 138, 0.5);
+    border: 1px solid color-mix(in srgb, var(--wwo-accent-teal, #4a9a8a) 50%, transparent);
     border-radius: 999px;
-    background: rgba(74, 154, 138, 0.1);
-    color: #4a9a8a;
+    background: color-mix(in srgb, var(--wwo-accent-teal, #4a9a8a) 10%, transparent);
+    color: var(--wwo-accent-teal, #4a9a8a);
     font-family: "Martian Mono", monospace;
     font-size: 9px;
     letter-spacing: 0.08em;
@@ -303,7 +303,7 @@ const LIGHTBOX_STYLES = `
 
   .scrap-lightbox__domain {
     overflow: hidden;
-    color: #3d3833;
+    color: var(--wwo-text, #3d3833);
     font-family: "Martian Mono", monospace;
     font-size: 10px;
     text-overflow: ellipsis;
@@ -316,13 +316,13 @@ const LIGHTBOX_STYLES = `
     overflow-wrap: anywhere;
   }
   .scrap-lightbox__places h3 { font: inherit; margin: 0; }
-  .scrap-lightbox__places p { color: #827a72; font-size: 9px; margin: 4px 0 8px; }
+  .scrap-lightbox__places p { color: var(--wwo-text-muted, #827a72); font-size: 9px; margin: 4px 0 8px; }
   .scrap-lightbox__timeline {
     max-height: 220px;
     overflow-y: auto;
     overscroll-behavior: contain;
     scrollbar-gutter: stable;
-    border-top: 1px solid rgba(61, 56, 51, 0.14);
+    border-top: 1px solid color-mix(in srgb, var(--wwo-ink, #3d3833) 14%, transparent);
   }
   .scrap-lightbox__timeline ol { list-style: none; padding: 0; margin: 0; }
   .scrap-lightbox__timeline li {
@@ -331,21 +331,21 @@ const LIGHTBOX_STYLES = `
     gap: 10px;
     padding: 8px 0;
   }
-  .scrap-lightbox__timeline li + li { border-top: 1px solid rgba(61, 56, 51, 0.08); }
-  .scrap-lightbox__timeline h4 { margin: 0; padding: 10px 0 4px; font: inherit; color: #827a72; }
-  .scrap-lightbox__timeline time { color: #827a72; font-size: 9px; white-space: nowrap; padding-top: 1px; }
-  .scrap-lightbox__timeline a { color: #3d3833; min-width: 0; text-decoration: none; }
+  .scrap-lightbox__timeline li + li { border-top: 1px solid color-mix(in srgb, var(--wwo-ink, #3d3833) 8%, transparent); }
+  .scrap-lightbox__timeline h4 { margin: 0; padding: 10px 0 4px; font: inherit; color: var(--wwo-text-muted, #827a72); }
+  .scrap-lightbox__timeline time { color: var(--wwo-text-muted, #827a72); font-size: 9px; white-space: nowrap; padding-top: 1px; }
+  .scrap-lightbox__timeline a { color: var(--wwo-text, #3d3833); min-width: 0; text-decoration: none; }
   .scrap-lightbox__timeline a:hover { text-decoration: underline; }
   .scrap-lightbox__encounter-url { display: none !important; }
   .scrap-lightbox__timeline a:focus .scrap-lightbox__encounter-url { display: block !important; }
   .scrap-lightbox__timeline strong { display: block; font-weight: 500; }
-  .scrap-lightbox__timeline span { display: block; color: #827a72; font-size: 9px; overflow-wrap: anywhere; }
-  .scrap-lightbox__timeline:focus-visible { outline: 2px solid #5b8db8; outline-offset: 2px; }
+  .scrap-lightbox__timeline span { display: block; color: var(--wwo-text-muted, #827a72); font-size: 9px; overflow-wrap: anywhere; }
+  .scrap-lightbox__timeline:focus-visible { outline: 2px solid var(--wwo-accent-blue, #5b8db8); outline-offset: 2px; }
 
   .scrap-lightbox__rows {
     margin: 16px 0 0;
     padding-top: 14px;
-    border-top: 1px solid rgba(61, 56, 51, 0.14);
+    border-top: 1px solid color-mix(in srgb, var(--wwo-ink, #3d3833) 14%, transparent);
   }
 
   .scrap-lightbox__row {
@@ -360,7 +360,7 @@ const LIGHTBOX_STYLES = `
 
   .scrap-lightbox__row-label {
     flex: 0 0 84px;
-    color: #8a8279;
+    color: var(--wwo-text-muted, #8a8279);
     font-family: "Martian Mono", monospace;
     font-size: 9px;
     letter-spacing: 0.04em;
@@ -370,14 +370,14 @@ const LIGHTBOX_STYLES = `
   .scrap-lightbox__row-value {
     flex: 1 1 auto;
     min-width: 0;
-    color: #3d3833;
+    color: var(--wwo-text, #3d3833);
     font-family: "Martian Mono", monospace;
     font-size: 10px;
     overflow-wrap: anywhere;
   }
 
   .scrap-lightbox__row-value a {
-    color: #5b8db8;
+    color: var(--wwo-accent-blue, #5b8db8);
   }
 
   /* A long URL stays on one line and truncates; the link still carries it whole. */
@@ -395,17 +395,17 @@ const LIGHTBOX_STYLES = `
     gap: 8px;
     margin-top: 18px;
     padding-top: 14px;
-    border-top: 1px solid rgba(61, 56, 51, 0.14);
+    border-top: 1px solid var(--wwo-border, rgba(61, 56, 51, 0.14));
   }
 
   .scrap-lightbox__action {
     display: inline-flex;
     align-items: center;
     padding: 7px 14px;
-    border: 1px solid #4a9a8a;
+    border: 1px solid var(--wwo-accent-teal, #4a9a8a);
     border-radius: 3px;
-    background: #4a9a8a;
-    color: #faf7f2;
+    background: var(--wwo-accent-teal, #4a9a8a);
+    color: var(--wwo-on-fill, #faf7f2);
     font-family: "Martian Mono", monospace;
     font-size: 10px;
     text-decoration: none;
@@ -414,8 +414,8 @@ const LIGHTBOX_STYLES = `
 
   .scrap-lightbox__action:hover,
   .scrap-lightbox__action:focus-visible {
-    background: #3d8375;
-    box-shadow: 0 5px 12px rgba(61, 56, 51, 0.18);
+    background: var(--wwo-teal-text, #3d8375);
+    box-shadow: 0 5px 12px var(--wwo-shadow, rgba(61, 56, 51, 0.18));
   }
 
   .scrap-lightbox__delete {
@@ -423,7 +423,7 @@ const LIGHTBOX_STYLES = `
     padding: 0;
     border: 0;
     background: none;
-    color: #a39b92;
+    color: var(--wwo-text-muted, #a39b92);
     font-family: "Martian Mono", monospace;
     font-size: 10px;
     cursor: pointer;
@@ -431,18 +431,18 @@ const LIGHTBOX_STYLES = `
 
   .scrap-lightbox__delete:hover,
   .scrap-lightbox__delete:focus-visible {
-    color: #3d3833;
+    color: var(--wwo-text, #3d3833);
     text-decoration: underline;
     outline: none;
   }
 
   .scrap-lightbox__delete--confirm {
-    color: #a8553f;
+    color: var(--wwo-danger-text, #a8553f);
   }
 
   .scrap-lightbox__delete--confirm:hover,
   .scrap-lightbox__delete--confirm:focus-visible {
-    color: #91462f;
+    color: var(--wwo-danger-strong, #91462f);
   }
 
   .scrap-lightbox__delete:disabled {
@@ -456,7 +456,7 @@ const LIGHTBOX_STYLES = `
     flex-wrap: wrap;
     align-items: baseline;
     gap: 8px;
-    color: #827a72;
+    color: var(--wwo-text-muted, #827a72);
     font-family: "Martian Mono", monospace;
     font-size: 10px;
   }
@@ -468,12 +468,12 @@ const LIGHTBOX_STYLES = `
     width: 34px;
     height: 34px;
     padding: 0;
-    border: 1px solid rgba(61, 56, 51, 0.2);
+    border: 1px solid var(--wwo-border-strong, rgba(61, 56, 51, 0.2));
     border-radius: 50%;
     z-index: 3;
-    background: #faf7f2;
-    box-shadow: 0 3px 10px rgba(61, 56, 51, 0.12);
-    color: #3d3833;
+    background: var(--wwo-raised, #faf7f2);
+    box-shadow: 0 3px 10px var(--wwo-shadow, rgba(61, 56, 51, 0.12));
+    color: var(--wwo-text, #3d3833);
     cursor: pointer;
     font-family: "Atkinson Hyperlegible", system-ui, sans-serif;
     font-size: 17px;
@@ -482,8 +482,8 @@ const LIGHTBOX_STYLES = `
 
   .scrap-lightbox__close:hover,
   .scrap-lightbox__close:focus-visible {
-    border-color: #c4724e;
-    color: #c4724e;
+    border-color: var(--wwo-accent-rust, #c4724e);
+    color: var(--wwo-accent-rust, #c4724e);
   }
 
   .scrap-lightbox__step {
@@ -493,10 +493,10 @@ const LIGHTBOX_STYLES = `
     width: 34px;
     height: 34px;
     padding: 0;
-    border: 1px solid rgba(61, 56, 51, 0.16);
+    border: 1px solid var(--wwo-border-strong, rgba(61, 56, 51, 0.16));
     border-radius: 50%;
-    background: rgba(245, 240, 232, 0.9);
-    color: #3d3833;
+    background: var(--wwo-raised, rgba(245, 240, 232, 0.9));
+    color: var(--wwo-text, #3d3833);
     cursor: pointer;
     font-family: "Atkinson Hyperlegible", system-ui, sans-serif;
     font-size: 15px;
@@ -514,8 +514,8 @@ const LIGHTBOX_STYLES = `
 
   .scrap-lightbox__step:hover,
   .scrap-lightbox__step:focus-visible {
-    border-color: #4a9a8a;
-    color: #4a9a8a;
+    border-color: var(--wwo-accent-teal, #4a9a8a);
+    color: var(--wwo-accent-teal, #4a9a8a);
   }
 
   @media (max-width: 720px) {

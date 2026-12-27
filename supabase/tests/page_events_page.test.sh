@@ -11,7 +11,7 @@ container="page-events-page-test-$$"
 ids_file="$(mktemp)"
 
 cleanup() {
-  docker rm -f "$container" >/dev/null 2>&1 || true
+  docker rm -fv "$container" >/dev/null 2>&1 || true
   rm -f "$ids_file"
 }
 trap cleanup EXIT

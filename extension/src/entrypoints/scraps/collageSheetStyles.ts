@@ -32,7 +32,7 @@ export const COLLAGE_SHEET_STYLES = `
   /* The frame's paper comes from the record, so the studio shows what bakes. */
   .collage-frame {
     position: relative;
-    box-shadow: 0 10px 34px color-mix(in srgb, var(--c-ink) 16%, transparent);
+    box-shadow: 0 10px 34px color-mix(in srgb, var(--c-shade, var(--c-ink)) 16%, transparent);
     touch-action: none;
     backface-visibility: hidden;
   }
@@ -49,7 +49,7 @@ export const COLLAGE_SHEET_STYLES = `
     position: absolute;
     inset: 0;
     overflow: hidden;
-    box-shadow: 0 10px 34px color-mix(in srgb, var(--c-ink) 16%, transparent);
+    box-shadow: 0 10px 34px color-mix(in srgb, var(--c-shade, var(--c-ink)) 16%, transparent);
     backface-visibility: hidden;
     transform: rotateY(180deg);
     user-select: text;
@@ -187,6 +187,12 @@ export const PIECE_MATERIAL_STYLES = `
     transform: none;
   }
 
+  /* A picture pulled out of its proportions stretches, as the bake draws it. */
+  .collage-piece__source .scrap-collage__image,
+  .collage-piece__source .scrap-collage__cursor {
+    object-fit: fill;
+  }
+
   /* The swatch stand-in follows the same box as the cursor it sits under. */
   .collage-piece__source .scrap-collage__swatch,
   .collage-tray__thumb .scrap-collage__swatch {
@@ -211,9 +217,9 @@ export const COLLAGE_MAT_STYLES = `
     flex: none;
     background: var(--c-mat);
     box-shadow:
-      0 1px 0 color-mix(in srgb, #fff 70%, transparent) inset,
+      0 1px 0 var(--wwo-bevel, rgba(255, 255, 255, 0.7)) inset,
       0 0 0 1px var(--c-rule),
-      0 10px 24px color-mix(in srgb, var(--c-ink) 8%, transparent);
+      0 10px 24px color-mix(in srgb, var(--c-shade, var(--c-ink)) 8%, transparent);
   }
   .collage-mat__window {
     position: absolute;
@@ -224,7 +230,7 @@ export const COLLAGE_MAT_STYLES = `
   .collage-mat .collage-frame {
     box-shadow:
       inset 1px 1px 0 color-mix(in srgb, var(--c-ink) 14%, transparent),
-      0 0 0 1px color-mix(in srgb, #fff 80%, transparent);
+      0 0 0 1px var(--wwo-bevel, rgba(255, 255, 255, 0.8));
   }
   .collage-mat__caption {
     position: absolute;

@@ -83,7 +83,7 @@ export function LetterSegment({
             </span>
           </div>
         )}
-        <div className="mbs-letterText">{note.text}</div>
+        <div className="mbs-letterText" dir="auto">{note.text}</div>
         <div className="mbs-signoff" style={{ color: note.authorColor }}>
           {note.authorName && <span className="mbs-signName">{note.authorName}</span>}
           <Fingerprint color={note.authorColor} />

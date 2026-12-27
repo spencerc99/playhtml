@@ -15,6 +15,7 @@ import {
   type TimeSpentEntry,
 } from "../history/walkingRecord";
 import type { WalkingRecordTracePoint } from "../storage/LocalEventStore";
+import { useDarkMode } from "../utils/useDarkMode";
 import { portraitDayPath } from "../utils/portraitDay";
 import { ScrapsLaunchCard } from "../announcements/ScrapsLaunchCard";
 import { ExtensionPageNav } from "./ExtensionPageNav";
@@ -40,9 +41,13 @@ interface WalkingRecordPageProps {
 }
 
 const INITIAL_DEPARTURE_COUNT = 3;
+const READABLE_ON_DARK_LIGHTNESS = 72;
 
-function readablePaletteColor(color: string): string {
-  return colorShade(color, readableTextLightness(color));
+function readablePaletteColor(color: string, dark: boolean): string {
+  return colorShade(
+    color,
+    dark ? READABLE_ON_DARK_LIGHTNESS : readableTextLightness(color),
+  );
 }
 
 function fitTracePaths(
@@ -230,7 +235,7 @@ function LoadingCursor({
       <path
         d={LOADING_CURSOR_BODY}
         fill={color}
-        stroke="#f7f3ed"
+        stroke="var(--wwo-bg, #f7f3ed)"
         strokeLinejoin="round"
         strokeWidth="0.8"
       />
@@ -529,6 +534,7 @@ function HowBrowsedSection({ record }: { record: WalkingRecord }) {
 }
 
 function SettledPlacesSection({ record }: { record: WalkingRecord }) {
+  const dark = useDarkMode();
   if (record.settledPlaces.length === 0) return null;
 
   return (
@@ -543,7 +549,7 @@ function SettledPlacesSection({ record }: { record: WalkingRecord }) {
       <div className="walking-record__settled-ledger">
         {record.settledPlaces.map((place) => (
           <a href={place.href} key={place.site}>
-            <span style={{ color: readablePaletteColor(place.hue) }}>
+            <span style={{ color: readablePaletteColor(place.hue, dark) }}>
               {place.activeTime}
             </span>
             <div>
@@ -654,6 +660,7 @@ export function WalkingRecordPage({
   loadingProgress,
   error,
 }: WalkingRecordPageProps) {
+  const dark = useDarkMode();
   const loadingPercentage = Math.round(
     (loadingProgress.completed / loadingProgress.total) * 100,
   );
@@ -704,6 +711,7 @@ export function WalkingRecordPage({
                   cursorDistancePx={record.cursorDistancePx}
                   dateRange={null}
                   uniquePageCount={record.pageCount}
+                  dark={dark}
                 />
               </div>
               <div

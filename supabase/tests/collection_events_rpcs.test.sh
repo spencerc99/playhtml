@@ -5,7 +5,7 @@
 set -euo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-migration_path="$script_dir/../migrations/20261221070000_extension_collection_events_rpcs.sql"
+migration_path="$script_dir/../migrations/20261227090000_extension_collection_events_rpcs.sql"
 container="collection-events-rpcs-test-$$"
 
 # COLLECTION_EVENTS_TEST_PSQL="psql -h ... -U postgres -d db" runs against an existing

@@ -134,7 +134,7 @@ export class WikipediaLiveSelections {
 
   constructor(
     private presence: PresenceAPI,
-    private playerColor: string,
+    private playerColor: () => string,
   ) {}
 
   init(): void {
@@ -228,7 +228,7 @@ export class WikipediaLiveSelections {
     remoteSelections: Array<{ name: string; color: string }>,
   ): void {
     if (!this.styleElement) return;
-    const ownColor = normalizedColor(this.playerColor);
+    const ownColor = normalizedColor(this.playerColor());
     const rules = [
       `#mw-content-text ::selection { background-color: color-mix(in srgb, ${ownColor} 32%, transparent); color: inherit; }`,
       ...remoteSelections.map(

@@ -101,7 +101,7 @@
     gap: 12px;
     margin-top: 10px;
     padding: 10px 12px;
-    border: 1px solid rgba($accent-rust, 0.45);
+    border: 1px solid alpha($accent-rust, 0.45);
     border-radius: 8px;
     background: $error-bg;
     font-size: 12px;
@@ -117,7 +117,7 @@
   .options-page__card &__delete {
     border-color: $error-text;
     background: $error-text;
-    color: #fff;
+    color: $on-fill;
   }
 
   .options-page__card &__result {

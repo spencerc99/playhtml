@@ -88,6 +88,24 @@ describe("collectChangedPlayElementIds", () => {
     expect(changed.has(AllElements)).toBe(true);
   });
 
+  it("tells created records apart from edited ones", () => {
+    const { doc, store, playMap } = makeRoom();
+    const created = new Set<string>();
+    const listener = (tr: Y.Transaction) => {
+      collectChangedPlayElementIds(tr, playMap, new Set(), created);
+    };
+    doc.on("afterTransaction", listener);
+    store.play["can-play"].lamp.on = true;
+    expect([...created]).toEqual([]);
+    store.play["can-play"].couch = { on: false };
+    expect([...created]).toEqual(["couch"]);
+    created.clear();
+    // A new tag map creates only its own records, not every shared element.
+    store.play["can-move"] = { chair: { x: 0, y: 0 } };
+    expect([...created]).toEqual(["chair"]);
+    doc.off("afterTransaction", listener);
+  });
+
   it("sees changes that arrive as remote updates", () => {
     const { doc, store, playMap } = makeRoom();
     const remote = new Y.Doc();

@@ -2,7 +2,7 @@
 // ABOUTME: Follow state, scroll tethering, and cross-page navigation via presence API.
 
 import type { PresenceAPI } from "@playhtml/common";
-import { isWikiArticleUrl, type WikiPresenceView } from "../custom-sites/wikipedia";
+import type { WikiPresenceView } from "../custom-sites/wikipedia";
 import { OffscreenIndicator } from "./OffscreenIndicator";
 import { PHONE_LAYOUT_QUERY } from "../entrypoints/scraps/phoneLayout";
 import { injectShadow } from "../entrypoints/content/inject-ui";
@@ -12,6 +12,10 @@ import {
   FOLLOW_PEER_EVENT,
   type FollowPeerDetail,
 } from "./peerEvents";
+import {
+  findFollowDestination,
+  type FollowDestination,
+} from "./followDestination";
 
 function isPhone(): boolean {
   return (
@@ -67,6 +71,19 @@ export interface FollowState {
 }
 
 const HINT_DISMISS_MS = 4000;
+// How close someone's cursor has to be to offer following them.
+const NEARBY_PX = 250;
+const NEARBY_CHECK_MS = 200;
+
+const FOLLOW_TARGET_KEY = "playhtml-follow-target";
+
+// Someone between two pages is in neither room until the next page has loaded
+// and connected, so being absent isn't enough to call them lost.
+const FIND_TARGET_MS = 15_000;
+// Longer while the lobby still shows them on Wikipedia, somewhere we can't
+// follow to: search results, a talk page, or a tab they switched away from.
+const FIND_ONLINE_TARGET_MS = 60_000;
+const END_MESSAGE_MS = 2500;
 
 function colorDot(color: string, extraStyles?: Partial<CSSStyleDeclaration>): HTMLSpanElement {
   const dot = document.createElement("span");
@@ -105,7 +122,8 @@ export class FollowManager {
   private followState: FollowState | null = null;
   private hintElement: HTMLElement | null = null;
   private hintTrackingRaf: number | null = null;
-  private nearbyCursors = new Map<string, { color: string; dist: number }>();
+  // Our own cursor in the viewport; null until the mouse first moves here.
+  private mouse: { x: number; y: number } | null = null;
   private hintTimeout: ReturnType<typeof setTimeout> | null = null;
   private nearestTarget: { publicKey: string; color: string } | null = null;
   private cleanups: (() => void)[] = [];
@@ -113,12 +131,17 @@ export class FollowManager {
   // UI elements
   private vignetteElement: HTMLElement | null = null;
   private statusBarElement: HTMLElement | null = null;
+  private statusText: string | null = null;
   private navToastElement: HTMLElement | null = null;
-  private pendingNavUrl: string | null = null;
+  private pendingNav: FollowDestination | null = null;
+  private updateCountdownText: (() => void) | null = null;
 
   // Navigation watching
   private navWatchInterval: ReturnType<typeof setInterval> | null = null;
-  private leftToastTimeout: ReturnType<typeof setTimeout> | null = null;
+  private navWatchOff: (() => void) | null = null;
+  // The link that brought us here. Wikipedia redirects rewrite the address
+  // after load, so this can differ from the current one.
+  private arrivedVia: string | null = null;
 
   // Scroll tether
   private tetherRafId: number | null = null;
@@ -135,22 +158,39 @@ export class FollowManager {
   // Off-screen cursor indicators
   private offscreenIndicator = new OffscreenIndicator();
 
-  constructor(private presence: PresenceAPI) {}
+  /** `lobby` is the site-wide room, where people share the page they're on. */
+  constructor(
+    private presence: PresenceAPI,
+    private lobby: PresenceAPI = presence,
+  ) {}
 
   init(): void {
-    // Check for stored follow intent from cross-page navigation
-    const stored = sessionStorage.getItem("playhtml-follow-target");
+    // Left over when a page comes back from the back/forward cache.
+    this.presence.setMyPresence("navigatingTo", null);
+
+    // Resume a follow that carried over from the previous page
+    const stored = sessionStorage.getItem(FOLLOW_TARGET_KEY);
     if (stored) {
-      sessionStorage.removeItem("playhtml-follow-target");
+      sessionStorage.removeItem(FOLLOW_TARGET_KEY);
       try {
-        const { publicKey, color } = JSON.parse(stored);
-        this.presence.setMyPresence("navigatingTo", null);
-        const restore = setTimeout(() => this.follow(publicKey, color), 1000);
-        this.cleanups.push(() => clearTimeout(restore));
+        const { publicKey, color, url } = JSON.parse(stored);
+        this.arrivedVia = url ?? null;
+        this.follow(publicKey, color);
       } catch {
         /* ignore invalid stored data */
       }
     }
+
+    // Moving to another room (a redirect settling on its real address) starts
+    // with empty presence, so tell the new room who we're following.
+    const onNavigated = () => {
+      if (!this.followState) return;
+      this.presence.setMyPresence("following", this.followState.targetPublicKey);
+    };
+    document.addEventListener("playhtml:navigated", onNavigated);
+    this.cleanups.push(() =>
+      document.removeEventListener("playhtml:navigated", onNavigated),
+    );
 
     // Keyboard handler
     const onKeyDown = (e: KeyboardEvent) => this.handleKeyDown(e);
@@ -158,6 +198,19 @@ export class FollowManager {
     this.cleanups.push(() =>
       document.removeEventListener("keydown", onKeyDown),
     );
+
+    const onMouseMove = (e: MouseEvent) => {
+      this.mouse = { x: e.clientX, y: e.clientY };
+    };
+    window.addEventListener("mousemove", onMouseMove, { passive: true });
+    const nearbyInterval = setInterval(
+      () => this.updateNearest(),
+      NEARBY_CHECK_MS,
+    );
+    this.cleanups.push(() => {
+      window.removeEventListener("mousemove", onMouseMove);
+      clearInterval(nearbyInterval);
+    });
 
     this.watchForFollowers();
 
@@ -177,64 +230,49 @@ export class FollowManager {
     });
   }
 
-  // Called by cursor options onProximityEntered
-  onProximityEntered(
-    identity: any,
-    positions?: { ours: { x: number; y: number }; theirs: { x: number; y: number } },
-  ): void {
+  // Reads where everyone is right now instead of waiting to be told that
+  // someone came near, so it can't miss a person who was already close when the
+  // page loaded, when a follow ended, or when a redirect changed rooms.
+  private findNearest(): {
+    publicKey: string;
+    color: string;
+    x: number;
+    y: number;
+  } | null {
+    if (!this.mouse) return null;
+    let nearest = null;
+    let nearestDistance = NEARBY_PX;
+    for (const [publicKey, person] of this.presence.getPresences()) {
+      if (person.isMe || !person.cursor) continue;
+      // Presence cursors are already relative to our viewport.
+      const { x, y } = person.cursor;
+      const distance = Math.hypot(x - this.mouse.x, y - this.mouse.y);
+      if (distance >= nearestDistance) continue;
+      nearestDistance = distance;
+      const color =
+        person.playerIdentity?.playerStyle?.colorPalette?.[0] ?? "#4a9a8a";
+      nearest = { publicKey, color, x, y };
+    }
+    return nearest;
+  }
+
+  private updateNearest(): void {
     if (this.followState) return;
-    const publicKey = identity?.publicKey;
-    const color = identity?.playerStyle?.colorPalette?.[0] ?? "#4a9a8a";
-    if (!publicKey) return;
-
-    // Track all nearby cursors, pick the closest
-    const dist = positions
-      ? Math.sqrt(
-          (positions.ours.x - positions.theirs.x) ** 2 +
-          (positions.ours.y - positions.theirs.y) ** 2,
-        )
-      : Infinity;
-
-    this.nearbyCursors.set(publicKey, { color, dist });
-    this.updateNearestAndHint(positions);
-  }
-
-  // Called by cursor options onProximityLeft (receives stableId which equals publicKey)
-  onProximityLeft(publicKey: string): void {
-    this.nearbyCursors.delete(publicKey);
-    if (this.nearestTarget?.publicKey === publicKey) {
-      this.updateNearestAndHint();
-    }
-  }
-
-  private updateNearestAndHint(
-    positions?: { ours: { x: number; y: number }; theirs: { x: number; y: number } },
-  ): void {
-    // Find the closest nearby cursor
-    let closest: { publicKey: string; color: string; dist: number } | null = null;
-    for (const [key, val] of this.nearbyCursors) {
-      if (!closest || val.dist < closest.dist) {
-        closest = { publicKey: key, color: val.color, dist: val.dist };
-      }
-    }
-
-    if (!closest) {
-      this.nearestTarget = null;
-      this.removeHint();
-      return;
-    }
-
-    this.nearestTarget = { publicKey: closest.publicKey, color: closest.color };
-
-    // Convert document coords to viewport coords for the fixed-position hint
-    const hintX = positions ? positions.theirs.x - window.scrollX : window.innerWidth / 2;
-    const hintY = positions ? positions.theirs.y - window.scrollY : window.innerHeight / 2;
+    const nearest = this.findNearest();
+    // Offer once each time someone comes near, not again until they've left.
+    const isNew = nearest?.publicKey !== this.nearestTarget?.publicKey;
+    this.nearestTarget = nearest;
+    if (!isNew) return;
+    this.removeHint();
     // Phones have no f key; tapping the cursor offers Follow instead.
-    if (isPhone()) return;
-    this.showHint(hintX, hintY, closest.color);
+    if (nearest && !isPhone()) {
+      this.showHint(nearest.x, nearest.y, nearest.color);
+    }
   }
 
   destroy(): void {
+    if (this.followState) this.presence.setMyPresence("following", null);
+    this.followState = null;
     this.removeHint();
     this.removeFollowUI();
     this.removeNavToast();
@@ -253,7 +291,11 @@ export class FollowManager {
   }
 
   hasFollowers(): boolean {
-    return this.currentFollowers.size > 0;
+    const myKey = this.presence.getMyIdentity().publicKey;
+    for (const p of this.presence.getPresences().values()) {
+      if ((p as WikiPresenceView).following === myKey && !p.isMe) return true;
+    }
+    return false;
   }
 
   private handleKeyDown(e: KeyboardEvent): void {
@@ -278,9 +320,11 @@ export class FollowManager {
       this.unfollow();
       return;
     }
-    if (this.nearestTarget) {
+    const nearest = this.findNearest();
+    if (nearest) {
       this.removeHint();
-      this.follow(this.nearestTarget.publicKey, this.nearestTarget.color);
+      this.nearestTarget = nearest;
+      this.follow(nearest.publicKey, nearest.color);
     }
   }
 
@@ -298,18 +342,14 @@ export class FollowManager {
     this.watchTargetNavigation();
   }
 
-  private unfollow(): void {
+  private unfollow(endMessage?: string): void {
     this.followState = null;
     this.presence.setMyPresence("following", null);
-    this.removeFollowUI();
+    this.removeFollowUI(endMessage);
     this.removeNavToast();
     this.stopNavWatch();
     this.stopScrollTether();
     this.offscreenIndicator.destroy();
-    if (this.leftToastTimeout) {
-      clearTimeout(this.leftToastTimeout);
-      this.leftToastTimeout = null;
-    }
   }
 
   // --- Hint UI ---
@@ -374,11 +414,9 @@ export class FollowManager {
       const target = presences.get(this.nearestTarget.publicKey);
       if (!target?.cursor) return;
 
-      // Convert document coords to viewport coords
-      const viewX = target.cursor.x - window.scrollX;
-      const viewY = target.cursor.y - window.scrollY;
-      const cx = Math.max(10, Math.min(window.innerWidth - 160, viewX + 20));
-      const cy = Math.max(10, Math.min(window.innerHeight - 40, viewY - 30));
+      const { x, y } = target.cursor;
+      const cx = Math.max(10, Math.min(window.innerWidth - 160, x + 20));
+      const cy = Math.max(10, Math.min(window.innerHeight - 40, y - 30));
       this.hintElement!.style.left = `${cx}px`;
       this.hintElement!.style.top = `${cy}px`;
     };
@@ -457,22 +495,41 @@ export class FollowManager {
         gap: "10px",
         boxShadow: "0 8px 24px rgba(61,56,51,0.14)",
       });
-      const label = document.createElement("span");
-      label.style.flex = "1";
-      label.style.fontWeight = "700";
-      label.textContent = "following";
-      bar.append(colorDot(color, { width: "12px", height: "12px", flexShrink: "0" }), label, phoneButton("Stop", () => this.unfollow()));
-    } else {
-      bar.append(colorDot(color), "following ", muted("esc to stop", { marginLeft: "4px" }));
     }
     appendIsolated(bar);
     this.statusBarElement = bar;
+    this.setStatus("following");
     requestAnimationFrame(() => {
       bar.style.opacity = "1";
     });
   }
 
-  private removeFollowUI(): void {
+  private setStatus(text: string): void {
+    const bar = this.statusBarElement;
+    if (!bar || !this.followState || text === this.statusText) return;
+    this.statusText = text;
+    const color = this.followState.targetColor;
+    bar.textContent = "";
+    if (isPhone()) {
+      const label = document.createElement("span");
+      label.style.flex = "1";
+      label.style.fontWeight = "700";
+      label.textContent = text;
+      bar.append(
+        colorDot(color, { width: "12px", height: "12px", flexShrink: "0" }),
+        label,
+        phoneButton("Stop", () => this.unfollow()),
+      );
+      return;
+    }
+    bar.append(
+      colorDot(color),
+      `${text} `,
+      muted("esc to stop", { marginLeft: "4px" }),
+    );
+  }
+
+  private removeFollowUI(endMessage?: string): void {
     if (this.vignetteElement) {
       this.vignetteElement.style.opacity = "0";
       const el = this.vignetteElement;
@@ -480,21 +537,33 @@ export class FollowManager {
       this.vignetteElement = null;
     }
     if (this.statusBarElement) {
-      this.statusBarElement.style.opacity = "0";
       const el = this.statusBarElement;
-      setTimeout(() => removeIsolated(el), 300);
       this.statusBarElement = null;
+      this.statusText = null;
+      if (endMessage) {
+        el.textContent = "";
+        el.append(muted(endMessage));
+      }
+      setTimeout(
+        () => {
+          el.style.opacity = "0";
+          setTimeout(() => removeIsolated(el), 300);
+        },
+        endMessage ? END_MESSAGE_MS : 0,
+      );
     }
   }
 
   // --- Scroll tether ---
 
   private startScrollTether(): void {
-    let programmaticScroll = false;
+    // Where we last scrolled to. Scroll events arrive a frame late, so this is
+    // how to tell our own scrolling from theirs.
+    let tetheredScrollY: number | null = null;
     let lastTargetY: number | null = null;
 
     const onScroll = () => {
-      if (programmaticScroll) return;
+      if (window.scrollY === tetheredScrollY) return;
       // Follower scrolled manually — pause until followed cursor moves
       this.userOverrideUntil = Date.now() + 60000;
     };
@@ -510,10 +579,12 @@ export class FollowManager {
       const target = presences.get(this.followState.targetPublicKey);
       if (!target?.cursor) return;
 
-      const targetY = target.cursor.y;
+      // Presence cursors are relative to our viewport, so add our scroll to
+      // get where they are on the page, which our own scrolling doesn't change.
+      const targetClientY = target.cursor.y;
+      const targetY = targetClientY + window.scrollY;
 
       // Update off-screen indicator for the followed cursor
-      const targetClientY = targetY - window.scrollY;
       this.offscreenIndicator.update(
         this.followState.targetPublicKey,
         target.cursor.x,
@@ -534,12 +605,11 @@ export class FollowManager {
       const diff = desiredScroll - window.scrollY;
 
       if (Math.abs(diff) > 2) {
-        programmaticScroll = true;
         window.scrollTo({
           top: window.scrollY + diff * 0.15,
           behavior: "instant",
         });
-        requestAnimationFrame(() => { programmaticScroll = false; });
+        tetheredScrollY = window.scrollY;
       }
     };
 
@@ -558,59 +628,67 @@ export class FollowManager {
   // --- Navigation watching ---
 
   private watchTargetNavigation(): void {
-    let lastSeenNav: { url: string; title: string } | null = null;
+    let lastNav: FollowDestination | null = null;
+    let missingSince: number | null = null;
 
     const check = () => {
       if (!this.followState) return;
-      const presences = this.presence.getPresences();
-      const target = presences.get(this.followState.targetPublicKey);
+      const { targetPublicKey } = this.followState;
+      const target = this.presence.getPresences().get(targetPublicKey) as
+        | WikiPresenceView
+        | undefined;
+      const lobbyView = this.lobby.getPresences().get(targetPublicKey) as
+        | WikiPresenceView
+        | undefined;
 
-      // Track the latest navigatingTo value
-      const nav = (target as WikiPresenceView | undefined)?.navigatingTo;
-      if (nav) {
-        lastSeenNav = nav;
-        if (!this.pendingNavUrl) {
-          if (isWikiArticleUrl(nav.url)) {
-            this.showNavCountdown(nav.url, nav.title);
-          } else {
-            this.showLeftToast();
-          }
+      const destination = findFollowDestination({
+        target,
+        lobbyPage: lobbyView?.page,
+        lastNav,
+        herePaths: [location.href, this.arrivedVia],
+      });
+      if (target) {
+        lastNav = target.navigatingTo ?? null;
+      } else if (destination && destination.url === lobbyView?.page?.url) {
+        // The lobby has caught up with them, so it decides from here on. If
+        // they leave that page too, the link they clicked is out of date.
+        lastNav = null;
+      }
+
+      if (destination) {
+        this.showNavCountdown(destination);
+      } else {
+        this.removeNavToast();
+      }
+
+      if (target) {
+        const mutual =
+          target.following === this.presence.getMyIdentity().publicKey;
+        if (mutual !== this.followState.mutualFollow) {
+          this.followState.mutualFollow = mutual;
+          this.onMutualFollow?.(mutual);
         }
+        missingSince = null;
+        this.setStatus(mutual ? "browsing together" : "following");
+        return;
       }
 
-      // Mutual follow detection
-      if (
-        (target as WikiPresenceView | undefined)?.following === this.presence.getMyIdentity().publicKey &&
-        this.followState &&
-        !this.followState.mutualFollow
-      ) {
-        this.followState.mutualFollow = true;
-        this.onMutualFollowStart();
-      } else if (
-        (target as WikiPresenceView | undefined)?.following !== this.presence.getMyIdentity().publicKey &&
-        this.followState?.mutualFollow
-      ) {
-        this.followState.mutualFollow = false;
-        this.onMutualFollowEnd();
+      if (missingSince === null) {
+        missingSince = Date.now();
+        this.offscreenIndicator.remove(targetPublicKey);
       }
-
-      // Target went offline — check lastSeenNav before declaring lost
-      if (!target && this.followState) {
-        if (lastSeenNav && !this.pendingNavUrl) {
-          if (isWikiArticleUrl(lastSeenNav.url)) {
-            this.showNavCountdown(lastSeenNav.url, lastSeenNav.title);
-          } else {
-            this.showLeftToast();
-          }
-        } else if (!this.pendingNavUrl) {
-          this.showLostToast();
-          this.unfollow();
-        }
-      }
+      this.setStatus(this.pendingNav ? "following" : "finding them...");
+      if (this.pendingNav) return;
+      const limit =
+        lobbyView?.online === true ? FIND_ONLINE_TARGET_MS : FIND_TARGET_MS;
+      if (Date.now() - missingSince > limit) this.unfollow("lost them");
     };
 
     this.stopNavWatch();
     this.navWatchInterval = setInterval(check, 150);
+    // Timers slow down in background tabs, and a link click is only announced
+    // for the moment before the person's page unloads.
+    this.navWatchOff = this.presence.onPresenceChange("navigatingTo", check);
   }
 
   private stopNavWatch(): void {
@@ -618,34 +696,24 @@ export class FollowManager {
       clearInterval(this.navWatchInterval);
       this.navWatchInterval = null;
     }
-  }
-
-  private onMutualFollowStart(): void {
-    this.onMutualFollow?.(true);
-    if (this.statusBarElement && this.followState) {
-      const color = this.followState.targetColor;
-      this.statusBarElement.textContent = "";
-      this.statusBarElement.append(
-        colorDot(color),
-        " browsing together ",
-        muted("esc to leave", { marginLeft: "4px" }),
-      );
-    }
-  }
-
-  private onMutualFollowEnd(): void {
-    this.onMutualFollow?.(false);
+    this.navWatchOff?.();
+    this.navWatchOff = null;
   }
 
   // --- Nav countdown ---
 
   private navCountdownInterval: ReturnType<typeof setInterval> | null = null;
 
-  private showNavCountdown(url: string, title: string): void {
-    this.removeNavToast();
-    this.pendingNavUrl = url;
+  private showNavCountdown(destination: FollowDestination): void {
+    // They moved again before we left: keep counting, but go to the new page.
+    if (this.pendingNav) {
+      if (this.pendingNav.url === destination.url) return;
+      this.pendingNav = destination;
+      this.updateCountdownText?.();
+      return;
+    }
+    this.pendingNav = destination;
 
-    const displayTitle = title.length > 40 ? title.slice(0, 40) + "..." : title;
     let remaining = 3;
 
     const toast = document.createElement("div");
@@ -687,6 +755,8 @@ export class FollowManager {
     }
 
     const updateText = () => {
+      const title = this.pendingNav?.title ?? "";
+      const displayTitle = title.length > 40 ? title.slice(0, 40) + "..." : title;
       toast.textContent = "";
       const strong = document.createElement("strong");
       strong.textContent = displayTitle;
@@ -701,6 +771,7 @@ export class FollowManager {
       toast.append(document.createElement("br"));
       toast.append(muted("esc to cancel", { fontSize: "11px" }));
     };
+    this.updateCountdownText = updateText;
     updateText();
 
     appendIsolated(toast);
@@ -710,7 +781,7 @@ export class FollowManager {
     this.navCountdownInterval = setInterval(() => {
       remaining -= 1;
       if (remaining <= 0) {
-        this.navigateToFollowed(url);
+        if (this.pendingNav) this.navigateToFollowed(this.pendingNav.url);
       } else {
         updateText();
       }
@@ -722,9 +793,10 @@ export class FollowManager {
     const targetKey = this.followState.targetPublicKey;
     const targetColor = this.followState.targetColor;
     this.removeNavToast();
+    this.stopNavWatch();
     sessionStorage.setItem(
-      "playhtml-follow-target",
-      JSON.stringify({ publicKey: targetKey, color: targetColor }),
+      FOLLOW_TARGET_KEY,
+      JSON.stringify({ publicKey: targetKey, color: targetColor, url }),
     );
     window.location.href = url;
   }
@@ -738,30 +810,8 @@ export class FollowManager {
       removeIsolated(this.navToastElement);
       this.navToastElement = null;
     }
-    this.pendingNavUrl = null;
-  }
-
-  private showLeftToast(): void {
-    // The navigation watch calls this every tick; schedule one unfollow.
-    if (this.leftToastTimeout) return;
-    if (this.statusBarElement && this.followState) {
-      this.statusBarElement.textContent = "";
-      this.statusBarElement.append(
-        colorDot(this.followState.targetColor),
-        " left Wikipedia",
-      );
-      this.leftToastTimeout = setTimeout(() => {
-        this.leftToastTimeout = null;
-        this.unfollow();
-      }, 3000);
-    }
-  }
-
-  private showLostToast(): void {
-    if (this.statusBarElement) {
-      this.statusBarElement.textContent = "";
-      this.statusBarElement.append(muted("lost them"));
-    }
+    this.pendingNav = null;
+    this.updateCountdownText = null;
   }
 
   // --- "Being followed" detection ---
@@ -795,8 +845,7 @@ export class FollowManager {
       presences.forEach((p, id) => {
         if ((p as WikiPresenceView).following === myKey && !p.isMe && p.cursor) {
           const color = p.playerIdentity?.playerStyle?.colorPalette?.[0] ?? "#8a8279";
-          const clientY = p.cursor.y - window.scrollY;
-          this.offscreenIndicator.update(id, p.cursor.x, clientY, color);
+          this.offscreenIndicator.update(id, p.cursor.x, p.cursor.y, color);
         }
       });
     };

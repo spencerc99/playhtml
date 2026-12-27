@@ -117,6 +117,26 @@ describe("the grips around a selection", () => {
     ]);
   });
 
+  it("leaves the middle of a thin piece free to be moved by", () => {
+    // One line of words is often under ten pixels tall on screen.
+    for (const rotation of [0, 30]) {
+      const line = { x: 100, y: 100, width: 240, height: 16, rotation };
+      const zones = handleZones(line, 0.5, null);
+      const center = boxCenter(line);
+      const at = (dy: number) =>
+        rotatePoint(
+          { x: center.x, y: center.y + dy },
+          center,
+          (rotation * Math.PI) / 180,
+        );
+      expect(gripAt(zones, at(0), 0.5)).toBeNull();
+      expect(gripAt(zones, at(6), 0.5)).toBeNull();
+      // Just past the line still resizes.
+      expect(gripAt(zones, at(-12), 0.5)).toBe("edge-top");
+      expect(gripAt(zones, at(12), 0.5)).toBe("edge-bottom");
+    }
+  });
+
   it("pins a corner out of view and keeps its rotate square beside it", () => {
     const inView = { x: 0, y: 0, width: 250, height: 500 };
     const zones = handleZones(box, 1, inView);

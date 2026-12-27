@@ -109,6 +109,9 @@ describe("cloneStoreValue", () => {
       yObserverByKey: new Map(),
       channelRefCounts: new Map(),
       channelListeners: new Map(),
+      channelDefaults: new Map(),
+      hasRoomSynced: () => true,
+      pendingWrites: [],
     } as any);
     const updates: Array<{ count: number }> = [];
     channel.onUpdate((value) => updates.push(value));

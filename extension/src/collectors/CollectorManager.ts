@@ -7,17 +7,16 @@ import type { CollectionEventType, CollectorStatus } from './types';
 import { EventBuffer } from '../storage/EventBuffer';
 import { VERBOSE } from '../config';
 import {
-  collectionModeStorageKey,
-  isCollectionMode,
-  normalizeCollectionMode,
+  ENABLED_COLLECTORS_KEY as STORAGE_KEY,
+  readCollectionModes,
+  type CollectionMode,
 } from './modes';
+import type { SiteLevel } from '../storage/siteSettings';
 import { CursorCollector } from './CursorCollector';
 import {
   INSTALLATION_PACE,
   watchInstallationMode,
 } from '../features/installationMode';
-
-const STORAGE_KEY = 'collection_enabled_collectors';
 
 /**
  * CollectorManager orchestrates all collectors
@@ -32,9 +31,10 @@ export class CollectorManager {
   private eventBuffer: EventBuffer;
   private initialized = false;
   private stopInstallationPaceWatch: (() => void) | null = null;
-  // True while the person has turned collection off for this site. Collectors
-  // stay stopped, but mode changes are still saved so they apply elsewhere.
-  private siteOff = false;
+  // While this site is off, collectors stay stopped, but mode changes are still
+  // saved so they apply elsewhere.
+  private siteLevel: SiteLevel = 'everyone';
+  private sharedTypes = new Set<CollectionEventType>();
   private shutDown = false;
 
   constructor() {
@@ -67,50 +67,47 @@ export class CollectorManager {
     }
   }
   
+  private watchInstallationPace(): void {
+    this.stopInstallationPaceWatch?.();
+    this.stopInstallationPaceWatch = watchInstallationMode((enabled) =>
+      this.applyInstallationPace(enabled),
+    );
+  }
+
   /**
    * Initialize the manager
    */
   async init(): Promise<void> {
     if (this.initialized) return;
     
-    this.stopInstallationPaceWatch = watchInstallationMode((enabled) =>
-      this.applyInstallationPace(enabled),
-    );
+    this.watchInstallationPace();
 
-    // First, apply 3-way modes (off/local/shared) if present
     await this.applyModesFromStorage();
-    // Then, load legacy enabled flags for backward compatibility
-    await this.loadEnabledCollectors();
-    
-    this.initialized = true;
   }
 
   /**
-   * Enable/disable collectors based on per-collector mode in storage.
-   * - 'off' => disable
-   * - 'local' or 'shared' => enable
+   * Follow every collector's saved mode. All are applied in one go, so a change
+   * that arrives next is never undone by an older reading.
    */
   private async applyModesFromStorage(): Promise<void> {
     try {
-      const types = Array.from(this.collectors.keys());
-      const keys = types.map((t) => collectionModeStorageKey(t));
-      const result = await browser.storage.local.get(keys);
-      for (const type of types) {
-        const stored = result[collectionModeStorageKey(type)];
-        // Only act if a recognized mode is stored; leave the rest to loadEnabledCollectors
-        if (!isCollectionMode(stored)) continue;
-        const mode = normalizeCollectionMode(type, stored);
-        if (mode === 'off') {
-          await this.disableCollector(type as CollectionEventType);
-        } else {
-          await this.enableCollector(type as CollectionEventType);
-        }
+      const modes = await readCollectionModes(Array.from(this.collectors.keys()));
+      if (this.shutDown) return;
+      for (const [type, collector] of this.collectors) {
+        this.followMode(collector, modes[type]);
       }
-    } catch (e) {
-      if (VERBOSE) {
-        console.warn('[CollectorManager] Failed to apply modes from storage:', e);
-      }
+    } catch (error) {
+      console.error('Failed to load collection modes:', error);
     }
+    this.initialized = true;
+  }
+
+  private followMode(collector: BaseCollector<any>, mode: CollectionMode): void {
+    collector.flushPending();
+    if (mode === 'shared') this.sharedTypes.add(collector.type);
+    else this.sharedTypes.delete(collector.type);
+    if (mode !== 'off' && this.siteLevel !== 'off') collector.enable();
+    else collector.disable();
   }
   
   /**
@@ -125,9 +122,11 @@ export class CollectorManager {
     // Set up event emission callback
     collector.setEmitCallback(async (data) => {
       if (this.shutDown) return;
+      // Decided now, so sharing turned on later never reaches back to this.
+      const keepLocal = !this.isShared(collector.type);
       try {
         const event = await this.eventBuffer.createEvent(collector.type, data);
-        await this.eventBuffer.addEvent(event);
+        await this.eventBuffer.addEvent(event, { keepLocal });
         if (VERBOSE) {
           console.log(`[CollectorManager] Event collected: ${collector.type}`, event.id);
         }
@@ -141,6 +140,23 @@ export class CollectorManager {
     }
   }
 
+  /** Whether what this collector sees on this site may leave the device. */
+  private isShared(type: CollectionEventType): boolean {
+    return this.siteLevel === 'everyone' && this.sharedTypes.has(type);
+  }
+
+  /**
+   * Follow a collector's mode. Anything it still holds, like a word being
+   * typed, is kept under the mode it was collected in.
+   */
+  async setMode(type: CollectionEventType, mode: CollectionMode): Promise<void> {
+    this.collectors.get(type)?.flushPending();
+    if (mode === 'shared') this.sharedTypes.add(type);
+    else this.sharedTypes.delete(type);
+    if (mode === 'off') await this.disableCollector(type);
+    else await this.enableCollector(type);
+  }
+
   /**
    * Enable a collector
    */
@@ -151,7 +167,7 @@ export class CollectorManager {
     }
     const collector = this.collectors.get(type);
     if (collector) {
-      if (!this.siteOff) collector.enable();
+      if (this.siteLevel !== 'off') collector.enable();
       await this.saveCollectorState(type, true);
       if (VERBOSE) {
         console.log(`[CollectorManager] Collector ${type} enabled successfully`);
@@ -204,37 +220,18 @@ export class CollectorManager {
   }
   
   /**
-   * Load enabled collectors from storage
+   * Follow the current site's level. Call before init() so nothing starts on a
+   * site that is off. Turning off stops every collector without touching the
+   * saved per-collector settings; turning back on restores them. "just-me"
+   * keeps collecting, but what is collected never leaves the device.
    */
-  private async loadEnabledCollectors(): Promise<void> {
-    try {
-      const result = await browser.storage.local.get([STORAGE_KEY]);
-      const enabledCollectors = result[STORAGE_KEY] || {};
-      
-      // Apply saved state to all registered collectors
-      for (const [type, collector] of this.collectors.entries()) {
-        if (enabledCollectors[type] && !this.siteOff && !this.shutDown) {
-          collector.enable();
-        } else {
-          collector.disable();
-        }
-      }
-    } catch (error) {
-      console.error('Failed to load enabled collectors:', error);
-    }
-  }
-  
-  /**
-   * Turn collection off or back on for the current site. Call before init()
-   * so nothing starts on a site that is off. Turning off stops every collector
-   * without touching the saved per-collector settings; turning back on
-   * restores them.
-   */
-  async setSiteOff(off: boolean): Promise<void> {
-    if (this.siteOff === off) return;
-    this.siteOff = off;
+  async setSiteLevel(level: SiteLevel): Promise<void> {
+    if (this.siteLevel === level) return;
+    const wasOff = this.siteLevel === 'off';
+    for (const collector of this.collectors.values()) collector.flushPending();
+    this.siteLevel = level;
     if (!this.initialized) return;
-    if (off) {
+    if (level === 'off') {
       const stopping: BaseCollector<any>[] = [];
       for (const collector of this.collectors.values()) {
         if (collector.isEnabled()) {
@@ -243,14 +240,9 @@ export class CollectorManager {
         }
       }
       await Promise.all(stopping.map((c) => c.waitForPendingEvents()));
-    } else {
+    } else if (wasOff) {
       await this.applyModesFromStorage();
-      await this.loadEnabledCollectors();
     }
-  }
-
-  isSiteOff(): boolean {
-    return this.siteOff;
   }
 
   /**
@@ -279,26 +271,42 @@ export class CollectorManager {
   }
   
   /**
-   * Pause emission on all enabled collectors without tearing down DOM listeners.
+   * Pause emission on every collector without tearing down DOM listeners, also
+   * on ones that are off: they may be turned on while paused.
    * Use resumeAll() to restore.
    */
   pauseAll(): void {
-    for (const collector of this.collectors.values()) {
-      if (collector.isEnabled()) {
-        collector.pause();
-      }
-    }
+    for (const collector of this.collectors.values()) collector.pause();
   }
 
   /**
-   * Resume emission on all enabled collectors after pauseAll().
+   * Resume emission on every collector after pauseAll().
    */
   resumeAll(): void {
-    for (const collector of this.collectors.values()) {
-      if (collector.isEnabled()) {
-        collector.resume();
-      }
-    }
+    for (const collector of this.collectors.values()) collector.resume();
+  }
+
+  /**
+   * Save what has been collected so far, best effort, and keep collecting: a
+   * page that is about to unload may also stay.
+   */
+  async flushAll(): Promise<void> {
+    const collectors = Array.from(this.collectors.values());
+    for (const collector of collectors) collector.flushPending();
+    await Promise.all(collectors.map((collector) => collector.waitForPendingEvents()));
+    await this.eventBuffer.manualFlush();
+  }
+
+  /**
+   * Start again after stopAll(), for a page that came back. Settings may have
+   * changed while the page was away, so everything is read again.
+   */
+  async resume(level: SiteLevel): Promise<void> {
+    if (!this.initialized || this.shutDown) return;
+    this.siteLevel = level;
+    this.eventBuffer.reconnect();
+    this.watchInstallationPace();
+    await this.applyModesFromStorage();
   }
 
   /**
@@ -311,6 +319,7 @@ export class CollectorManager {
     const stoppingCollectors: BaseCollector<any>[] = [];
     for (const collector of this.collectors.values()) {
       if (collector.isEnabled()) {
+        collector.leavePage();
         collector.disable();
         stoppingCollectors.push(collector);
       }

@@ -12,7 +12,11 @@ import {
   MILESTONE_TOAST_CSS,
   MILESTONE_TOAST_FONT_URL,
 } from "./content/milestone-toast-styles";
-import { injectShadow, injectShadowReact, type InjectedReactUI } from "./content/inject-ui";
+import {
+  injectShadow,
+  injectShadowReact,
+  type InjectedReactUI,
+} from "./content/inject-ui";
 import { detailForPage } from "./content/pageDetail";
 import {
   MilestoneToast,
@@ -32,6 +36,7 @@ import {
 import {
   collectionModeStorageKey,
   normalizeCollectionMode,
+  settleCollectionModes,
 } from "../collectors/modes";
 import { VERBOSE } from "../config";
 import { getFaviconUrl, getPageTitle } from "../utils/pageMetadata";
@@ -52,18 +57,8 @@ import {
 import { watchInstallationContent } from "./content/installationContent";
 import { MILESTONE_TOASTS_ENABLED_KEY } from "../milestones/state";
 import { getSiteLevel, watchSiteLevel } from "../storage/siteSettings";
-
-// Scraps are local-only, so normalize any unsupported stored mode before the
-// collector starts.
-async function ensureScrapCollectionMode(): Promise<void> {
-  const key = collectionModeStorageKey("element");
-  const result = await browser.storage.local.get(key);
-  const stored = result[key];
-  const normalized = normalizeCollectionMode("element", stored);
-  if (stored !== normalized) {
-    await browser.storage.local.set({ [key]: normalized });
-  }
-}
+import { createLiveCursorClient } from "../features/liveCursorClient";
+import { PLAYER_IDENTITY_STORAGE_KEY } from "../storage/playerIdentity";
 
 export default defineContentScript({
   matches: ["<all_urls>"],
@@ -96,26 +91,21 @@ export default defineContentScript({
       private emoteCleanup: (() => void) | null = null;
       private peerTapCleanup: (() => void) | null = null;
       private customSiteCleanup: (() => void) | null = null;
+      private liveCursorCleanup: (() => void) | null = null;
       // The extension's own playhtml instance, lazily inited. Shared between the
       // cursor-site path and the headless every-page path for social experiments.
-      private playhtmlInstance: typeof import("playhtml").playhtml | null = null;
+      private playhtmlInstance: typeof import("playhtml").playhtml | null =
+        null;
       // Whether the page runs its own playhtml, resolved once per page so the
       // presence path and the social-experiment path share one detection wait.
       private nativePlayhtmlDetection: Promise<boolean> | null = null;
+      private pageChangeListeners = new Set<() => void>();
 
       async init() {
         if (this.isInitialized) return;
 
         try {
-          // Get public player identity from background script
-          const publicPlayerIdentity = await browser.runtime.sendMessage({
-            type: "GET_PUBLIC_PLAYER_IDENTITY",
-          });
-          const presenceIdentity = toPublicPlayerIdentity(publicPlayerIdentity);
-          this.presencePlayerIdentity = presenceIdentity?.playerStyle
-            .colorPalette[0]
-            ? presenceIdentity
-            : undefined;
+          await this.loadPresenceIdentity();
 
           // Notify background about site discovery, unless the person
           // turned this site off.
@@ -126,8 +116,10 @@ export default defineContentScript({
             });
           }
 
-          // Initialize extension features
-          this.setupPresenceDetection();
+          // Initialize extension features. From here on a bfcache restore can
+          // redo this setup.
+          this.isInitialized = true;
+          void this.startCollaboration();
 
           if (await isFeatureEnabled("PAGE_COLLECTION")) {
             // Check if this is a new site discovery
@@ -136,11 +128,31 @@ export default defineContentScript({
             // Set up collection detection for can-collect elements
             this.setupCollectionDetection();
           }
-
-          this.isInitialized = true;
         } catch (error) {
           console.error("Failed to initialize PlayHTML Extension:", error);
         }
+      }
+
+      private async loadPresenceIdentity() {
+        // Get public player identity from background script
+        const publicPlayerIdentity = await browser.runtime.sendMessage({
+          type: "GET_PUBLIC_PLAYER_IDENTITY",
+        });
+        const presenceIdentity = toPublicPlayerIdentity(publicPlayerIdentity);
+        this.presencePlayerIdentity = presenceIdentity?.playerStyle
+          .colorPalette[0]
+          ? presenceIdentity
+          : undefined;
+      }
+
+      // Shows a color picked in Settings on pages that are already open.
+      async refreshPresenceIdentity() {
+        if (!this.isInitialized) return;
+        await this.loadPresenceIdentity();
+        if (!this.presencePlayerIdentity) return;
+        this.playhtmlInstance?.cursorClient?.configure({
+          playerIdentity: this.presencePlayerIdentity,
+        });
       }
 
       public checkPlayHTMLStatus() {
@@ -1033,9 +1045,8 @@ export default defineContentScript({
       private async ensureGlobalFeatures() {
         if (this.globalCleanup) return; // already running on this page
 
-        const { anyGlobalFeatureActive, initGlobalFeatures } = await import(
-          "../features/global"
-        );
+        const { anyGlobalFeatureActive, initGlobalFeatures } =
+          await import("../features/global");
         if (!(await anyGlobalFeatureActive())) return;
 
         if (!this.playhtmlInstance) {
@@ -1075,9 +1086,14 @@ export default defineContentScript({
         try {
           this.globalCleanup = await initGlobalFeatures({
             createPageData: this.playhtmlInstance.createPageData,
+            getRoomId: () => this.playhtmlInstance?.roomId ?? "",
             presence: this.playhtmlInstance.presence,
             playerColor: color,
             playerPid: pid,
+            onPageChange: (callback) => {
+              this.pageChangeListeners.add(callback);
+              return () => this.pageChangeListeners.delete(callback);
+            },
           });
         } catch (err) {
           console.error("[we-were-online] initGlobalFeatures failed:", err);
@@ -1094,9 +1110,8 @@ export default defineContentScript({
 
         // Surface any pending announcements as a toast (no-op if all seen / no match)
         try {
-          const { maybeInjectAnnouncementToast } = await import(
-            "../announcements/inject-toast"
-          );
+          const { maybeInjectAnnouncementToast } =
+            await import("../announcements/inject-toast");
           await maybeInjectAnnouncementToast();
         } catch (err) {
           console.error("[we-were-online] announcement toast failed:", err);
@@ -1104,9 +1119,8 @@ export default defineContentScript({
       }
 
       private async setupPresence() {
-        const { getCustomSiteSettings, initCustomSite } = await import(
-          "../custom-sites"
-        );
+        const { getCustomSiteRoom, getCustomSiteSettings, initCustomSite } =
+          await import("../custom-sites");
         const customSiteSettings = getCustomSiteSettings();
         if (
           !shouldInitializeCopresence({
@@ -1152,7 +1166,9 @@ export default defineContentScript({
         }
 
         const { playhtml } = await import("playhtml");
+        const startPath = window.location.pathname;
         await playhtml.init({
+          room: getCustomSiteRoom,
           defaultRoomOptions: customSiteSettings?.defaultRoomOptions,
           cursors: {
             enabled: enableCursors,
@@ -1160,12 +1176,24 @@ export default defineContentScript({
             coordinateMode: "absolute",
           },
         });
+        // Wikipedia redirects rewrite the address soon after load. playhtml
+        // only starts watching the address once it has connected, so a change
+        // before then would leave us in a different room from everyone who
+        // came by the article's real address.
+        if (window.location.pathname !== startPath) {
+          await playhtml.handleNavigation();
+        }
         this.playhtmlInstance = playhtml;
         this.listenForPresenceCount();
 
         // Domain-specific features (link glow, follow, nav broadcast) reuse the
         // instance just inited above.
         if (enableCursors) {
+          const live = playhtml.cursorClient
+            ? createLiveCursorClient(() => playhtml.cursorClient)
+            : null;
+          const cursorClient = live?.client ?? null;
+          this.liveCursorCleanup = live?.destroy ?? null;
           try {
             // Retain the cleanup so its presence-room socket and listeners are
             // torn down on unload/invalidation instead of leaking per navigation.
@@ -1173,7 +1201,7 @@ export default defineContentScript({
               createPageData: playhtml.createPageData,
               createPresenceRoom: playhtml.createPresenceRoom,
               presence: playhtml.presence,
-              cursorClient: playhtml.cursorClient,
+              cursorClient,
               playerColor:
                 this.presencePlayerIdentity?.playerStyle.colorPalette[0] ??
                 "#4a9a8a",
@@ -1184,7 +1212,6 @@ export default defineContentScript({
           // Emote wheel rides the same cursor layer; peers are only present
           // where cursors are enabled, so it lives inside this block. Gated
           // behind its feature gate while it is still in progress.
-          const cursorClient = playhtml.cursorClient;
           const emotesEnabled = await isFeatureEnabled("EMOTES");
           if (cursorClient && emotesEnabled) {
             try {
@@ -1202,9 +1229,8 @@ export default defineContentScript({
           // on every tap, so rotating into it works without a reload.
           if (cursorClient && typeof window.matchMedia === "function") {
             try {
-              const { initPeerTapMenu } = await import(
-                "../features/PeerTapMenu"
-              );
+              const { initPeerTapMenu } =
+                await import("../features/PeerTapMenu");
               this.peerTapCleanup = initPeerTapMenu({
                 cursorClient,
                 emotesEnabled,
@@ -1232,6 +1258,24 @@ export default defineContentScript({
         emit(); // read initial value
       }
 
+      // Someone can leave and come back while the first setup is still waiting
+      // (native playhtml detection alone takes 1.5s). Setups run one after
+      // another, each clearing what the last one built, so the page never ends
+      // up with two pills, chats, or lobby sockets.
+      private collaborationSetup: Promise<void> = Promise.resolve();
+
+      private startCollaboration(): Promise<void> {
+        this.collaborationSetup = this.collaborationSetup.then(async () => {
+          this.teardown();
+          try {
+            await this.setupPresenceDetection();
+          } catch (error) {
+            console.error("[we-were-online] presence setup failed:", error);
+          }
+        });
+        return this.collaborationSetup;
+      }
+
       // Release the collaborative-feature resources this instance owns (custom
       // site presence-room socket + listeners, emote wheel, global features) so
       // they don't leak across page navigation or extension invalidation. Safe
@@ -1239,12 +1283,19 @@ export default defineContentScript({
       teardown() {
         this.customSiteCleanup?.();
         this.customSiteCleanup = null;
+        this.liveCursorCleanup?.();
+        this.liveCursorCleanup = null;
         this.emoteCleanup?.();
         this.emoteCleanup = null;
         this.peerTapCleanup?.();
         this.peerTapCleanup = null;
         this.globalCleanup?.();
         this.globalCleanup = null;
+      }
+
+      /** The page changed address without loading (a single-page app). */
+      handlePageChange() {
+        for (const callback of this.pageChangeListeners) callback();
       }
 
       // Recreate the collaborative-feature resources torn down before the page
@@ -1255,7 +1306,7 @@ export default defineContentScript({
       // by teardown, so re-running rebuilds exactly what was released.
       async reinitCollaboration() {
         if (!this.isInitialized) return;
-        await this.setupPresenceDetection();
+        await this.startCollaboration();
       }
     }
 
@@ -1327,10 +1378,11 @@ export default defineContentScript({
       }
     };
 
-    // Re-render the overlay with the new URL when the page navigates without
-    // loading: back/forward arrives as popstate, pushState/replaceState as a
+    // Tell page features and the overlay about the new URL when the page
+    // navigates without loading: back/forward arrives as popstate, pushState/replaceState as a
     // message from the background (SAME_DOCUMENT_NAVIGATION_MESSAGE).
     const handleNavigation = onEachNewUrl(() => {
+      extensionInstance?.handlePageChange();
       if (overlayVisible && overlayUI) {
         overlayUI.render({
           visible: true,
@@ -1376,7 +1428,9 @@ export default defineContentScript({
         collectorManager.registerCollector(keyboardCollector);
 
         if (await isFeatureEnabled("SCRAPS")) {
-          await ensureScrapCollectionMode();
+          // Scraps are local-only, so an unsupported saved mode is replaced
+          // before the collector starts.
+          await settleCollectionModes(["element"]);
           const scrapCollector = new ScrapCollector();
           collectorManager.registerCollector(scrapCollector);
           watchScrapsDebugOverlay(scrapCollector);
@@ -1384,11 +1438,9 @@ export default defineContentScript({
 
         // A site the person turned off starts nothing, so check before init.
         const manager = collectorManager;
-        await manager.setSiteOff(
-          (await getSiteLevel(window.location.hostname)) === "off",
-        );
+        await manager.setSiteLevel(await getSiteLevel(window.location.hostname));
         watchSiteLevel(window.location.hostname, (level) => {
-          void manager.setSiteOff(level === "off").catch(console.error);
+          void manager.setSiteLevel(level).catch(console.error);
         });
 
         // Initialize manager (loads saved enabled state)
@@ -1400,15 +1452,26 @@ export default defineContentScript({
         }
 
         // Best-effort final flush; browsers may not wait for async unload work.
+        // beforeunload also fires for download and mail links and when the
+        // person chooses to stay, so only pagehide stops collecting. A page
+        // that comes back from the bfcache starts again with current settings.
         window.addEventListener("beforeunload", () => {
-          void collectorManager?.stopAll().catch(console.error);
-        }, { once: true });
+          void manager.flushAll().catch(console.error);
+        });
+        window.addEventListener("pagehide", () => {
+          void manager.stopAll().catch(console.error);
+        });
+        window.addEventListener("pageshow", (event: PageTransitionEvent) => {
+          if (!event.persisted) return;
+          void getSiteLevel(window.location.hostname)
+            .then((level) => manager.resume(level))
+            .catch(console.error);
+        });
         if (VERBOSE) {
           console.log(
             "[Collections] Collector manager initialized successfully",
           );
         }
-
       } catch (error) {
         console.error(
           "[Collections] Failed to initialize collector manager:",
@@ -1421,17 +1484,13 @@ export default defineContentScript({
       document.addEventListener("DOMContentLoaded", () => {
         extensionInstance = new PlayHTMLExtension();
         extensionInstance.init();
-        initializeCollectors()
-          .catch(console.error)
-          .then(openTrailsFromHash);
+        initializeCollectors().catch(console.error).then(openTrailsFromHash);
         setupModeChangeListener();
       });
     } else {
       extensionInstance = new PlayHTMLExtension();
       extensionInstance.init();
-      initializeCollectors()
-        .catch(console.error)
-        .then(openTrailsFromHash);
+      initializeCollectors().catch(console.error).then(openTrailsFromHash);
       setupModeChangeListener();
     }
 
@@ -1450,11 +1509,10 @@ export default defineContentScript({
     // pageshow with event.persisted === true means the page was restored from
     // the bfcache with its script state intact but its resources released on
     // pagehide; re-establish the collaborative features so the resumed page
-    // isn't left with dead collaboration. teardown is idempotent, so a
-    // beforeunload+pagehide pair before a real unload is harmless.
+    // isn't left with dead collaboration. beforeunload is not used: it also
+    // fires for download and mail links, where the page stays.
     const teardownExtension = () => extensionInstance?.teardown();
     window.addEventListener("pagehide", teardownExtension);
-    window.addEventListener("beforeunload", teardownExtension);
     window.addEventListener("pageshow", (event: PageTransitionEvent) => {
       if (event.persisted) {
         void extensionInstance?.reinitCollaboration();
@@ -1464,6 +1522,11 @@ export default defineContentScript({
     // Once the extension context is gone the background is unreachable, so
     // collectors stop listening and buffered events are dropped, not retried.
     ctx?.onInvalidated(() => collectorManager?.shutdown());
+
+    browser.storage.onChanged.addListener((changes, area) => {
+      if (area !== "local" || !changes[PLAYER_IDENTITY_STORAGE_KEY]) return;
+      void extensionInstance?.refreshPresenceIdentity().catch(console.error);
+    });
 
     // Keyboard shortcut for overlay (Cmd/Ctrl+Shift+H)
     document.addEventListener("keydown", (e) => {
@@ -1511,8 +1574,7 @@ export default defineContentScript({
           autoHideMs: MILESTONE_DURATION_MS,
         },
         {
-          hostStyle:
-            "position:fixed;bottom:20px;left:20px;z-index:2147483647;",
+          hostStyle: "position:fixed;bottom:20px;left:20px;z-index:2147483647;",
           css: MILESTONE_TOAST_CSS,
           fontUrl: MILESTONE_TOAST_FONT_URL,
         },
@@ -1522,7 +1584,8 @@ export default defineContentScript({
 
     browser.storage.onChanged.addListener((changes, area) => {
       if (area !== "local" || !changes[MILESTONE_TOASTS_ENABLED_KEY]) return;
-      milestoneToastsEnabled = changes[MILESTONE_TOASTS_ENABLED_KEY].newValue !== false;
+      milestoneToastsEnabled =
+        changes[MILESTONE_TOASTS_ENABLED_KEY].newValue !== false;
       if (!milestoneToastsEnabled) {
         milestoneToastUI?.destroy();
         milestoneToastUI = null;
@@ -1658,11 +1721,7 @@ export default defineContentScript({
             // Only collectors registered on this page can change mode here.
             if (!collectorManager.getCollector(type)) continue;
             const mode = normalizeCollectionMode(type, changes[key]?.newValue);
-            if (mode === "off") {
-              collectorManager.disableCollector(type).catch(console.error);
-            } else {
-              collectorManager.enableCollector(type).catch(console.error);
-            }
+            collectorManager.setMode(type, mode).catch(console.error);
           }
         });
       } catch (e) {
@@ -1691,7 +1750,8 @@ function watchScrapsDebugOverlay(collector: ScrapCollector): void {
   browser.storage.onChanged.addListener((changes, areaName) => {
     if (areaName !== "local") return;
     if (!changes[DEV_MODE_KEY] && !changes[SCRAPS_DEBUG_KEY]) return;
-    if (changes[DEV_MODE_KEY]) devMode = Boolean(changes[DEV_MODE_KEY].newValue);
+    if (changes[DEV_MODE_KEY])
+      devMode = Boolean(changes[DEV_MODE_KEY].newValue);
     if (changes[SCRAPS_DEBUG_KEY]) {
       overlay = Boolean(changes[SCRAPS_DEBUG_KEY].newValue);
     }

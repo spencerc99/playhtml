@@ -32,7 +32,8 @@ export type UnattributedEvent = Omit<CollectionEvent, 'meta'> & {
   meta: Omit<CollectionEvent['meta'], 'pid'> & { pid?: string };
 };
 
-type HeldEvent = UnattributedEvent & { uploaded: false };
+/** `uploaded` is set from the start on events that must stay on this device. */
+type HeldEvent = UnattributedEvent & { uploaded: boolean };
 
 function shouldStoreWithoutDelay(event: UnattributedEvent): boolean {
   return (
@@ -74,6 +75,9 @@ export class EventBuffer {
   private storeRetryDelayMs = STORE_RETRY_INITIAL_MS;
   private pendingEvents: HeldEvent[] = [];
   private storeFlushPromise: Promise<boolean> | null = null;
+  // Sent to the background and not answered yet
+  private unansweredEvents: HeldEvent[] = [];
+  private connection = 0;
   private metadataBasePromise: Promise<EventMetadataBase> | null = null;
   private participantId: string | null = null;
   private participantIdRequest: Promise<string | null> | null = null;
@@ -85,12 +89,19 @@ export class EventBuffer {
   /**
    * Add an event — stores it in the background service worker and schedules a flush
    */
-  async addEvent(event: UnattributedEvent): Promise<void> {
+  async addEvent(
+    event: UnattributedEvent,
+    { keepLocal = false }: { keepLocal?: boolean } = {},
+  ): Promise<void> {
     if (this.disposed) return;
-    const eventWithFlag: HeldEvent = { ...event, uploaded: false };
+    const eventWithFlag: HeldEvent = { ...event, uploaded: keepLocal };
 
     this.pendingEvents.push(eventWithFlag);
     this.dropOverflow();
+    // Asked ahead of the first store: a page left within a second stores its
+    // events while it unloads, too late to wait for an answer.
+    if (!event.meta.pid && !this.awaitingIdentity)
+      void this.resolveParticipantId();
     // While identity is missing, the retry timer paces attempts; storing
     // early would only ask the background again for every event.
     if (
@@ -134,6 +145,24 @@ export class EventBuffer {
       this.storeTimer = null;
     }
     this.pendingEvents = [];
+  }
+
+  /**
+   * Start fresh with the background after the page was frozen in the bfcache.
+   * Requests cut off by the freeze are never answered, and waiting for one
+   * would block every later event. Unanswered events are sent again; the store
+   * ignores ones it already has.
+   */
+  reconnect(): void {
+    if (this.disposed) return;
+    this.connection++;
+    this.storeFlushPromise = null;
+    this.participantIdRequest = null;
+    this.metadataBasePromise = null;
+    if (this.unansweredEvents.length > 0) {
+      this.requeueEventsForStorageRetry(this.unansweredEvents);
+      this.unansweredEvents = [];
+    }
   }
 
   private scheduleStoreFlush(): void {
@@ -230,12 +259,14 @@ export class EventBuffer {
 
     const held = this.pendingEvents.splice(0, this.pendingEvents.length);
     const events = held.map(
-      (event): CollectionEvent & { uploaded: false } => {
+      (event): CollectionEvent & { uploaded: boolean } => {
         const pid = event.meta.pid ?? participantId;
         if (!pid) throw new Error('[EventBuffer] Event has no participant ID');
         return { ...event, meta: { ...event.meta, pid } };
       },
     );
+    this.unansweredEvents = held;
+    const connection = this.connection;
     const flushPromise = browser.runtime
       .sendMessage({
         type: 'STORE_EVENTS',
@@ -243,6 +274,8 @@ export class EventBuffer {
       })
       .then(
         (response) => {
+          if (connection !== this.connection) return false;
+          this.unansweredEvents = [];
           if (response?.success === true) {
             this.storeRetryDelayMs = STORE_RETRY_INITIAL_MS;
             return true;
@@ -253,6 +286,8 @@ export class EventBuffer {
           return false;
         },
         (error) => {
+          if (connection !== this.connection) return false;
+          this.unansweredEvents = [];
           this.requeueEventsForStorageRetry(held);
           console.error(error);
           return false;

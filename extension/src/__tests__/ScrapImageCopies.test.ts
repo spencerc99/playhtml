@@ -1,10 +1,11 @@
 // ABOUTME: Tests the local image copy store: sharing copies by content, collage pins, and budget trimming.
 // ABOUTME: Runs against a real IndexedDB implementation, not a stubbed store.
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Blob as StructuredCloneableBlob } from "node:buffer";
 import {
   IDBKeyRange as fakeIDBKeyRange,
+  forceCloseDatabase,
   indexedDB as fakeIndexedDB,
 } from "fake-indexeddb";
 import {
@@ -12,6 +13,7 @@ import {
   hasImageCopy,
   pinCollageSources,
   readImageCopies,
+  storeImageCopies,
   storeImageCopy,
   trimImageCopies,
   unpinCollage,
@@ -69,6 +71,36 @@ afterEach(async () => {
 });
 
 describe("ScrapImageCopies", () => {
+  it("stores a group of copies at once, keeping what is already held", async () => {
+    await store("https://a.test/held.png", "held", 100);
+    const image = (hash: string, size: number, srcs: string[]) => ({
+      srcs,
+      hash,
+      blob: bytes(size),
+      form: "reduced" as const,
+      mimeType: "image/webp",
+    });
+
+    const written = await storeImageCopies([
+      image("held", 5, ["https://b.test/held.png"]),
+      image("new", 40, ["https://a.test/new.png", "https://b.test/new.png"]),
+      image("new", 40, ["https://c.test/new.png"]),
+      image("nowhere", 40, []),
+    ]);
+
+    expect(written).toBe(1);
+    const found = await readImageCopies([
+      "https://b.test/held.png",
+      "https://a.test/new.png",
+      "https://b.test/new.png",
+      "https://c.test/new.png",
+    ]);
+    expect([...found.values()].map((blob) => blob.size)).toEqual([
+      100, 40, 40, 40,
+    ]);
+    expect((await trimImageCopies(1_000)).totalBytes).toBe(140);
+  });
+
   it("stores previews separately, shares them by content, and preserves originals", async () => {
     await store("https://a.test/1.png", "same", 100);
     await store("https://b.test/1.png", "same", 100);
@@ -244,6 +276,18 @@ describe("ScrapImageCopies", () => {
     await trimImageCopies(50);
     expect(await hasImageCopy("https://a.test/was.png")).toBe(false);
     expect(await hasImageCopy("https://a.test/now.png")).toBe(true);
+  });
+
+  it("opens the database again after the browser closes it", async () => {
+    const open = vi.spyOn(fakeIndexedDB, "open");
+    await store("https://a.test/one.png", "one", 10);
+    const db = open.mock.results[0].value.result as never;
+    open.mockRestore();
+
+    // What a full disk does to an open database.
+    forceCloseDatabase(db);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(await hasImageCopy("https://a.test/one.png")).toBe(true);
   });
 
   it("remembers bookkeeping values", async () => {

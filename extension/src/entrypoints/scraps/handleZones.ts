@@ -16,6 +16,11 @@ import type { PlacedBox } from "./groupGeometry";
 
 /** How far an edge's grip reaches either side of the line, in screen pixels. */
 export const EDGE_GRIP_REACH = 5;
+/**
+ * The band across a box the edge grips leave free, in screen pixels, so a
+ * piece as thin as one line of words can still be taken hold of and moved.
+ */
+const EDGE_GRIP_CLEAR = 12;
 /** The corner handle's size on screen, which the edge grips stop short of. */
 export const CORNER_HANDLE_SIZE = 13;
 /** The side of the square just past each corner that turns the piece, in screen pixels. */
@@ -175,7 +180,8 @@ export type HandleZone =
 
 /**
  * Every grip around a selection box. Edge grips run along each edge between
- * the corner handles, a few screen pixels either side of the line. Corner
+ * the corner handles, a few screen pixels either side of the line, or only
+ * outside it on a box too thin to leave its middle free. Corner
  * handles sit on the corners, pinned into view when a corner is out of it.
  * Rotate grips are squares just past each corner, outside the box, and ride
  * with a pinned corner so it can still be turned. Sizes are in screen pixels
@@ -197,26 +203,34 @@ export function handleZones(
     const side = edge === "left" || edge === "right";
     const length = (side ? box.height : box.width) * scale - CORNER_HANDLE_SIZE;
     if (length <= 0) continue;
+    // On a thin box the grip gives up its reach inside the line first.
+    const across = (side ? box.width : box.height) * scale;
+    const inside = Math.min(
+      EDGE_GRIP_REACH,
+      Math.max(0, (across - EDGE_GRIP_CLEAR) / 2),
+    );
+    const thickness = EDGE_GRIP_REACH + inside;
+    const out = (EDGE_GRIP_REACH - inside) / 2 / scale;
     const middle = {
       x:
         edge === "left"
-          ? box.x
+          ? box.x - out
           : edge === "right"
-            ? box.x + box.width
+            ? box.x + box.width + out
             : center.x,
       y:
         edge === "top"
-          ? box.y
+          ? box.y - out
           : edge === "bottom"
-            ? box.y + box.height
+            ? box.y + box.height + out
             : center.y,
     };
     zones.push({
       kind: "edge",
       edge,
       center: rotatePoint(middle, center, radians),
-      width: side ? EDGE_GRIP_REACH * 2 : length,
-      height: side ? length : EDGE_GRIP_REACH * 2,
+      width: side ? thickness : length,
+      height: side ? length : thickness,
       rotation,
       cursor: resizeCursor(resizeCursorAngle(edge, rotation)),
     });

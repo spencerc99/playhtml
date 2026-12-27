@@ -182,6 +182,7 @@ try {
   // The isolated tester has early access; the user still opts in through Settings.
   await worker.evaluate(async () =>
     chrome.storage.local.set({
+      onboarding_complete: "true",
       wwoFeatureAccess: {
         features: { SCRAPS: { stage: "beta", available: true } },
         checkedAt: Date.now(),

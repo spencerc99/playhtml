@@ -111,7 +111,7 @@ describe("can-mirror: attributes", () => {
 
   it("mirrors a changed attribute value", async () => {
     const source = mountClient(
-      elementFromHTML(`<div id="a" class="off"></div>`)
+      elementFromHTML(`<div id="a" class="off"></div>`),
     );
     const sink = mountClient(elementFromHTML(`<div id="a" class="off"></div>`));
 
@@ -123,10 +123,10 @@ describe("can-mirror: attributes", () => {
 
   it("mirrors a removed attribute", async () => {
     const source = mountClient(
-      elementFromHTML(`<div id="a" data-temp="x"></div>`)
+      elementFromHTML(`<div id="a" data-temp="x"></div>`),
     );
     const sink = mountClient(
-      elementFromHTML(`<div id="a" data-temp="x"></div>`)
+      elementFromHTML(`<div id="a" data-temp="x"></div>`),
     );
 
     source.element.removeAttribute("data-temp");
@@ -144,16 +144,16 @@ describe("can-mirror: attributes", () => {
     await sync(source, sink);
 
     expect(sink.element.querySelector("span")!.getAttribute("data-temp")).toBe(
-      "x"
+      "x",
     );
   });
 
   it("mirrors the native open attribute on <details>", async () => {
     const source = mountClient(
-      elementFromHTML(`<details id="d"><summary>x</summary></details>`)
+      elementFromHTML(`<details id="d"><summary>x</summary></details>`),
     );
     const sink = mountClient(
-      elementFromHTML(`<details id="d"><summary>x</summary></details>`)
+      elementFromHTML(`<details id="d"><summary>x</summary></details>`),
     );
 
     (source.element as HTMLDetailsElement).open = true;
@@ -187,7 +187,7 @@ describe("can-mirror: attributes", () => {
     expect(attrs["data-playhtml-hover"]).toBeUndefined();
     expect(sink.element.hasAttribute("data-playhtml-hover")).toBe(false);
     expect(
-      Array.from(sink.element.querySelectorAll("p")).map((p) => p.textContent)
+      Array.from(sink.element.querySelectorAll("p")).map((p) => p.textContent),
     ).toEqual(["a"]);
   });
 
@@ -205,12 +205,12 @@ describe("can-mirror: attributes", () => {
 
   it("keeps local inspect classes while applying mirrored class state", async () => {
     const source = mountClient(
-      elementFromHTML(`<div id="a" class="__playhtml-element"></div>`)
+      elementFromHTML(`<div id="a" class="__playhtml-element"></div>`),
     );
     const sink = mountClient(
       elementFromHTML(
-        `<div id="a" class="__playhtml-element ph-inspect-highlight"></div>`
-      )
+        `<div id="a" class="__playhtml-element ph-inspect-highlight"></div>`,
+      ),
     );
 
     source.element.setAttribute("data-rev", "1");
@@ -224,7 +224,7 @@ describe("can-mirror: attributes", () => {
 
   it("excludes playhtml loading markers from mirrored state", () => {
     const element = elementFromHTML(
-      `<div id="a" class="removal-target __playhtml-element playhtml-loading" aria-busy="true" aria-live="polite"></div>`
+      `<div id="a" class="removal-target __playhtml-element playhtml-loading" aria-busy="true" aria-live="polite"></div>`,
     );
 
     const state = canMirrorInitializer.defaultData!(element) as any;
@@ -236,7 +236,7 @@ describe("can-mirror: attributes", () => {
 
   it("excludes custom loading classes from mirrored state", () => {
     const element = elementFromHTML(
-      `<div id="a" class="removal-target playhtml-loading waiting" loading-class="waiting"></div>`
+      `<div id="a" class="removal-target playhtml-loading waiting" loading-class="waiting"></div>`,
     );
 
     const state = canMirrorInitializer.defaultData!(element) as any;
@@ -248,13 +248,13 @@ describe("can-mirror: attributes", () => {
   it("mirrors a custom loading class after loading finishes", async () => {
     const source = mountClient(
       elementFromHTML(
-        `<div id="a" class="removal-target" loading-class="ready"></div>`
-      )
+        `<div id="a" class="removal-target" loading-class="ready"></div>`,
+      ),
     );
     const sink = mountClient(
       elementFromHTML(
-        `<div id="a" class="removal-target" loading-class="ready"></div>`
-      )
+        `<div id="a" class="removal-target" loading-class="ready"></div>`,
+      ),
     );
 
     source.element.classList.add("ready");
@@ -266,9 +266,11 @@ describe("can-mirror: attributes", () => {
 
   it("applies loading-time default state without restoring loading markers", () => {
     const element = elementFromHTML(
-      `<div id="a" class="removal-target __playhtml-element playhtml-loading" aria-busy="true" aria-live="polite"></div>`
+      `<div id="a" class="removal-target __playhtml-element playhtml-loading" aria-busy="true" aria-live="polite"></div>`,
     );
-    const defaultState = canMirrorInitializer.defaultData!(element) as ElementState;
+    const defaultState = canMirrorInitializer.defaultData!(
+      element,
+    ) as ElementState;
     element.className = "removal-target __playhtml-element is-active";
     element.removeAttribute("aria-busy");
     element.removeAttribute("aria-live");
@@ -282,7 +284,6 @@ describe("can-mirror: attributes", () => {
     expect(element.hasAttribute("aria-busy")).toBe(false);
     expect(element.hasAttribute("aria-live")).toBe(false);
   });
-
 });
 
 describe("can-mirror: child add/remove", () => {
@@ -301,10 +302,10 @@ describe("can-mirror: child add/remove", () => {
 
   it("mirrors a removed child", async () => {
     const source = mountClient(
-      elementFromHTML(`<ul id="l"><li>a</li><li>b</li></ul>`)
+      elementFromHTML(`<ul id="l"><li>a</li><li>b</li></ul>`),
     );
     const sink = mountClient(
-      elementFromHTML(`<ul id="l"><li>a</li><li>b</li></ul>`)
+      elementFromHTML(`<ul id="l"><li>a</li><li>b</li></ul>`),
     );
 
     source.element.removeChild(source.element.lastElementChild!);
@@ -357,12 +358,12 @@ describe("can-mirror: child add/remove", () => {
 
   it("keeps local inspect labels while applying mirrored children", async () => {
     const source = mountClient(
-      elementFromHTML(`<div id="a"><span>real</span></div>`)
+      elementFromHTML(`<div id="a"><span>real</span></div>`),
     );
     const sink = mountClient(
       elementFromHTML(
-        `<div id="a"><span>real</span><div class="ph-inspect-label">#a</div></div>`
-      )
+        `<div id="a"><span>real</span><div class="ph-inspect-label">#a</div></div>`,
+      ),
     );
 
     const remoteChild = document.createElement("span");
@@ -372,21 +373,21 @@ describe("can-mirror: child add/remove", () => {
 
     expect(
       Array.from(sink.element.querySelectorAll(":scope > span")).map(
-        (span) => span.textContent
-      )
+        (span) => span.textContent,
+      ),
     ).toEqual(["real", "remote"]);
     expect(
-      sink.element.querySelectorAll(":scope > .ph-inspect-label")
+      sink.element.querySelectorAll(":scope > .ph-inspect-label"),
     ).toHaveLength(1);
     expect((sink.state as any).children).toHaveLength(1);
   });
 
   it("does not recreate inspect labels from incoming mirrored state", async () => {
     const source = mountClient(
-      elementFromHTML(`<div id="a"><span>real</span></div>`)
+      elementFromHTML(`<div id="a"><span>real</span></div>`),
     );
     const sink = mountClient(
-      elementFromHTML(`<div id="a"><span>real</span></div>`)
+      elementFromHTML(`<div id="a"><span>real</span></div>`),
     );
     const incoming = wire(source.state) as any;
     incoming.children.push({
@@ -400,7 +401,7 @@ describe("can-mirror: child add/remove", () => {
 
     expect(sink.element.querySelectorAll(":scope > span")).toHaveLength(1);
     expect(
-      sink.element.querySelectorAll(":scope > .ph-inspect-label")
+      sink.element.querySelectorAll(":scope > .ph-inspect-label"),
     ).toHaveLength(0);
   });
 
@@ -414,7 +415,9 @@ describe("can-mirror: child add/remove", () => {
     await sync(source, sink);
 
     expect(
-      Array.from(sink.element.querySelectorAll("li")).map((li) => li.textContent)
+      Array.from(sink.element.querySelectorAll("li")).map(
+        (li) => li.textContent,
+      ),
     ).toEqual(["a", "b"]);
   });
 
@@ -427,9 +430,9 @@ describe("can-mirror: child add/remove", () => {
     source.element.appendChild(source.element.firstElementChild!);
     await sync(source, sink);
 
-    expect(
-      Array.from(sink.element.children).map((c) => c.textContent)
-    ).toEqual(["b", "c", "a"]);
+    expect(Array.from(sink.element.children).map((c) => c.textContent)).toEqual(
+      ["b", "c", "a"],
+    );
     expectMirrored(source.element, sink.element);
   });
 });
@@ -445,7 +448,7 @@ describe("can-mirror: mixed text and element children", () => {
     await sync(source, sink);
 
     expect(
-      Array.from(sink.element.childNodes).map((n) => n.textContent)
+      Array.from(sink.element.childNodes).map((n) => n.textContent),
     ).toEqual(["intro ", " middle ", "second"]);
     expectMirrored(source.element, sink.element);
   });
@@ -454,7 +457,7 @@ describe("can-mirror: mixed text and element children", () => {
     // Sink starts where DOM/state diverge by node kind at the same index,
     // forcing the apply path to replace rather than update in place.
     const source = mountClient(
-      elementFromHTML(`<div id="m"><span>only</span></div>`)
+      elementFromHTML(`<div id="m"><span>only</span></div>`),
     );
     const sink = mountClient(elementFromHTML(`<div id="m">plain text</div>`));
 
@@ -468,9 +471,11 @@ describe("can-mirror: mixed text and element children", () => {
 
   it("replaces an element whose tag changes at a position", async () => {
     const source = mountClient(
-      elementFromHTML(`<div id="m"><b>bold</b></div>`)
+      elementFromHTML(`<div id="m"><b>bold</b></div>`),
     );
-    const sink = mountClient(elementFromHTML(`<div id="m"><i>italic</i></div>`));
+    const sink = mountClient(
+      elementFromHTML(`<div id="m"><i>italic</i></div>`),
+    );
 
     await sync(source, sink);
 
@@ -484,10 +489,10 @@ describe("can-mirror: character data", () => {
     // Contenteditable surfaces browser edits through input events, which
     // resnapshot form state and child structure together.
     const source = mountClient(
-      elementFromHTML(`<p id="p" contenteditable="true">hello</p>`)
+      elementFromHTML(`<p id="p" contenteditable="true">hello</p>`),
     );
     const sink = mountClient(
-      elementFromHTML(`<p id="p" contenteditable="true">hello</p>`)
+      elementFromHTML(`<p id="p" contenteditable="true">hello</p>`),
     );
 
     source.element.firstChild!.textContent = "goodbye";
@@ -512,10 +517,10 @@ describe("can-mirror: character data", () => {
 describe("can-mirror: form state", () => {
   it("mirrors a checkbox checked toggle", async () => {
     const source = mountClient(
-      elementFromHTML(`<div id="c"><input type="checkbox"></div>`)
+      elementFromHTML(`<div id="c"><input type="checkbox"></div>`),
     );
     const sink = mountClient(
-      elementFromHTML(`<div id="c"><input type="checkbox"></div>`)
+      elementFromHTML(`<div id="c"><input type="checkbox"></div>`),
     );
 
     const box = source.element.querySelector("input")!;
@@ -528,10 +533,10 @@ describe("can-mirror: form state", () => {
 
   it("mirrors a text input value", async () => {
     const source = mountClient(
-      elementFromHTML(`<div id="t"><input type="text"></div>`)
+      elementFromHTML(`<div id="t"><input type="text"></div>`),
     );
     const sink = mountClient(
-      elementFromHTML(`<div id="t"><input type="text"></div>`)
+      elementFromHTML(`<div id="t"><input type="text"></div>`),
     );
 
     const input = source.element.querySelector("input")!;
@@ -544,10 +549,10 @@ describe("can-mirror: form state", () => {
 
   it("mirrors a textarea value", async () => {
     const source = mountClient(
-      elementFromHTML(`<div id="t"><textarea></textarea></div>`)
+      elementFromHTML(`<div id="t"><textarea></textarea></div>`),
     );
     const sink = mountClient(
-      elementFromHTML(`<div id="t"><textarea></textarea></div>`)
+      elementFromHTML(`<div id="t"><textarea></textarea></div>`),
     );
 
     const ta = source.element.querySelector("textarea")!;
@@ -587,13 +592,167 @@ describe("can-mirror: form state", () => {
   });
 });
 
+describe("can-mirror: forms filled in quickly", () => {
+  const html = `<form id="f"><input id="name" /><input id="email" /></form>`;
+  const type = (input: HTMLInputElement, value: string) => {
+    input.value = value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+
+  it("keeps unsaved typing when only presence changed", () => {
+    const client = mountClient(elementFromHTML(html));
+    const saved = wire(client.state);
+    client.applyRemote(saved);
+    const name = client.element.querySelector("input")!;
+    name.value = "Ada";
+    client.applyRemote(saved);
+    expect(name.value).toBe("Ada");
+  });
+
+  it("writes only the changed field when writes are queued", () => {
+    const element = elementFromHTML(html) as HTMLFormElement;
+    const queued: Array<(draft: any) => void> = [];
+    canMirrorInitializer.onMount!({
+      getElement: () => element,
+      setData: (write: any) => queued.push(write),
+      setMyAwareness: () => {},
+    } as any);
+    const draft = canMirrorInitializer.defaultData!(element) as any;
+    type(element.querySelector("input")!, "Ada");
+    // Someone else's email arrives before the queued write runs.
+    draft.children[1].formState.value = "ada@example.com";
+    queued.forEach((write) => write(draft));
+
+    expect(draft.children[0].formState.value).toBe("Ada");
+    expect(draft.children[1].formState.value).toBe("ada@example.com");
+  });
+
+  it("writes to the field that was typed in when someone reorders the form first", () => {
+    const element = elementFromHTML(
+      `<form><input id="first" value="1"><input id="second" value="2"></form>`,
+    ) as HTMLFormElement;
+    const queued: Array<(draft: any) => void> = [];
+    canMirrorInitializer.onMount!({
+      getElement: () => element,
+      setData: (write: any) => queued.push(write),
+      setMyAwareness: () => {},
+    } as any);
+    const draft = canMirrorInitializer.defaultData!(element) as any;
+    type(element.querySelector("#first")!, "Ada");
+    draft.children.reverse();
+    queued.forEach((write) => write(draft));
+
+    expect(
+      draft.children.map((child: any) => [child.attributes.id, child.formState.value]),
+    ).toEqual([
+      ["second", "2"],
+      ["first", "Ada"],
+    ]);
+  });
+
+  it("leaves file inputs alone so the rest of the form still syncs", async () => {
+    const withFile = `<form id="f"><input type="file" /><input id="name" /></form>`;
+    const source = mountClient(elementFromHTML(withFile));
+    const sink = mountClient(elementFromHTML(withFile));
+    const file = source.element.querySelector("input")!;
+    Object.defineProperty(file, "value", { value: "C:\\fakepath\\cat.png" });
+    file.dispatchEvent(new Event("change", { bubbles: true }));
+    type(source.element.querySelector("#name")!, "Ada");
+    const state = (await sync(source, sink)) as any;
+
+    expect(state.children[0].formState).toBeUndefined();
+    expect(sink.element.querySelector<HTMLInputElement>("#name")!.value).toBe(
+      "Ada",
+    );
+
+    // Rooms saved before this may still hold a file name.
+    state.children[0].formState = { value: "C:\\fakepath\\cat.png" };
+    state.children[1].formState = { value: "Grace" };
+    sink.applyRemote(wire(state));
+    expect(sink.element.querySelector<HTMLInputElement>("#name")!.value).toBe(
+      "Grace",
+    );
+  });
+
+  it("shows the chosen option of a select that was added later", async () => {
+    const source = mountClient(elementFromHTML(`<form id="f"></form>`));
+    source.element.innerHTML = `<select><option>red</option><option>blue</option></select>`;
+    source.element.querySelector("select")!.selectedIndex = 1;
+    const sink = mountClient(elementFromHTML(`<form id="f"></form>`));
+    await sync(source, sink);
+    expect(sink.element.querySelector("select")!.value).toBe("blue");
+  });
+});
+
+describe("can-mirror: children with ids", () => {
+  const list = `<ul id="l">${[0, 1, 2, 3].map((i) => `<li id="li-${i}">${i}</li>`).join("")}</ul>`;
+  const ids = (element: HTMLElement) =>
+    Array.from(element.children, (child) => child.id);
+
+  it("keeps each child's own DOM node when a sibling is removed, moved or added", async () => {
+    const source = mountClient(elementFromHTML(list));
+    const sink = mountClient(elementFromHTML(list));
+    const nodes = new Map(Array.from(sink.element.children, (n) => [n.id, n]));
+
+    source.element.querySelector("#li-1")!.remove();
+    source.element.prepend(source.element.querySelector("#li-3")!);
+    const added = document.createElement("li");
+    added.id = "li-new";
+    source.element.insertBefore(added, source.element.children[1]);
+    await sync(source, sink);
+
+    expect(ids(sink.element)).toEqual(["li-3", "li-new", "li-0", "li-2"]);
+    for (const id of ["li-0", "li-2", "li-3"]) {
+      expect(sink.element.querySelector(`#${id}`)).toBe(nodes.get(id));
+    }
+    expectMirrored(source.element, sink.element);
+  });
+
+  it("keeps a child's own DOM node when a sibling without an id lands before it", async () => {
+    const source = mountClient(elementFromHTML(`<ul><li id="a">a</li></ul>`));
+    const sink = mountClient(elementFromHTML(`<ul><li id="a">a</li></ul>`));
+    const node = sink.element.querySelector("#a");
+
+    const added = document.createElement("li");
+    added.textContent = "new";
+    source.element.prepend(added);
+    await sync(source, sink);
+
+    expect(sink.element.querySelector("#a")).toBe(node);
+    expectMirrored(source.element, sink.element);
+  });
+
+  it("does not duplicate a restyled child when two people edit the list at once", async () => {
+    const { a, b } = makeRoom(
+      "l",
+      elementFromHTML(list),
+      elementFromHTML(list),
+    );
+    // A nested capability restyles its own element, which the list doesn't watch.
+    for (const { element } of [a, b]) {
+      element.querySelector("#li-2")!.setAttribute("class", "toggled");
+    }
+    a.element.querySelector("#li-1")!.remove();
+    const added = document.createElement("li");
+    added.id = "li-new";
+    b.element.append(added);
+    await flush();
+    mergeDocs(a, b);
+    a.applyState();
+    b.applyState();
+
+    expect(ids(a.element)).toEqual(["li-0", "li-2", "li-3", "li-new"]);
+    expect(ids(b.element)).toEqual(ids(a.element));
+  });
+});
+
 describe("can-mirror: contenteditable", () => {
   it("mirrors text typed into a contenteditable div", async () => {
     const source = mountClient(
-      elementFromHTML(`<div id="e" contenteditable="true">start</div>`)
+      elementFromHTML(`<div id="e" contenteditable="true">start</div>`),
     );
     const sink = mountClient(
-      elementFromHTML(`<div id="e" contenteditable="true">start</div>`)
+      elementFromHTML(`<div id="e" contenteditable="true">start</div>`),
     );
 
     source.element.firstChild!.textContent = "start edited";
@@ -616,7 +775,7 @@ describe("can-mirror: contenteditable", () => {
     await sync(source, sink);
 
     expect(
-      Array.from(sink.element.querySelectorAll("li")).map((l) => l.textContent)
+      Array.from(sink.element.querySelectorAll("li")).map((l) => l.textContent),
     ).toEqual(["one", "two"]);
   });
 });
@@ -669,7 +828,9 @@ describe("can-mirror: minimal shared writes", () => {
   });
 
   it("appending a child keeps the existing child entries", async () => {
-    const client = mountClient(elementFromHTML(`<ul id="l">${siblings(50)}</ul>`));
+    const client = mountClient(
+      elementFromHTML(`<ul id="l">${siblings(50)}</ul>`),
+    );
     const root = client.state as any;
     const before = root.children.slice();
 
@@ -735,8 +896,12 @@ describe("can-mirror: minimal shared writes", () => {
   });
 
   it("mirrors a burst of appends made in one go", async () => {
-    const source = mountClient(elementFromHTML(`<ul id="l">${siblings(20)}</ul>`));
-    const sink = mountClient(elementFromHTML(`<ul id="l">${siblings(20)}</ul>`));
+    const source = mountClient(
+      elementFromHTML(`<ul id="l">${siblings(20)}</ul>`),
+    );
+    const sink = mountClient(
+      elementFromHTML(`<ul id="l">${siblings(20)}</ul>`),
+    );
     for (let i = 0; i < 30; i++) {
       const p = document.createElement("p");
       p.textContent = `new ${i}`;
@@ -758,6 +923,91 @@ describe("can-mirror: minimal shared writes", () => {
     source.element.dispatchEvent(new Event("input", { bubbles: true }));
     await sync(source, sink);
     expectMirrored(source.element, sink.element);
+  });
+});
+
+describe("can-mirror: nested can-mirror children own their contents", () => {
+  const board = (card: string) =>
+    `<ul id="board"><li>plain</li><li id="card-1" can-mirror>${card}</li></ul>`;
+
+  it("leaves an existing nested can-mirror's contents alone when applying the parent", async () => {
+    const source = mountClient(elementFromHTML(board("<p>stale copy</p>")));
+    const sink = mountClient(elementFromHTML(board("<p>fresh</p><p>more</p>")));
+    source.element.setAttribute("data-mood", "sunny");
+    await sync(source, sink);
+
+    expect(sink.element.getAttribute("data-mood")).toBe("sunny");
+    expect(sink.element.querySelector("#card-1")!.innerHTML).toBe(
+      "<p>fresh</p><p>more</p>",
+    );
+  });
+
+  it("still applies a nested can-mirror's own attributes from the parent", async () => {
+    const source = mountClient(elementFromHTML(board("<p>a</p>")));
+    const sink = mountClient(elementFromHTML(board("<p>a</p>")));
+    const incoming = wire(source.state) as any;
+    incoming.children[1].attributes["data-pinned"] = "";
+    sink.applyRemote(incoming);
+    expect(
+      sink.element.querySelector("#card-1")!.hasAttribute("data-pinned"),
+    ).toBe(true);
+  });
+
+  it("creates a newly added nested can-mirror with its copied contents", async () => {
+    const source = mountClient(elementFromHTML(`<ul id="board"></ul>`));
+    const sink = mountClient(elementFromHTML(`<ul id="board"></ul>`));
+    const li = document.createElement("li");
+    li.id = "card-2";
+    li.setAttribute("can-mirror", "");
+    li.innerHTML = "<p>hello</p>";
+    source.element.appendChild(li);
+    await sync(source, sink);
+    expect(sink.element.querySelector("#card-2")!.innerHTML).toBe(
+      "<p>hello</p>",
+    );
+  });
+
+  it("rebuilds the slot when a different nested can-mirror takes it", async () => {
+    const source = mountClient(elementFromHTML(board("<p>one</p>")));
+    const sink = mountClient(elementFromHTML(board("<p>one</p>")));
+    const replacement = document.createElement("li");
+    replacement.id = "card-9";
+    replacement.setAttribute("can-mirror", "");
+    replacement.innerHTML = "<p>nine</p>";
+    source.element.replaceChild(
+      replacement,
+      source.element.querySelector("#card-1")!,
+    );
+    await sync(source, sink);
+    expect(sink.element.querySelector("#card-1")).toBeNull();
+    expect(sink.element.querySelector("#card-9")!.innerHTML).toBe(
+      "<p>nine</p>",
+    );
+  });
+
+  it("does not write into the parent when typing inside a nested can-mirror", async () => {
+    const client = mountClient(elementFromHTML(board("<input />")));
+    const before = JSON.stringify(client.state);
+    const input = client.element.querySelector("input")!;
+    input.value = "typed";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await flush();
+    expect(JSON.stringify(client.state)).toBe(before);
+  });
+
+  it("does not rewrite a nested can-mirror's copy when siblings change", async () => {
+    const client = mountClient(elementFromHTML(board("<p>first</p>")));
+    const root = client.state as any;
+    const cardEntry = root.children[1];
+    client.element.querySelector("#card-1")!.innerHTML = "<p>changed</p>";
+    const li = document.createElement("li");
+    li.textContent = "new";
+    client.element.appendChild(li);
+    await flush();
+
+    expect(root.children).toHaveLength(3);
+    expect(root.children[1]).toBe(cardEntry);
+    expect(JSON.stringify(cardEntry)).toContain("first");
   });
 });
 
@@ -842,13 +1092,46 @@ describe("can-mirror: own presence", () => {
   });
 });
 
+describe("can-mirror: other people's hover and focus", () => {
+  it("publishes only this visitor's own hover, not one shown for someone else", () => {
+    const client = mountClient(elementFromHTML(`<div id="a"><input /></div>`));
+    const input = client.element.querySelector("input")!;
+    client.setAwareness([{ hover: true, focus: false }]);
+
+    input.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    input.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+    expect(client.published).toEqual([{ hover: false, focus: true }, undefined]);
+  });
+
+  it("keeps the attributes when someone else still hovers or focuses", () => {
+    const element = elementFromHTML(`<div id="a"><input /></div>`);
+    canMirrorInitializer.onMount!({
+      getElement: () => element,
+      setData: () => {},
+      // Publishing re-renders with everyone's presence; another person is here.
+      setMyAwareness: () =>
+        canMirrorInitializer.updateElementAwareness!({
+          element,
+          awareness: [{ hover: true, focus: true }],
+        } as any),
+    } as any);
+    element.dispatchEvent(new MouseEvent("mouseenter"));
+    element.dispatchEvent(new MouseEvent("mouseleave"));
+    const input = element.querySelector("input")!;
+    input.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    input.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+    expect(element.hasAttribute("data-playhtml-hover")).toBe(true);
+    expect(element.hasAttribute("data-playhtml-focus")).toBe(true);
+  });
+});
+
 describe("can-mirror: apply-side robustness", () => {
   it("is a no-op when incoming state already matches the DOM", async () => {
     const source = mountClient(
-      elementFromHTML(`<div id="a" class="x">text</div>`)
+      elementFromHTML(`<div id="a" class="x">text</div>`),
     );
     const sink = mountClient(
-      elementFromHTML(`<div id="a" class="x">text</div>`)
+      elementFromHTML(`<div id="a" class="x">text</div>`),
     );
 
     const before = sink.element.outerHTML;
@@ -859,7 +1142,7 @@ describe("can-mirror: apply-side robustness", () => {
   it("removes an attribute the sink had but the incoming state lacks", async () => {
     const source = mountClient(elementFromHTML(`<div id="a"></div>`));
     const sink = mountClient(
-      elementFromHTML(`<div id="a" data-stale="1"></div>`)
+      elementFromHTML(`<div id="a" data-stale="1"></div>`),
     );
 
     sink.applyRemote(wire(source.state));
@@ -966,7 +1249,7 @@ function makeClientDoc() {
 function mountObserver(
   element: HTMLElement,
   doc: Y.Doc,
-  proxy: () => any
+  proxy: () => any,
 ): CrdtClient {
   document.body.appendChild(element);
   canMirrorInitializer.onMount!({
@@ -997,7 +1280,7 @@ function makeRoom(id: string, elementA: HTMLElement, elementB: HTMLElement) {
   const a = makeClientDoc();
   a.store.play[TAG] = {};
   (a.store.play[TAG] as any)[id] = wire(
-    canMirrorInitializer.defaultData!(elementA) as ElementState
+    canMirrorInitializer.defaultData!(elementA) as ElementState,
   );
   const aProxy = () => (a.store.play[TAG] as any)[id];
 
@@ -1022,7 +1305,11 @@ function mergeDocs(a: CrdtClient, b: CrdtClient) {
 describe("can-mirror: CRDT-backed two-client sync", () => {
   it("propagates a child removal through a real Yjs merge", async () => {
     const html = `<div id="g"><img src="cat.jpg"><img src="cat.jpg"><img src="cat.jpg"></div>`;
-    const { a, b } = makeRoom("g", elementFromHTML(html), elementFromHTML(html));
+    const { a, b } = makeRoom(
+      "g",
+      elementFromHTML(html),
+      elementFromHTML(html),
+    );
 
     a.element.removeChild(a.element.lastChild!);
     await flush();
@@ -1038,7 +1325,7 @@ describe("can-mirror: CRDT-backed two-client sync", () => {
     const { a, b } = makeRoom(
       "g",
       elementFromHTML(`<ul id="g"></ul>`),
-      elementFromHTML(`<ul id="g"></ul>`)
+      elementFromHTML(`<ul id="g"></ul>`),
     );
 
     // Add five, remove the middle three one at a time, add two more.
@@ -1075,7 +1362,11 @@ describe("can-mirror: CRDT-backed two-client sync", () => {
 
   it("converges when two clients edit different attributes concurrently", async () => {
     const html = `<div id="d"></div>`;
-    const { a, b } = makeRoom("d", elementFromHTML(html), elementFromHTML(html));
+    const { a, b } = makeRoom(
+      "d",
+      elementFromHTML(html),
+      elementFromHTML(html),
+    );
 
     // Concurrent, non-conflicting attribute writes on each client.
     a.element.setAttribute("data-from-a", "1");
@@ -1091,7 +1382,7 @@ describe("can-mirror: CRDT-backed two-client sync", () => {
     // different orders per client, which is semantically identical in HTML.
     const attrMap = (el: HTMLElement) =>
       Object.fromEntries(
-        Array.from(el.attributes).map((at) => [at.name, at.value])
+        Array.from(el.attributes).map((at) => [at.name, at.value]),
       );
     for (const c of [a, b]) {
       expect(c.element.getAttribute("data-from-a")).toBe("1");
@@ -1102,7 +1393,11 @@ describe("can-mirror: CRDT-backed two-client sync", () => {
 
   it("propagates class removal through a real Yjs merge", async () => {
     const html = `<div id="d" class="card"></div>`;
-    const { a, b } = makeRoom("d", elementFromHTML(html), elementFromHTML(html));
+    const { a, b } = makeRoom(
+      "d",
+      elementFromHTML(html),
+      elementFromHTML(html),
+    );
 
     a.element.classList.add("active");
     await flush();
@@ -1151,7 +1446,6 @@ describe("can-mirror: CRDT-backed two-client sync", () => {
     expect(updateCount).toBe(0);
     expect(a.proxy().children.length).toBe(1);
   });
-
 });
 
 describe("can-mirror: onMount cleanup", () => {

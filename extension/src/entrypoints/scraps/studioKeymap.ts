@@ -60,6 +60,8 @@ export interface KeyEventShape {
   /** The element the event was aimed at, used to leave typing alone. */
   target?: {
     tagName?: string;
+    /** An input's kind, which says whether it is typed into. */
+    type?: string;
     isContentEditable?: boolean;
     closest?: (selector: string) => unknown;
   } | null;
@@ -96,12 +98,31 @@ export function isTypingTarget(event: KeyEventShape): boolean {
   return isTypingElement(event.target);
 }
 
-/** Whether an element takes typing: a text field, a select, or editable text. */
+/** Inputs that are pressed or dragged, so no letter is ever meant for them. */
+const UNTYPED_INPUTS = new Set([
+  "button",
+  "checkbox",
+  "color",
+  "file",
+  "radio",
+  "range",
+  "reset",
+  "submit",
+]);
+
+/**
+ * Whether an element takes typing: a text field, a select, or editable text.
+ * A slider or a tick box keeps focus after it is used, and does not count, so
+ * the studio's keys go on working right after one.
+ */
 export function isTypingElement(target: KeyEventShape["target"]): boolean {
   if (!target) return false;
   if (target.isContentEditable) return true;
   const tag = target.tagName?.toUpperCase();
-  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+  if (tag === "INPUT") {
+    return !UNTYPED_INPUTS.has(target.type?.toLowerCase() ?? "text");
+  }
+  return tag === "TEXTAREA" || tag === "SELECT";
 }
 
 /**
@@ -213,6 +234,8 @@ export function studioCommandFor(
 
   const delta = ARROW_DELTAS[event.key];
   if (delta) {
+    // The arrows move a slider that has focus, not the piece.
+    if (event.target?.type === "range") return null;
     if (!hasSelection) return null;
     const step = event.shiftKey ? NUDGE_STEP_LARGE : NUDGE_STEP;
     return { kind: "nudge", dx: delta.dx * step, dy: delta.dy * step };
