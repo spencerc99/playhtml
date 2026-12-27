@@ -1,5 +1,5 @@
 // ABOUTME: Works out which trails are drawing as a loop plays, and which have been drawn whole.
-// ABOUTME: Times are on a clock that never restarts, so ink can go on drying across loops.
+// ABOUTME: Times are on a clock that never restarts, so ink can go on aging across loops.
 
 import type { TrailState } from "../types";
 
@@ -34,12 +34,13 @@ export class TrailLedger {
   private readonly laid: Uint8Array;
   private drawing: DrawingTrail[] = [];
   private nextStart = 0;
-  private passStart = 0;
+  /** When this pass of the loop began. */
+  passStart = 0;
   private loopedMs = 0;
 
   constructor(
     private readonly trails: readonly TrailState[],
-    private readonly loopMs: number,
+    readonly loopMs: number,
   ) {
     // Trails that ended before the loop began are only here to stay on the page.
     this.startOrder = trails

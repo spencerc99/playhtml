@@ -1,7 +1,8 @@
-// ABOUTME: WebGL2 shader sources for the ink renderer: strokes, click ripples and tile compositing.
+// ABOUTME: WebGL2 shader sources for the ink renderer: strokes, click ripples, tiles and how ink fades.
 // ABOUTME: Strokes and ripples are distance fields, so edges stay smooth at any zoom without multisampling.
 
 import { MAX_NEARBY_PX, NEARBY_SEGMENTS } from "./inkGeometry";
+import { MAX_TRAIT } from "./inkTimeline";
 
 /** Texels per slot in the slot table, and slots per table row. */
 export const TEXELS_PER_SLOT = 4;
@@ -12,26 +13,33 @@ export const POINTS_WIDTH = 4096;
 /**
  * Words per segment to draw. Each is one quad:
  *   0: its first point (24 bits), and SEGMENT_AT_TIP
- *   1: opacity at its start and end, 16 bits each
- *   2: width at its start and end, 16 bits each, up to MAX_WIDTH_SCALE
+ *   1: strength at its start and end, 16 bits each, up to MAX_TRAIT
+ *   2: width at its start and end, likewise
+ *   3, 4: when its start and end were drawn, in seconds, as floats
  */
-export const WORDS_PER_SEGMENT = 3;
+export const WORDS_PER_SEGMENT = 5;
 /** The stroke is being drawn: it ends at its tip, not its last point. */
 export const SEGMENT_AT_TIP = 1 << 24;
-export const MAX_WIDTH_SCALE = 4;
 
-/** Strokes told apart by depth. Past this, two may share one. */
-const DEPTH_IDS = 2 ** 20;
+// Ink is kept as two textures. One holds its color. The other holds how fresh
+// it is, as two numbers that halve at a steady rate: one every half-life, one
+// SLOW times slower. They are stored as they were at the texture's base time,
+// so ink of any age shares a texture and nothing is redrawn as it fades: the
+// passing time is one multiplication when it is shown. Both are premultiplied
+// by how much of the pixel the ink covers, which the color keeps as its alpha.
+//
+// Ink hides what it is drawn over. Fading alone would still let thousands of
+// faint lines add up to a dark page.
+const FADE_COMMON = `
+uniform highp float uBase;  // seconds
+uniform highp vec2 uRates;  // halvings per second
+vec2 freshness(float strength, float drawnAt) {
+  return strength * exp2((drawnAt - uBase) * uRates);
+}
+`;
 
-// Strokes are painted piece by piece in the order they were drawn, so a stroke
-// can pass over another and later under it. A see-through stroke still must not
-// darken where it covers itself, with nothing in between. Two things see to it:
-//   - Neighboring segments split the pixels they share: each goes to the
-//     nearest one.
-//   - The depth buffer holds which stroke is on top of each pixel, and a stroke
-//     never paints over itself there. The outer part of its soft rim counts
-//     as something else: all of it would leave a dark line where a stroke
-//     crosses itself, and none of it a pale one.
+// Neighboring segments split the pixels they share: each goes to the nearest
+// one. Otherwise soft edges would add up where they meet.
 const STROKE_COMMON = `
 uniform highp usampler2D uPoints;
 uvec4 pointAt(int i) { return texelFetch(uPoints, ivec2(i % ${POINTS_WIDTH}, i / ${POINTS_WIDTH}), 0); }
@@ -42,18 +50,18 @@ export const STROKE_VERTEX = `#version 300 es
 precision highp float;
 precision highp int;
 layout(location = 0) in uvec3 aSegment;
+layout(location = 1) in vec2 aTimes;
 uniform highp sampler2D uTable;
 uniform vec4 uView;
 uniform float uPx;      // page units per device pixel
-uniform float uUnder;   // opacity of the stroke's own ink below, 0: don't care
 flat out vec4 vRadii;   // start radius, end radius, plate growth, textured
-flat out vec4 vInk;     // color, _
-flat out vec4 vPlate;   // color, opacity against the ink's
-flat out vec2 vOpacity; // at the start and end
+flat out vec4 vInk;     // color, alpha
+flat out vec4 vPlate;   // color, alpha
+flat out vec4 vFresh;   // at the start, at the end
 flat out float vTo;     // progress the stroke ends at
 flat out float vNear;   // how far along the line to look for nearer segments
-flat out ivec4 vPlace;  // first point, segment, segments, slot
-${STROKE_COMMON}
+flat out ivec3 vPlace;  // first point, segment, segments
+${FADE_COMMON}${STROKE_COMMON}
 vec4 slotTexel(int slot, int k) {
   return texelFetch(uTable, ivec2((slot % ${SLOTS_PER_ROW}) * ${TEXELS_PER_SLOT} + k, slot / ${SLOTS_PER_ROW}), 0);
 }
@@ -78,7 +86,7 @@ void main() {
   vec4 place = slotTexel(slot, 0);      // first point, point count, textured, tip
   vec4 ink = slotTexel(slot, 1);        // color, radius
   vec4 plate = slotTexel(slot, 2);      // color, growth (0: no plate)
-  vec4 extra = slotTexel(slot, 3);      // end taper, end once dry, ink's own alpha, plate opacity
+  vec4 extra = slotTexel(slot, 3);      // end taper, end once done, alpha, plate alpha
   int first = int(place.x);
   int count = int(place.y);
   int segment = index - first;
@@ -86,30 +94,25 @@ void main() {
   float endTaper = atTip ? extra.x : 1.0;
 
   gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-  vRadii = vec4(0.0); vInk = vec4(0.0); vPlate = vec4(0.0); vOpacity = vec2(0.0);
-  vTo = to; vNear = 0.0; vPlace = ivec4(first, segment, count - 1, slot);
+  vRadii = vec4(0.0); vInk = vec4(0.0); vPlate = vec4(0.0); vFresh = vec4(0.0);
+  vTo = to; vNear = 0.0; vPlace = ivec3(first, segment, count - 1);
   float ta = progressOf(a);
   float tb = progressOf(b);
   if (ta >= to) return;
   float ub = clamp((to - ta) / max(tb - ta, 1e-6), 0.0, 1.0);
 
-  vec2 opacity = vec2(aSegment.y & 0xffffu, aSegment.y >> 16) / 65535.0;
-  vec2 widths = vec2(aSegment.z & 0xffffu, aSegment.z >> 16) / 65535.0 * ${MAX_WIDTH_SCALE}.0;
+  vec2 strengths = vec2(aSegment.y & 0xffffu, aSegment.y >> 16) / 65535.0 * ${MAX_TRAIT}.0;
+  vec2 widths = vec2(aSegment.z & 0xffffu, aSegment.z >> 16) / 65535.0 * ${MAX_TRAIT}.0;
   vec2 pa = uintBitsToFloat(a.xy);
   vec2 pb = uintBitsToFloat(b.xy);
   float ra = float((a.z >> 16) & 0xffu) / 255.0 * mix(1.0, float(a.z >> 24) / 255.0, endTaper) * widths.x;
   float rb = float((b.z >> 16) & 0xffu) / 255.0 * mix(1.0, float(b.z >> 24) / 255.0, endTaper) * widths.y;
   vec2 end = mix(pa, pb, ub);
   vRadii = vec4(ra * ink.w, mix(ra, rb, ub) * ink.w, plate.w, place.z);
-  opacity.y = mix(opacity.x, opacity.y, ub);
-  opacity *= extra.z;
-  // Over its own dry ink, only what that doesn't already show.
-  float under = uUnder * extra.z;
-  if (uUnder > 0.0) opacity = max(vec2(0.0), 1.0 - (1.0 - opacity) / max(1.0 - under, 1e-4));
-  if (max(opacity.x, opacity.y) <= 0.0) return;
-  vOpacity = opacity;
-  vInk = vec4(ink.rgb, 0.0);
-  vPlate = vec4(plate.rgb, extra.w / max(extra.z, 1e-4));
+  vFresh.xy = freshness(strengths.x, aTimes.x);
+  vFresh.zw = mix(vFresh.xy, freshness(strengths.y, aTimes.y), ub);
+  vInk = vec4(ink.rgb, extra.z);
+  vPlate = vec4(plate.rgb, extra.w);
 
   float reach = max(vRadii.x, vRadii.y) + plate.w + uPx;
   vNear = min((ink.w + plate.w + min(uPx, 2.0)) * 2.0, ${MAX_NEARBY_PX}.0);
@@ -142,15 +145,15 @@ precision highp int;
 uniform vec4 uView;
 uniform float uPx;
 uniform float uHeight;  // device pixels
-uniform float uWhole;   // coverage from which a pixel counts as the stroke's
 flat in vec4 vRadii;
 flat in vec4 vInk;
 flat in vec4 vPlate;
-flat in vec2 vOpacity;
+flat in vec4 vFresh;
 flat in float vTo;
 flat in float vNear;
-flat in ivec4 vPlace;
-out vec4 outColor;
+flat in ivec3 vPlace;
+layout(location = 0) out vec4 outColor;
+layout(location = 1) out vec4 outFresh;
 ${STROKE_COMMON}
 float hash(vec2 p) {
   p = fract(p * vec2(0.1031, 0.1030));
@@ -224,39 +227,40 @@ void main() {
   }
 
   float cover = clamp(edge / uPx + 0.5, 0.0, 1.0);
-  float opacity = mix(vOpacity.x, vOpacity.y, own.y);
   // A stroke thinner than a pixel covers only part of it.
-  float inkA = cover * min(1.0, 2.0 * radius / uPx) * opacity;
-  float plateA = vRadii.z > 0.0
-    ? clamp((edge + vRadii.z) / uPx + 0.5, 0.0, 1.0) * vPlate.a * opacity * (1.0 - inkA)
+  float ink = cover * min(1.0, 2.0 * radius / uPx) * vInk.a;
+  float plate = vRadii.z > 0.0
+    ? clamp((edge + vRadii.z) / uPx + 0.5, 0.0, 1.0) * vPlate.a * (1.0 - ink)
     : 0.0;
-  if (inkA + plateA <= 0.0) discard;
-  outColor = vec4(vInk.rgb * inkA + vPlate.rgb * plateA, inkA + plateA);
-  int id = (vPlace.w % ${DEPTH_IDS}) * 2 + (cover < uWhole ? 1 : 0) + 1;
-  gl_FragDepth = float(id) * ${2 ** -22};
+  float whole = ink + plate;
+  if (whole <= 0.0) discard;
+  outColor = vec4(vInk.rgb * ink + vPlate.rgb * plate, whole);
+  outFresh = vec4(mix(vFresh.xy, vFresh.zw, own.y) * whole, 0.0, whole);
 }`;
 
 /** Floats per ripple instance: see RippleInstance in InkCanvas. */
 export const FLOATS_PER_RIPPLE = 12;
 
-// Ripples are written as how much light they let through (white: untouched),
-// so rings multiply over each other and can be cached like the trails.
+// Rings are ink too, so they fade and are cached like the trails.
 export const RIPPLE_VERTEX = `#version 300 es
 precision highp float;
 precision highp int;
 layout(location = 0) in vec4 aPlace; // x, y, outer radius, core radius
-layout(location = 1) in vec4 aColor; // color, opacity
-layout(location = 2) in vec4 aTime;  // ms since the click, px per ms, fades as it opens, _
+layout(location = 1) in vec4 aColor; // color, strength
+layout(location = 2) in vec4 aTime;  // ms since the click, px per ms, when it was made, _
 uniform vec4 uView;
 uniform float uPx;
 uniform float uStroke;
 flat out vec4 vPlace;
 flat out vec4 vColor;
 flat out vec4 vTime;
+flat out vec2 vFresh;
 out vec2 vOffset;
+${FADE_COMMON}
 void main() {
   vec2 side = vec2((gl_VertexID & 1) * 2 - 1, (gl_VertexID >> 1) * 2 - 1);
   vPlace = aPlace; vColor = aColor; vTime = aTime;
+  vFresh = freshness(aColor.a, aTime.z);
   vOffset = side * (aPlace.z + uStroke + uPx);
   vec2 ndc = (aPlace.xy + vOffset - uView.xy) / uView.zw * 2.0 - 1.0;
   gl_Position = vec4(ndc.x, -ndc.y, 0.0, 1.0);
@@ -272,12 +276,14 @@ uniform float uRingDelay;
 flat in vec4 vPlace;
 flat in vec4 vColor;
 flat in vec4 vTime;
+flat in vec2 vFresh;
 in vec2 vOffset;
-out vec4 outColor;
+layout(location = 0) out vec4 outColor;
+layout(location = 1) out vec4 outFresh;
 void main() {
   float d = length(vOffset);
   if (d > vPlace.z + uStroke + uPx) discard;
-  vec3 light = vec3(1.0);
+  float clear = 1.0;
   for (int i = 0; i < 24; i++) {
     if (i >= uRings) break;
     float since = vTime.x - float(i) * uRingDelay;
@@ -288,11 +294,11 @@ void main() {
     float opened = clamp(since / max(1.0, target / vTime.y), 0.0, 1.0);
     float r = target * (1.0 - pow(1.0 - opened, 3.0));
     float cover = clamp((uStroke * 0.5 - abs(d - r)) / uPx + 0.5, 0.0, 1.0);
-    float alpha = cover * vColor.a * (vTime.z > 0.5 ? 1.0 - opened : 1.0);
-    light *= 1.0 - alpha * (1.0 - vColor.rgb);
+    clear *= 1.0 - cover;
   }
-  if (light == vec3(1.0)) discard;
-  outColor = vec4(light, 1.0);
+  if (clear >= 1.0) discard;
+  outColor = vec4(vColor.rgb, 1.0) * (1.0 - clear);
+  outFresh = vec4(vFresh, 0.0, 1.0) * (1.0 - clear);
 }`;
 
 export const COPY_VERTEX = `#version 300 es
@@ -311,43 +317,57 @@ void main() {
   vUv = vec2(uv.x, 1.0 - uv.y);
 }`;
 
+// Copies a tile's ink, bringing how fresh it is to another base time.
 export const COPY_FRAGMENT = `#version 300 es
 precision highp float;
-precision highp int;
-uniform sampler2D uTexture;
-// 1: the texture holds light let through; turn it into see-through ink that
-// gives the same result over white paper.
-uniform int uFromLight;
+precision highp sampler2D;
+uniform sampler2D uColor;
+uniform sampler2D uFresh;
+uniform vec2 uAging;
 in vec2 vUv;
-out vec4 outColor;
+layout(location = 0) out vec4 outColor;
+layout(location = 1) out vec4 outFresh;
 void main() {
-  vec4 texel = texture(uTexture, vUv);
-  if (uFromLight == 1) {
-    float least = min(texel.r, min(texel.g, texel.b));
-    outColor = vec4(texel.rgb - least, 1.0 - least);
-  } else {
-    outColor = texel;
-  }
+  outColor = texture(uColor, vUv);
+  outFresh = vec4(texture(uFresh, vUv).xy * uAging, 0.0, outColor.a);
 }`;
 
-// A tile of ink, easing from an older drawing of it, and which stroke is on top.
-export const TILE_FRAGMENT = `#version 300 es
+export const WHOLE_VERTEX = `#version 300 es
+void main() {
+  gl_Position = vec4(float(gl_VertexID & 1) * 4.0 - 1.0, float(gl_VertexID >> 1) * 4.0 - 1.0, 0.0, 1.0);
+}`;
+
+/** One texture as it is, only where another has nothing yet. */
+export const BENEATH_FRAGMENT = `#version 300 es
 precision highp float;
-precision highp int;
-uniform sampler2D uTexture;
-uniform sampler2D uBefore;
-uniform highp sampler2D uDepth;
-uniform float uFresh;    // 1: only the new drawing
-uniform int uHasDepth;
-in vec2 vUv;
+precision highp sampler2D;
+uniform sampler2D uSource;
+uniform sampler2D uAbove;
+uniform int uHasAbove;
 out vec4 outColor;
 void main() {
-  vec4 texel = texture(uTexture, vUv);
-  outColor = uFresh < 1.0 ? mix(texture(uBefore, vUv), texel, uFresh) : texel;
-  // Rounded to a whole id, in case the two depth buffers store it differently.
-  gl_FragDepth = uHasDepth == 1
-    ? floor(texture(uDepth, vUv).r * ${2 ** 22}.0 + 0.5) * ${2 ** -22}
-    : 1.0;
+  ivec2 at = ivec2(gl_FragCoord.xy);
+  float above = uHasAbove == 1 ? texelFetch(uAbove, at, 0).a : 0.0;
+  outColor = texelFetch(uSource, at, 0) * (1.0 - above);
+}`;
+
+/** Shows ink as faded as it is by now. See fadeAt. */
+export const SHOW_FRAGMENT = `#version 300 es
+precision highp float;
+precision highp sampler2D;
+uniform sampler2D uColor;
+uniform sampler2D uFresh;
+uniform float uOpacity;
+uniform float uMinimum;
+uniform float uLinger;
+out vec4 outColor;
+void main() {
+  ivec2 at = ivec2(gl_FragCoord.xy);
+  vec4 color = texelFetch(uColor, at, 0);
+  if (color.a <= 0.0) discard;
+  vec2 fresh = texelFetch(uFresh, at, 0).xy / color.a;
+  float left = mix(fresh.x, fresh.y, uLinger);
+  outColor = color * min(1.0, uOpacity * (uMinimum + (1.0 - uMinimum) * left));
 }`;
 
 // Cursor icons: one point-sized sprite per moving trail, from an atlas.

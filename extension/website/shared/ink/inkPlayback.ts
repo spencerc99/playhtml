@@ -6,24 +6,24 @@ import type { TrailRenderer } from "../styles/trailRenderers";
 import { parseColor } from "../styles/trailRenderers";
 import type { RippleSettings } from "../components/ClickRipple";
 import { getRippleGeometry } from "../components/ClickRipple";
-import {
-  COMPLETED_OPACITY,
-  COMPLETION_FADE_MS,
-  RESTING_OPACITY,
-  strokeVariant,
-} from "../components/trailPrimitives";
+import { strokeVariant } from "../components/trailPrimitives";
 import { InkBacklog, type PastTrail } from "./inkBacklog";
 import type { InkCanvas, InkCursor, InkRipple } from "./InkCanvas";
 import { curvePointAt, type Point } from "./inkGeometry";
-import { DRY_MS } from "./inkTimeline";
 import { TrailLedger, type FinishedTrail } from "./trailLedger";
 
 /** A click further behind the playhead than this gets its ring already open,
  * and no sound. */
 const LATE_CLICK_MS = 1000;
+/** On joining a loop partway, trails done for longer than this are simply on the
+ * page already. */
+const LONG_DONE_MS = 6000;
 /** Trails brought onto a page already playing come in one by one over this
  * long. */
 const ARRIVE_OVER_MS = 6000;
+/** They are this much older than the page, so they come in as faint as ink gets
+ * rather than in the middle of what is happening. */
+const LONG_AGO_MS = 24 * 60 * 60 * 1000;
 /** About how many points smoothing turns each of a trail's points into. */
 const SMOOTHED_POINTS_PER_POINT = 2.5;
 
@@ -34,8 +34,6 @@ export interface InkPlaybackSettings extends RippleSettings {
 
 export interface InkPlaylist {
   loopMs: number;
-  /** Opacity ink keeps for good once dry. */
-  finishedOpacity?: number;
 }
 
 /** A trail drawing right now. */
@@ -105,15 +103,13 @@ export function inkRipple(
   );
   const outer = rings[rings.length - 1];
   return {
+    key: click.key,
     x: click.x,
     y: click.y,
     outerRadius: outer.ringTargetRadius,
     coreRadius: rings[0].ringTargetRadius,
     velocity: outer.ringTargetRadius / outer.ringDuration,
     color: parseColor(click.color) ?? [0, 0, 0],
-    opacity: settings.clickOpacity,
-    restingOpacity: settings.clickOpacity * RESTING_OPACITY,
-    fadeMs: COMPLETION_FADE_MS,
   };
 }
 
@@ -138,7 +134,6 @@ export class InkPlayback {
   readonly heads: TrailHead[] = [];
   readonly cursors: InkCursor[] = [];
   private trails: readonly TrailState[] = [];
-  private finishedOpacity = COMPLETED_OPACITY;
   private ledger = new TrailLedger([], 1);
   /** GPU stroke per trail; -1 until it is first drawn. */
   private slots = new Int32Array(0);
@@ -151,14 +146,16 @@ export class InkPlayback {
   private readonly arriving: InkBacklog;
   private loopedMs = 0;
   private showClicks = true;
+  /** Nothing has been drawn since the page was cleared. */
+  private bare = true;
 
   constructor(
     private readonly ink: InkCanvas,
     private renderer: TrailRenderer,
     private settings: InkPlaybackSettings,
   ) {
-    const onDone = ({ index }: PastTrail) => {
-      if (index >= 0) this.restClicks(index);
+    const onDone = ({ index, startsAt }: PastTrail) => {
+      if (index >= 0) this.restClicks(index, startsAt);
     };
     this.past = new InkBacklog(ink, onDone);
     this.arriving = new InkBacklog(ink, onDone, ARRIVE_OVER_MS);
@@ -172,10 +169,7 @@ export class InkPlayback {
    * whether the loop plays on from where it is, which it does when nothing
    * changed but trails added further along; otherwise it starts from the top.
    */
-  setTrails(
-    trails: readonly TrailState[],
-    { loopMs, finishedOpacity = COMPLETED_OPACITY }: InkPlaylist,
-  ): boolean {
+  setTrails(trails: readonly TrailState[], { loopMs }: InkPlaylist): boolean {
     const previous = this.trails;
     // A batch can bring back a trail the last one left finished on the page.
     // The finished one comes first in the list, and it is the one that matches.
@@ -225,7 +219,7 @@ export class InkPlayback {
     // ones that left stays.
     const startOver = moved >= surviving;
 
-    const { now } = this.ledger;
+    const { now, passStart } = this.ledger;
     const ledger = new TrailLedger(trails, loopMs);
     const slots = new Int32Array(trails.length).fill(-1);
     const inkedClicks = new Int32Array(trails.length);
@@ -238,6 +232,7 @@ export class InkPlayback {
       this.ink.clearRipples();
       this.past.clear();
       this.arriving.clear();
+      this.bare = true;
     } else {
       // What a trail had drawn so far stays, as if the pen was lifted there.
       if (!carryOn) {
@@ -249,7 +244,7 @@ export class InkPlayback {
       }
       previous.forEach((_, before) => {
         if (moves[before] < 0 && this.ledger.isLaid(before)) {
-          this.restClicks(before);
+          this.restClicks(before, this.latestStartOf(before));
         }
       });
     }
@@ -288,19 +283,22 @@ export class InkPlayback {
     );
     this.ink.reserve(points * SMOOTHED_POINTS_PER_POINT);
     this.trails = trails;
-    this.finishedOpacity = finishedOpacity;
     this.ledger = ledger;
     this.slots = slots;
     this.inkedClicks = inkedClicks;
     this.nextClick = nextClick;
-    this.applyOpacity();
     this.past.add([
       ...redone.map((index) => {
         const { startOffsetMs, durationMs } = trails[index];
         const again = startOffsetMs + durationMs <= drawnThisPass;
-        return this.pastTrail(index, startOffsetMs - (again ? 0 : loopMs));
+        return this.pastTrail(
+          index,
+          passStart + startOffsetMs - (again ? 0 : loopMs),
+        );
       }),
-      ...ended.map((index) => this.pastTrail(index)),
+      ...ended.map((index) =>
+        this.pastTrail(index, ledger.passStart + trails[index].startOffsetMs),
+      ),
     ]);
     if (!carryOn) this.loopedMs = 0;
     return carryOn;
@@ -325,20 +323,27 @@ export class InkPlayback {
       this.ink.clearRipples();
       this.trails.forEach((_, index) => {
         this.inkedClicks[index] = 0;
-        if (this.ledger.isLaid(index)) this.restClicks(index);
+        if (this.ledger.isLaid(index)) {
+          this.restClicks(index, this.latestStartOf(index));
+        }
       });
     }
   }
 
   /** Puts every trail on the page, as if the loop had already played: at once,
-   * or `gently`, fading in a few at a time. */
+   * or `gently`, a few at a time and as old ink. */
   showAll(gently = false): void {
     const missing = this.trails.flatMap((_, index) =>
       this.ledger.isLaid(index) ? [] : [index],
     );
     for (const index of missing) this.ledger.lay(index);
     const backlog = gently ? this.arriving : this.past;
-    backlog.add(missing.map((index) => this.pastTrail(index)));
+    const agoMs = gently ? LONG_AGO_MS : 0;
+    backlog.add(
+      missing.map((index) =>
+        this.pastTrail(index, this.latestStartOf(index) - agoMs),
+      ),
+    );
   }
 
   /** Works out this frame and hands its strokes, rings and cursors to the canvas. */
@@ -364,28 +369,26 @@ export class InkPlayback {
       }
     }
 
-    // On joining a loop partway, whatever is long done goes straight to ink.
     const isPast = ({ finishedAt }: FinishedTrail) =>
-      clockMs - finishedAt > DRY_MS;
-    const missed = new Set(finished.filter(isPast).map(({ index }) => index));
+      this.bare && clockMs - finishedAt > LONG_DONE_MS;
+    const missed = finished.filter(isPast);
+    const isMissed = new Set(missed.map(({ index }) => index));
     for (const index of started) {
       this.arriving.drop((trail) => trail.index === index);
-      if (!missed.has(index)) this.ink.beginStroke(this.slotFor(index));
+      if (!isMissed.has(index)) this.ink.beginStroke(this.slotFor(index));
     }
     this.past.add(
-      finished
-        .filter(isPast)
-        .map(({ index, startedAt }) => this.pastTrail(index, startedAt)),
+      missed.map(({ index, startedAt }) => this.pastTrail(index, startedAt)),
     );
-    for (const { index, finishedAt } of finished) {
-      if (missed.has(index)) continue;
+    for (const { index, startedAt, finishedAt } of finished) {
+      if (isMissed.has(index)) continue;
       const slot = this.slotFor(index);
       const { durationMs } = this.trails[index];
       this.ink.traceStroke(slot, 1, finishedAt, durationMs);
       this.ink.finishStroke(slot, finishedAt);
       if (showClicks && !wrapped)
         this.openClicks(index, loopedMs, now, onClick);
-      this.restClicks(index);
+      this.restClicks(index, startedAt);
     }
 
     this.heads.length = 0;
@@ -405,8 +408,8 @@ export class InkPlayback {
 
     this.past.run(clockMs);
     this.arriving.run(clockMs);
-    this.ink.holdInk(!this.past.isEmpty);
     this.ink.advanceInk(clockMs);
+    this.bare = false;
   }
 
   // --- Internals -------------------------------------------------------------
@@ -425,11 +428,17 @@ export class InkPlayback {
     );
   }
 
+  /** When a trail last began: in this pass of the loop, or else the one before. */
+  private latestStartOf(index: number): number {
+    const { startOffsetMs, durationMs } = this.trails[index];
+    const isDone = startOffsetMs + durationMs <= this.loopedMs;
+    return (
+      this.ledger.passStart + startOffsetMs - (isDone ? 0 : this.ledger.loopMs)
+    );
+  }
+
   /** A trail to put on the page as if it had been drawn from `startsAt`. */
-  private pastTrail(
-    index: number,
-    startsAt = this.trails[index].startOffsetMs,
-  ): PastTrail {
+  private pastTrail(index: number, startsAt: number): PastTrail {
     const state = this.trails[index];
     const past: PastTrail = {
       index,
@@ -443,15 +452,18 @@ export class InkPlayback {
   }
 
   private applyOpacity(): void {
-    const { trailOpacity } = this.settings;
-    this.ink.setOpacity(trailOpacity, trailOpacity * this.finishedOpacity);
+    this.ink.setOpacity(this.settings.trailOpacity * this.renderer.inkOpacity);
   }
 
-  private restClicks(index: number): void {
+  /** Leaves the rings of a trail that began at `startsAt` on the page. */
+  private restClicks(index: number, startsAt: number): void {
     if (!this.showClicks) return;
-    const { trail, clicksWithProgress } = this.trails[index];
+    const { trail, clicksWithProgress, durationMs } = this.trails[index];
     for (let i = this.inkedClicks[index]; i < clicksWithProgress.length; i++) {
-      this.ink.addRestedRipple(this.rippleFor(trail, i, index));
+      this.ink.addRestedRipple(
+        this.rippleFor(trail, i, index),
+        startsAt + clicksWithProgress[i].progress * durationMs,
+      );
     }
     this.inkedClicks[index] = clicksWithProgress.length;
   }
@@ -490,13 +502,16 @@ export class InkPlayback {
       if (clickedAt > loopedMs) return;
       this.nextClick[index]++;
       const ripple = this.rippleFor(trail, clickIndex, index);
-      const replay = clickIndex < this.inkedClicks[index];
-      if (!replay) this.inkedClicks[index] = clickIndex + 1;
+      const madeAt = this.ledger.passStart + clickedAt;
+      this.inkedClicks[index] = Math.max(
+        this.inkedClicks[index],
+        clickIndex + 1,
+      );
       if (loopedMs - clickedAt > LATE_CLICK_MS) {
-        if (!replay) this.ink.addRestedRipple(ripple);
+        this.ink.addRestedRipple(ripple, madeAt);
         continue;
       }
-      this.ink.addRipple(ripple, now, replay);
+      this.ink.addRipple(ripple, now, madeAt);
       onClick?.({ x: ripple.x, y: ripple.y, holdDuration: click.duration });
     }
   }
@@ -534,6 +549,7 @@ export class InkPlayback {
       rings: Math.max(1, this.settings.clickNumRings),
       ringDelayMs: this.settings.clickRingDelayMs,
       strokeWidth: this.settings.clickStrokeWidth,
+      opacity: this.settings.clickOpacity,
     });
   }
 }

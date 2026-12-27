@@ -23,7 +23,10 @@ export function parseColor(input: string): [number, number, number] | null {
   if (s.startsWith("#")) {
     let hex = s.slice(1);
     if (hex.length === 3 || hex.length === 4) {
-      hex = hex.split("").map((c) => c + c).join("");
+      hex = hex
+        .split("")
+        .map((c) => c + c)
+        .join("");
     }
     // #rrggbbaa: see-through person colors. Alpha doesn't affect the
     // background-distance or plate math, so only the RGB part is read.
@@ -155,6 +158,8 @@ export interface TrailRenderer {
   // Returns the color for click/hold ripples
   getClickColor(trailColor: string): string;
   // The same look as updatePath, as numbers for the GPU ink renderer.
+  /** How visible its ink is on the GPU, against the trail opacity setting. */
+  inkOpacity: number;
   getInkStyle(
     trailColor: string,
     strokeWidth: number,
@@ -179,7 +184,10 @@ interface AppliedAttributes {
   strokeWidth?: string;
 }
 
-const appliedAttributesByPath = new WeakMap<SVGPathElement, AppliedAttributes>();
+const appliedAttributesByPath = new WeakMap<
+  SVGPathElement,
+  AppliedAttributes
+>();
 
 function setPathAttribute(
   pathEl: SVGPathElement,
@@ -250,7 +258,14 @@ export const colorRenderer: TrailRenderer = {
   getStrokeSize(strokeWidth) {
     return strokeWidth;
   },
-  updatePath({ pathEl, haloEl, pathData, trailOpacity, strokeWidth, trailColor }) {
+  updatePath({
+    pathEl,
+    haloEl,
+    pathData,
+    trailOpacity,
+    strokeWidth,
+    trailColor,
+  }) {
     setPathAttribute(pathEl, "d", pathData);
     setPathAttribute(pathEl, "fill", trailColor);
     setPathAttribute(pathEl, "opacity", String(trailOpacity));
@@ -291,6 +306,7 @@ export const colorRenderer: TrailRenderer = {
   getClickColor(trailColor) {
     return trailColor;
   },
+  inkOpacity: 1,
   getInkStyle(trailColor, strokeWidth) {
     const distance = getDistanceFromBg(trailColor);
     const plateColor =
@@ -338,10 +354,11 @@ export const monochromeRenderer: TrailRenderer = {
   getClickColor() {
     return "#000";
   },
+  inkOpacity: 0.8,
   getInkStyle(_trailColor, _strokeWidth, fixedMonoStrokeWidth) {
     return {
       color: [0, 0, 0],
-      alpha: 0.8,
+      alpha: 1,
       width: fixedMonoStrokeWidth,
       plate: null,
       textured: true,

@@ -1,5 +1,5 @@
 // ABOUTME: WebGL2 renderer that keeps every trail on the page at a flat cost per frame.
-// ABOUTME: Ink that has dried is drawn once into map-style tiles; only fresh ink is drawn each frame.
+// ABOUTME: Ink is drawn once into map-style tiles that remember its age; only moving tips are drawn each frame.
 
 import {
   MAX_NEARBY_PX,
@@ -9,7 +9,14 @@ import {
   type InkPieces,
   type Point,
 } from "./inkGeometry";
-import { InkTimeline, MAX_TRAIT, TRAITS, type Touch } from "./inkTimeline";
+import { INK_FADE, SLOW, fadeAt, type InkFade } from "./inkFade";
+import {
+  InkTimeline,
+  MAX_TRAIT,
+  TRAITS,
+  type InkList,
+  type Touch,
+} from "./inkTimeline";
 import { RangeAllocator } from "./rangeAllocator";
 import {
   TILE_PX,
@@ -27,7 +34,6 @@ import {
 } from "./inkTiles";
 import {
   FLOATS_PER_RIPPLE,
-  MAX_WIDTH_SCALE,
   POINTS_WIDTH,
   SEGMENT_AT_TIP,
   SLOTS_PER_ROW,
@@ -36,14 +42,17 @@ import {
   WORDS_PER_SEGMENT,
 } from "./inkShaders";
 import {
-  createDepth,
+  INK_PIXEL_BYTES,
+  canKeepAge,
   createGpu,
+  createInkSurface,
   createSurface,
+  deleteInkSurface,
   deleteSurface,
   growPoints,
   type Gpu,
+  type InkSurface,
   type Program,
-  type Surface,
 } from "./inkGpu";
 import { CursorSprites, SPRITE_PX } from "./cursorSprites";
 
@@ -68,6 +77,8 @@ export interface InkTone {
 }
 
 export interface InkRipple {
+  /** Opening the same rings again puts them over their old ones. */
+  key: string;
   x: number;
   y: number;
   outerRadius: number;
@@ -75,16 +86,13 @@ export interface InkRipple {
   /** Ring growth in page px per ms. */
   velocity: number;
   color: Rgb;
-  opacity: number;
-  /** What the rings fade to over `fadeMs` once open, and stay at. */
-  restingOpacity: number;
-  fadeMs: number;
 }
 
 export interface RippleStyle {
   rings: number;
   ringDelayMs: number;
   strokeWidth: number;
+  opacity: number;
 }
 
 export interface InkCursor {
@@ -103,7 +111,7 @@ export interface InkFrame {
 
 export interface InkStats {
   strokes: number;
-  /** Strokes with ink still wet, drawn every frame. */
+  /** Strokes with a tip still drawn every frame. */
   moving: number;
   points: number;
   tiles: number;
@@ -132,40 +140,42 @@ interface Slot {
   style: InkStyle;
 }
 
-/** One drawing of a tile's ink. */
-interface InkLayer {
-  surface: Surface | null;
-  /** Which stroke is on top of each pixel. Only kept while on screen. */
-  depth: WebGLTexture | null;
-  /** How much of the ink is in here already. */
-  count: number;
-  /** Pieces drawn, and how many of them have been drawn again since. */
-  drawn: number;
-  stale: number;
-}
-
 interface Tile {
   id: TileId;
   area: Rect;
-  ink: InkLayer;
-  /** The drawing `ink` took over from, fading out. */
-  before: { layer: InkLayer; since: number } | null;
-  /** A clean drawing being made, to take over from `ink`. */
-  next: InkLayer | null;
-  ripples: Surface | null;
-  rippleCount: number;
+  ink: InkSurface | null;
+  /** How much of the ink is in here already, on top and underneath. */
+  inkCount: number;
+  underCount: number;
+  rings: InkSurface | null;
+  ringCount: number;
+  /** Time in seconds its surfaces keep ages against, and the rates they were
+   * kept at. See inkShaders. */
+  base: number;
+  rates: Rates;
   usedAt: number;
-  /** Last frame it was on screen. */
-  seenAt: number;
-  /** Drawn before the last change to all dry ink; shown until redrawn. */
+  /** Drawn before the last change to how all ink looks; shown until redrawn. */
   epoch: number;
+}
+
+/** Halvings per second, of ink that fades and ink that lingers. */
+type Rates = readonly [number, number];
+
+/** What is being drawn into: which part of the page, how big, and the time in
+ * seconds it keeps ages against. */
+interface Target {
+  area: Rect;
+  width: number;
+  height: number;
+  base: number;
+  rates: Rates;
 }
 
 interface LiveRipple extends InkRipple {
   startedAt: number;
   openAt: number;
-  /** Replays over a ring already on the page, fading as it reaches it. */
-  replay: boolean;
+  /** When it was made, on the clock ink ages by. */
+  madeAt: number;
 }
 
 const FLOATS_PER_SLOT = TEXELS_PER_SLOT * 4;
@@ -184,31 +194,25 @@ const SNAPSHOT_PX = 1024;
 /** Fresh ink joins the tiles this often. Each time redraws a bit of every tile
  * it crosses. */
 const INK_EVERY_MS = 120;
-/** A stroke drawn again goes on top, and its old ink below it is taken out by
- * drawing the tile afresh. It happens once this share of a tile is old, and
- * eases in, so neither shows. */
-const STALE_SHARE = 0.04;
-const MIN_STALE = 4;
-const REFRESH_FADE_MS = 1000;
 /** Extra reach around a stroke's points: ink wobble and antialiasing. */
 const REACH_PAD_PX = 2.5;
 /** Rings opening at once. Each covers a lot of pixels, so past this the oldest
  * go straight to where they end up. */
 const MAX_OPENING_RIPPLES = 400;
-/** Ink fainter than this is kept at 16 bits per channel. In 8 bits, thousands
- * of very faint strokes over each other round off to flat, wrong colors. */
-const FAINT_OPACITY = 0.12;
-
-const emptyLayer = (): InkLayer => ({
-  surface: null,
-  depth: null,
-  count: 0,
-  drawn: 0,
-  stale: 0,
-});
-
-const layersOf = ({ ink, before, next }: Tile): InkLayer[] =>
-  [ink, before?.layer, next].filter((layer) => layer != null);
+/** Once open, a click's rings ease to this share of their strength over
+ * RING_EASE_MS, and fade from there like all ink. They are large. */
+const RING_STRENGTH = 0.4;
+const RING_EASE_MS = 3000;
+/** Rings let go of their place in the list once this many were made again. */
+const MANY_GONE_RINGS = 1024;
+/** Radius of rings that were made again. */
+const GONE = -1;
+/** A tile brings its ages to the present once the newest ink would be stored
+ * as 2 to this power. Half floats end at 16. */
+const MAX_HALVINGS = 8;
+/** With nothing else going on, a frame is drawn once ink has faded by this much
+ * since the last: well below what a screen can show. */
+const FADE_STEP = 1 / 1000;
 
 function grown(array: Float32Array, length: number): Float32Array {
   if (array.length >= length) return array;
@@ -224,8 +228,7 @@ const toWord = (share: number): number =>
 const contextOptions = (allowSoftware: boolean): WebGLContextAttributes => ({
   alpha: true,
   antialias: false,
-  depth: true,
-  stencil: true,
+  depth: false,
   premultipliedAlpha: true,
   powerPreference: "high-performance",
   failIfMajorPerformanceCaveat: !allowSoftware,
@@ -240,7 +243,7 @@ export function canDrawInk(): boolean {
     const gl = document
       .createElement("canvas")
       .getContext("webgl2", contextOptions(false));
-    supported = Boolean(gl);
+    supported = gl !== null && canKeepAge(gl);
     gl?.getExtension("WEBGL_lose_context")?.loseContext();
   } catch {
     supported = false;
@@ -267,12 +270,15 @@ export class InkCanvas {
   private table: Float32Array = new Float32Array(TABLE_WIDTH * 4);
   private dirtyRows = new Set<number>();
 
-  private readonly timeline = new InkTimeline((index) =>
-    this.noteReplaced(index),
-  );
-  /** Opacity of wet ink, and what it keeps for good once dry. */
-  private freshOpacity = 1;
-  private lastingOpacity = 1;
+  private readonly timeline = new InkTimeline();
+  private fade: InkFade = INK_FADE;
+  private opacity = 1;
+  /** Milliseconds on the clock ink ages by, which stops when playback does. */
+  private inkNow = 0;
+  /** When the last ink or ring was put down, on that clock. */
+  private newestInk = -Infinity;
+  /** How faded that was when last shown. */
+  private shownFade = -1;
   private inkedAt = -Infinity;
   /** Everywhere there has been a stroke. */
   private inkArea: Rect | null = null;
@@ -282,21 +288,19 @@ export class InkCanvas {
     rings: 1,
     ringDelayMs: 0,
     strokeWidth: 1,
+    opacity: 1,
   };
   private restedRipples: Float32Array = new Float32Array(
     FLOATS_PER_RIPPLE * 64,
   );
   private restedRippleTotal = 0;
+  /** Where each click's rings are among them. */
+  private ringPlaces = new Map<string, number>();
   private liveRipples: LiveRipple[] = [];
 
   private tiles = new Map<string, Tile>();
-  private spareSurfaces: Surface[] = [];
-  private spareDepths: WebGLTexture[] = [];
-  /** A tile is easing from one drawing to the next, or waiting for one. */
-  private refreshing = false;
+  private spareSurfaces: InkSurface[] = [];
   private epoch = 0;
-  /** Some finished ink is too faint for 8-bit tiles. */
-  private faint = false;
   private frameNumber = 0;
   private budget = START_BUDGET;
   private bakedLastFrame = false;
@@ -307,11 +311,14 @@ export class InkCanvas {
 
   /** Segments collected for the next draw. */
   private segments = new Uint32Array(WORDS_PER_SEGMENT * 4096);
+  private segmentTimes = new Float32Array(this.segments.buffer);
   private segmentCount = 0;
 
   private sprites = new CursorSprites();
   private spriteData: Float32Array = new Float32Array(8 * 32);
+  /** Rings collected for the next draw. */
   private rippleData: Float32Array = new Float32Array(FLOATS_PER_RIPPLE * 32);
+  private rippleCount = 0;
 
   private cssWidth = 0;
   private cssHeight = 0;
@@ -364,7 +371,6 @@ export class InkCanvas {
     this.gpu = null;
     this.tiles.clear();
     this.spareSurfaces = [];
-    this.spareDepths = [];
   }
 
   /** Canvas size in CSS px, and device px per CSS px. */
@@ -401,15 +407,17 @@ export class InkCanvas {
     this.lastFrameKey = "";
   }
 
-  /** How visible ink is when fresh, and what it keeps once dry. The page keeps
-   * its old look until each tile is redrawn. */
-  setOpacity(fresh: number, lasting: number): void {
-    if (fresh === this.freshOpacity && lasting === this.lastingOpacity) return;
-    if (lasting !== this.lastingOpacity) this.epoch++;
-    this.freshOpacity = fresh;
-    this.lastingOpacity = lasting;
-    this.timeline.setLasting(fresh > 0 ? Math.min(1, lasting / fresh) : 1);
-    this.noteFaintInk(lasting);
+  /** How visible ink is when fresh. */
+  setOpacity(opacity: number): void {
+    this.opacity = opacity;
+    this.lastFrameKey = "";
+  }
+
+  /** How ink fades. A change shows at once, except to the half-life, which each
+   * tile takes on as it is redrawn. */
+  setFade(fade: InkFade): void {
+    if (fade.halfLifeMs !== this.fade.halfLifeMs) this.epoch++;
+    this.fade = fade;
     this.lastFrameKey = "";
   }
 
@@ -472,7 +480,7 @@ export class InkCanvas {
   /** Draws a stroke again from its beginning, over whatever is there. */
   beginStroke(slot: number): void {
     this.timeline.begin(slot);
-    this.setDryEnd(slot, 1);
+    this.setInkEnd(slot, 1);
   }
 
   /** Moves the tip of a stroke along to `progress`, where it was at `now`. */
@@ -482,41 +490,39 @@ export class InkCanvas {
     now: number,
     durationMs: number,
     touch?: Touch,
-    arriving?: boolean,
   ): void {
-    this.timeline.trace(slot, progress, now, durationMs, touch, arriving);
+    this.timeline.trace(slot, progress, now, durationMs, touch);
   }
 
   /** The stroke ends where its tip is. */
   finishStroke(slot: number, now: number): void {
     this.timeline.finish(slot, now);
-    this.setDryEnd(slot, this.timeline.tipOf(slot).progress);
+    this.setInkEnd(slot, this.timeline.tipOf(slot).progress);
   }
 
   piecesOf(slot: number): InkPieces | null {
     return this.slots[slot]?.pieces ?? null;
   }
 
-  /** Puts a piece of a stroke on the page, dry, over the ink already there. */
-  layPiece(slot: number, piece: number): void {
-    this.timeline.lay(slot, piece);
+  /** Puts a piece drawn long ago on the page, under everything there. */
+  layUnder(slot: number, piece: number, from: number, to: number): void {
+    this.timeline.layUnder(slot, piece, from, to);
+    this.newestInk = Math.max(this.newestInk, to);
   }
 
-  /** While older ink is still being laid, keeps newer ink waiting on top. */
-  holdInk(holding: boolean): void {
-    this.timeline.holding = holding;
-  }
-
-  /** Takes in what was traced since the last frame, and dries what is due.
-   * `now` is on the same clock as the tracing. */
+  /** Takes in what was traced since the last frame. `now` is on the same clock
+   * as the tracing, and is what ink ages by. */
   advanceInk(now: number): void {
     const due = now - this.inkedAt >= INK_EVERY_MS || now < this.inkedAt;
     if (due) this.inkedAt = now;
+    this.inkNow = now;
     this.timeline.advance(now, due);
+    if (this.timeline.wet.length > 0) this.newestInk = now;
     const left = due ? this.timeline.compact() : null;
     if (!left) return;
     for (const tile of this.tiles.values()) {
-      for (const layer of layersOf(tile)) layer.count = left(layer.count);
+      tile.inkCount = left.ink(tile.inkCount);
+      tile.underCount = left.under(tile.underCount);
     }
   }
 
@@ -561,33 +567,47 @@ export class InkCanvas {
     if (
       now.rings === style.rings &&
       now.ringDelayMs === style.ringDelayMs &&
-      now.strokeWidth === style.strokeWidth
+      now.strokeWidth === style.strokeWidth &&
+      now.opacity === style.opacity
     ) {
       return;
     }
     this.rippleStyle = style;
-    if (this.restedRippleTotal > 0) this.dropTiles();
+    if (this.restedRippleTotal > 0) this.epoch++;
+    this.lastFrameKey = "";
   }
 
-  /** Opens a click's rings now. With `replay` they fade into rings already there. */
-  addRipple(ripple: InkRipple, now: number, replay = false): void {
+  /** Opens a click's rings, made at `madeAt` on the clock ink ages by. */
+  addRipple(ripple: InkRipple, now: number, madeAt: number): void {
     const opening = Math.max(1, ripple.outerRadius / ripple.velocity);
     const { rings, ringDelayMs } = this.rippleStyle;
     this.liveRipples.push({
       ...ripple,
       startedAt: now,
       openAt: now + Math.max(0, rings - 1) * ringDelayMs + opening,
-      replay,
+      madeAt,
     });
     if (this.liveRipples.length > MAX_OPENING_RIPPLES) {
       const oldest = this.liveRipples.shift()!;
-      if (!oldest.replay) this.addRestedRipple(oldest);
+      this.addRestedRipple(oldest, oldest.madeAt);
     }
   }
 
   /** Puts a click's rings on the page fully open. */
-  addRestedRipple(ripple: InkRipple): void {
+  addRestedRipple(ripple: InkRipple, madeAt: number): void {
+    this.newestInk = Math.max(this.newestInk, madeAt);
+    const before = this.ringPlaces.get(ripple.key);
+    if (before !== undefined) {
+      this.restedRipples[before * FLOATS_PER_RIPPLE + 2] = GONE;
+    }
+    if (
+      this.restedRippleTotal > this.ringPlaces.size * 2 &&
+      this.restedRippleTotal - this.ringPlaces.size > MANY_GONE_RINGS
+    ) {
+      this.closeRingGaps();
+    }
     const index = this.restedRippleTotal++;
+    this.ringPlaces.set(ripple.key, index);
     this.restedRipples = grown(
       this.restedRipples,
       this.restedRippleTotal * FLOATS_PER_RIPPLE,
@@ -597,13 +617,14 @@ export class InkCanvas {
       index,
       ripple,
       1e9,
-      ripple.restingOpacity,
-      false,
+      RING_STRENGTH,
+      madeAt / 1000,
     );
   }
 
   clearRipples(): void {
     this.liveRipples = [];
+    this.ringPlaces.clear();
     if (this.restedRippleTotal === 0) return;
     this.restedRippleTotal = 0;
     this.dropTiles();
@@ -623,71 +644,63 @@ export class InkCanvas {
     const view = this.alignedView(frame.view, scale, level);
     const cursors = frame.cursors ?? [];
 
-    // Nothing moved and nothing is waiting: the last frame still stands.
-    const { wet, inkCount } = this.timeline;
+    // Nothing moved, and nothing has faded enough to see: the last frame still
+    // stands.
+    const { wet, ink, under } = this.timeline;
     const idle =
-      wet.length === 0 &&
-      !this.refreshing &&
-      this.liveRipples.length === 0 &&
-      cursors.length === 0;
+      wet.length === 0 && this.liveRipples.length === 0 && cursors.length === 0;
     const frameKey = idle
-      ? `${view.x},${view.y},${view.w},${view.h}|${inkCount}|${this.restedRippleTotal}|${this.tiles.size}`
+      ? `${view.x},${view.y},${view.w},${view.h}|${ink.count}|${under.count}|${this.restedRippleTotal}|${this.tiles.size}`
       : "";
-    if (idle && frameKey === this.lastFrameKey) return;
+    const fade = fadeAt(this.inkNow - this.newestInk, this.fade);
+    if (
+      idle &&
+      frameKey === this.lastFrameKey &&
+      Math.abs(fade - this.shownFade) < FADE_STEP
+    ) {
+      return;
+    }
 
     this.writeTips();
     this.uploadPoints(gpu);
     this.uploadTable(gpu);
 
     const visible = tilesCovering(view, level, this.pixelRatio);
-    const spent = this.bakeTiles(gpu, view, visible, level, now);
+    const spent = this.bakeTiles(gpu, view, visible, level);
 
-    this.drawLight(gpu, view, visible, now);
     const { gl } = gpu;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
-    gl.disable(gl.SCISSOR_TEST);
-    gl.depthMask(true);
-    gl.clearColor(0, 0, 0, 0);
-    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    if (gpu.light && this.hasRipples()) {
-      this.copyTexture(gpu, gpu.light.texture, view, view, view, true);
+    const { width, height } = this.canvas;
+    if (gpu.screen?.width !== width || gpu.screen.height !== height) {
+      if (gpu.screen) deleteInkSurface(gpu, gpu.screen);
+      gpu.screen = createInkSurface(gpu, width, height);
     }
-    this.copyInkTiles(gpu, view, visible, now);
-    this.drawWet(gpu, view, this.canvas.width, this.canvas.height);
+    gl.disable(gl.SCISSOR_TEST);
+    clearSurface(gl, null, width, height);
+    this.drawPage(gpu, gpu.screen, null, view, now, {
+      rings: (target) => this.copyTiles(gpu, target, visible, "rings"),
+      ink: (target) => this.copyTiles(gpu, target, visible, "ink"),
+    });
     this.drawCursors(gpu, view, scale, cursors);
 
     this.shownCursors = cursors;
     this.shownAt = now;
+    this.shownFade = fade;
     this.bakedLastFrame = spent > 0;
     this.lastFrameKey = spent > 0 ? "" : frameKey;
     this.evictTiles(visible.length);
-  }
-
-  /** Whether another frame would change anything on its own. */
-  get isSettled(): boolean {
-    return (
-      this.timeline.wet.length === 0 &&
-      this.liveRipples.length === 0 &&
-      this.lastFrameKey !== ""
-    );
   }
 
   get stats(): InkStats {
     const tiles = [...this.tiles.values()];
     const surfaces = [
       ...this.spareSurfaces,
-      ...tiles.flatMap((tile) => [
-        tile.ripples,
-        ...layersOf(tile).map(({ surface }) => surface),
-      ]),
+      ...tiles.flatMap(({ ink, rings }) => [ink, rings]),
+      this.gpu?.screen,
+      this.gpu?.scratch,
     ];
-    const depths = tiles.flatMap(layersOf).filter(({ depth }) => depth).length;
-    const tileBytes = surfaces.reduce(
+    const inkBytes = surfaces.reduce(
       (sum, surface) =>
-        surface ? sum + TILE_PX * TILE_PX * (surface.precise ? 8 : 4) : sum,
+        surface ? sum + surface.width * surface.height * INK_PIXEL_BYTES : sum,
       0,
     );
     const geometryBytes = (this.gpu?.pointRows ?? 0) * POINTS_WIDTH * 16;
@@ -697,11 +710,7 @@ export class InkCanvas {
       points: this.allocator.extent,
       tiles: this.tiles.size,
       tilesDrawn: this.tilesDrawnTotal,
-      megabytes:
-        (tileBytes +
-          (depths + this.spareDepths.length) * TILE_PX * TILE_PX * 4 +
-          geometryBytes) /
-        1e6,
+      megabytes: (inkBytes + geometryBytes) / 1e6,
     };
   }
   private tilesDrawnTotal = 0;
@@ -722,29 +731,8 @@ export class InkCanvas {
     this.uploadPoints(gpu);
     this.uploadTable(gpu);
 
-    const size = { width: SNAPSHOT_PX, height: SNAPSHOT_PX };
-    const precise = this.faint && gpu.canBePrecise;
-    const color = createSurface(gpu, { ...size, smooth: false, precise });
-    // Pixels can only be read back as bytes from a surface made of bytes.
-    const bytes = precise
-      ? createSurface(gpu, { ...size, smooth: false })
-      : color;
-    const light = createSurface(gpu, { ...size, smooth: false, precise });
-    const depth = gl.createRenderbuffer()!;
-    gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
-    gl.renderbufferStorage(
-      gl.RENDERBUFFER,
-      gl.DEPTH24_STENCIL8,
-      SNAPSHOT_PX,
-      SNAPSHOT_PX,
-    );
-    gl.bindFramebuffer(gl.FRAMEBUFFER, color.framebuffer);
-    gl.framebufferRenderbuffer(
-      gl.FRAMEBUFFER,
-      gl.DEPTH_STENCIL_ATTACHMENT,
-      gl.RENDERBUFFER,
-      depth,
-    );
+    const surface = createInkSurface(gpu, SNAPSHOT_PX, SNAPSHOT_PX);
+    const shown = createSurface(gpu, SNAPSHOT_PX, SNAPSHOT_PX);
     const pagePerPx = view.w / width;
     const pixels = new Uint8Array(SNAPSHOT_PX * SNAPSHOT_PX * 4);
     for (let top = 0; top < height; top += SNAPSHOT_PX) {
@@ -755,36 +743,18 @@ export class InkCanvas {
           w: SNAPSHOT_PX * pagePerPx,
           h: SNAPSHOT_PX * pagePerPx,
         };
-        gl.viewport(0, 0, SNAPSHOT_PX, SNAPSHOT_PX);
-        gl.bindFramebuffer(gl.FRAMEBUFFER, light.framebuffer);
-        gl.clearColor(1, 1, 1, 1);
-        gl.clear(gl.COLOR_BUFFER_BIT);
-        this.drawRestedRipples(
-          gpu,
-          area,
-          SNAPSHOT_PX,
-          0,
-          this.restedRippleTotal,
-        );
-        this.drawLiveRipples(gpu, area, SNAPSHOT_PX, this.shownAt);
-        gl.bindFramebuffer(gl.FRAMEBUFFER, color.framebuffer);
-        gl.clearColor(0, 0, 0, 0);
-        gl.depthMask(true);
-        gl.clear(
-          gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT,
-        );
-        gl.enable(gl.BLEND);
-        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-        this.copyTexture(gpu, light.texture, area, area, area, true);
-        this.collectInk(area, 0);
-        this.drawSegments(gpu, area, SNAPSHOT_PX, SNAPSHOT_PX);
-        this.drawWet(gpu, area, SNAPSHOT_PX, SNAPSHOT_PX);
+        clearSurface(gl, shown.framebuffer, SNAPSHOT_PX, SNAPSHOT_PX);
+        this.drawPage(gpu, surface, shown.framebuffer, area, this.shownAt, {
+          rings: (target) => {
+            this.collectRipples(area, 0, this.restedRippleTotal);
+            this.drawRipples(gpu, target);
+          },
+          ink: (target) => {
+            this.collectAllInk(area);
+            this.drawSegments(gpu, target);
+          },
+        });
         this.drawCursors(gpu, area, 1 / pagePerPx, this.shownCursors);
-        if (bytes !== color) {
-          gl.bindFramebuffer(gl.FRAMEBUFFER, bytes.framebuffer);
-          gl.clear(gl.COLOR_BUFFER_BIT);
-          this.copyTexture(gpu, color.texture, area, area, area, false);
-        }
         gl.readPixels(
           0,
           0,
@@ -797,13 +767,61 @@ export class InkCanvas {
         ctx.putImageData(toImageData(pixels, SNAPSHOT_PX), left, top);
       }
     }
-    deleteSurface(gpu, color);
-    if (bytes !== color) deleteSurface(gpu, bytes);
-    deleteSurface(gpu, light);
-    gl.deleteRenderbuffer(depth);
+    deleteInkSurface(gpu, surface);
+    deleteSurface(gpu, shown);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     this.lastFrameKey = "";
     return picture;
+  }
+
+  /** Draws the rings, then the trails over them, each as faded as it is by now.
+   * `paint` puts what has come to rest onto `surface`. */
+  private drawPage(
+    gpu: Gpu,
+    surface: InkSurface,
+    onto: WebGLFramebuffer | null,
+    view: Rect,
+    now: number,
+    paint: Record<"rings" | "ink", (target: Target) => void>,
+  ): void {
+    const { gl } = gpu;
+    const { width, height, framebuffer } = surface;
+    const base = this.inkNow / 1000;
+    const target = { area: view, width, height, base, rates: this.rates };
+    if (this.restedRippleTotal > 0 || this.liveRipples.length > 0) {
+      clearSurface(gl, framebuffer, width, height);
+      paint.rings(target);
+      this.collectLiveRipples(now);
+      this.drawRipples(gpu, target);
+      this.show(gpu, surface, onto, this.rippleStyle.opacity);
+    }
+    clearSurface(gl, framebuffer, width, height);
+    paint.ink(target);
+    this.drawWet(gpu, target);
+    this.show(gpu, surface, onto, this.opacity);
+  }
+
+  private show(
+    gpu: Gpu,
+    surface: InkSurface,
+    onto: WebGLFramebuffer | null,
+    opacity: number,
+  ): void {
+    const { gl, show } = gpu;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, onto);
+    gl.useProgram(show.program);
+    gl.bindVertexArray(gpu.emptyVao);
+    bindInk(gl, show, surface);
+    gl.uniform1f(show.uniform("uOpacity"), opacity);
+    gl.uniform1f(show.uniform("uMinimum"), this.fade.minimum);
+    gl.uniform1f(show.uniform("uLinger"), this.fade.linger);
+    drawOver(gl);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  private get rates(): Rates {
+    const rate = 1000 / this.fade.halfLifeMs;
+    return [rate, rate / SLOW];
   }
 
   // --- Geometry --------------------------------------------------------------
@@ -851,7 +869,7 @@ export class InkCanvas {
     this.inkArea = union(this.inkArea, strokeBounds(pieces, 0));
     this.maxReach = Math.max(this.maxReach, reachOf(style));
     this.table.set([first, geometry.count], slot * FLOATS_PER_SLOT);
-    this.setDryEnd(slot, 1);
+    this.setInkEnd(slot, 1);
     this.writeStyle(slot, style);
   }
 
@@ -869,8 +887,8 @@ export class InkCanvas {
     this.markSlotDirty(slot);
   }
 
-  /** Where dry ink of this stroke ends, for one that stopped partway. */
-  private setDryEnd(slot: number, progress: number): void {
+  /** Where ink of this stroke ends, for one that stopped partway. */
+  private setInkEnd(slot: number, progress: number): void {
     const at = slot * FLOATS_PER_SLOT + 13;
     if (this.table[at] === progress) return;
     this.table[at] = progress;
@@ -896,10 +914,14 @@ export class InkCanvas {
     const limit = this.options.maxPoints ?? DEFAULT_MAX_POINTS;
     if (this.allocator.extent + points <= limit) return;
     const { timeline } = this;
+    const { ink, under } = timeline;
     const wet = new Set(timeline.wet.map(({ slot }) => slot));
     let freed = 0;
-    for (let i = 0; i < timeline.inkCount && freed < limit / 20; i++) {
-      const slot = timeline.slots[i];
+    for (let i = 0; i < under.count + ink.count && freed < limit / 20; i++) {
+      const slot =
+        i < under.count
+          ? under.slots[under.count - 1 - i]
+          : ink.slots[i - under.count];
       const stroke = slot >= 0 && !wet.has(slot) ? this.slots[slot] : null;
       if (!stroke) continue;
       freed += stroke.capacity;
@@ -1002,65 +1024,71 @@ export class InkCanvas {
   private addPiece(
     stroke: Slot,
     piece: number,
-    opacityStart: number,
-    opacityEnd: number,
+    from: number,
+    to: number,
+    strengthStart: number,
+    strengthEnd: number,
     widthStart: number,
     widthEnd: number,
     flags: number,
   ): void {
     const { firsts } = stroke.pieces;
-    const from = firsts[piece];
-    const count = firsts[piece + 1] - from;
+    const firstSegment = firsts[piece];
+    const count = firsts[piece + 1] - firstSegment;
     const needed = (this.segmentCount + count) * WORDS_PER_SEGMENT;
     if (this.segments.length < needed) {
       const next = new Uint32Array(Math.max(needed, this.segments.length * 2));
       next.set(this.segments);
       this.segments = next;
+      this.segmentTimes = new Float32Array(next.buffer);
     }
     // Runs for every wet segment on every frame.
-    const { segments } = this;
-    const first = stroke.first + from;
-    let opacity = toWord(opacityStart);
-    let width = toWord(widthStart / MAX_WIDTH_SCALE);
+    const { segments, segmentTimes } = this;
+    const first = stroke.first + firstSegment;
+    let strength = toWord(strengthStart / MAX_TRAIT);
+    let width = toWord(widthStart / MAX_TRAIT);
+    let time = from;
     let word = this.segmentCount * WORDS_PER_SEGMENT;
     for (let i = 0; i < count; i++) {
       const share = (i + 1) / count;
-      const nextOpacity = toWord(
-        opacityStart + (opacityEnd - opacityStart) * share,
+      const nextStrength = toWord(
+        (strengthStart + (strengthEnd - strengthStart) * share) / MAX_TRAIT,
       );
       const nextWidth = toWord(
-        (widthStart + (widthEnd - widthStart) * share) / MAX_WIDTH_SCALE,
+        (widthStart + (widthEnd - widthStart) * share) / MAX_TRAIT,
       );
+      const nextTime = from + (to - from) * share;
       segments[word] = (first + i) | flags;
-      segments[word + 1] = opacity | (nextOpacity << 16);
+      segments[word + 1] = strength | (nextStrength << 16);
       segments[word + 2] = width | (nextWidth << 16);
+      segmentTimes[word + 3] = time;
+      segmentTimes[word + 4] = nextTime;
       word += WORDS_PER_SEGMENT;
-      opacity = nextOpacity;
+      strength = nextStrength;
       width = nextWidth;
+      time = nextTime;
     }
     this.segmentCount += count;
   }
 
-  /** Collects the dry ink touching `area`, in the order it was drawn, until
-   * there are `most` segments. Returns the place it got to and how many pieces
-   * it took. */
+  /** Collects ink touching `area`, up from the bottom: pieces `from` up to `to`
+   * of the list, or the other way around where each lies under the last. */
   private collectInk(
+    list: InkList,
     area: Rect,
     from: number,
-    most = Infinity,
-  ): { to: number; pieces: number } {
-    this.segmentCount = 0;
-    const { bounds, slots, pieces, traits, inkCount } = this.timeline;
+    to: number,
+    topFirst: boolean,
+  ): void {
+    const { bounds, slots, pieces, times, traits } = list;
     const reach = this.maxReach;
     const left = area.x - reach;
     const top = area.y - reach;
     const right = area.x + area.w + reach;
     const bottom = area.y + area.h + reach;
-    const strength = (MAX_TRAIT / 0xffff) * this.lastingOpacity;
-    const width = MAX_TRAIT / 0xffff;
-    let taken = 0;
-    let i = from;
-    for (; i < inkCount && this.segmentCount < most; i++) {
+    const unit = MAX_TRAIT / 0xffff;
+    for (let step = from; step < to; step++) {
+      const i = topFirst ? to - 1 - (step - from) : step;
       const at = i * 4;
       if (
         bounds[at] > right ||
@@ -1077,124 +1105,88 @@ export class InkCanvas {
       this.addPiece(
         stroke,
         pieces[i],
-        traits[trait] * strength,
-        traits[trait + 2] * strength,
-        traits[trait + 1] * width,
-        traits[trait + 3] * width,
+        times[i * 2],
+        times[i * 2 + 1],
+        traits[trait] * unit,
+        traits[trait + 2] * unit,
+        traits[trait + 1] * unit,
+        traits[trait + 3] * unit,
         0,
       );
-      taken++;
     }
-    return { to: i, pieces: taken };
   }
 
-  /**
-   * Draws the collected segments into the bound framebuffer. Over a stroke's
-   * own ink they add nothing; `overOwn` draws only there, and only what the
-   * ink doesn't already show, using the segments drawn just before.
-   */
-  private drawSegments(
-    gpu: Gpu,
-    view: Rect,
-    widthPx: number,
-    heightPx: number,
-    { overOwn = false } = {},
-  ): void {
+  private collectAllInk(area: Rect): void {
+    const { ink, under } = this.timeline;
+    this.segmentCount = 0;
+    this.collectInk(under, area, 0, under.count, true);
+    this.collectInk(ink, area, 0, ink.count, false);
+  }
+
+  /** Draws the collected segments over what is in the bound framebuffer. */
+  private drawSegments(gpu: Gpu, target: Target): void {
     if (this.segmentCount === 0) return;
     const { gl, stroke } = gpu;
     gl.useProgram(stroke.program);
     gl.bindVertexArray(gpu.segmentVao);
-    if (!overOwn) {
-      gl.bindBuffer(gl.ARRAY_BUFFER, gpu.segmentBuffer);
-      gl.bufferData(
-        gl.ARRAY_BUFFER,
-        this.segments,
-        gl.STREAM_DRAW,
-        0,
-        this.segmentCount * WORDS_PER_SEGMENT,
-      );
-    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, gpu.segmentBuffer);
+    gl.bufferData(
+      gl.ARRAY_BUFFER,
+      this.segments,
+      gl.STREAM_DRAW,
+      0,
+      this.segmentCount * WORDS_PER_SEGMENT,
+    );
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, gpu.points);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, gpu.table);
     gl.uniform1i(stroke.uniform("uPoints"), 0);
     gl.uniform1i(stroke.uniform("uTable"), 1);
-    gl.uniform4f(stroke.uniform("uView"), view.x, view.y, view.w, view.h);
-    gl.uniform1f(stroke.uniform("uPx"), view.w / widthPx);
-    gl.uniform1f(stroke.uniform("uHeight"), heightPx);
-    // Where a stroke covers its own rim, painting again comes out a little too
-    // dark and leaving it a little too pale. They are equally far off here.
-    gl.uniform1f(stroke.uniform("uWhole"), 1 / (2 - this.lastingOpacity));
-    gl.uniform1f(stroke.uniform("uUnder"), overOwn ? this.lastingOpacity : 0);
-    gl.enable(gl.DEPTH_TEST);
-    gl.depthFunc(overOwn ? gl.EQUAL : gl.NOTEQUAL);
-    gl.depthMask(!overOwn);
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    aimAt(gl, stroke, target);
+    gl.uniform1f(stroke.uniform("uHeight"), target.height);
+    drawOver(gl);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.segmentCount);
-    gl.depthMask(true);
-    gl.disable(gl.DEPTH_TEST);
   }
 
-  private drawWet(
-    gpu: Gpu,
-    view: Rect,
-    widthPx: number,
-    heightPx: number,
-  ): void {
+  private drawWet(gpu: Gpu, target: Target): void {
     this.segmentCount = 0;
-    const { timeline, freshOpacity } = this;
+    const { timeline } = this;
     for (const wet of timeline.wet) {
       const stroke = this.slots[wet.slot];
       if (!stroke) continue;
-      const [start, end] = timeline.opacityOf(wet);
       this.addPiece(
         stroke,
         wet.piece,
-        start * freshOpacity,
-        end * freshOpacity,
+        wet.from / 1000,
+        wet.to / 1000,
+        wet.start.strength,
+        wet.end.strength,
         wet.start.width,
         wet.end.width,
         timeline.isLatestPass(wet) ? SEGMENT_AT_TIP : 0,
       );
     }
-    const { gl } = gpu;
-    gl.enable(gl.STENCIL_TEST);
-    gl.stencilFunc(gl.ALWAYS, 1, 0xff);
-    gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE);
-    this.drawSegments(gpu, view, widthPx, heightPx);
-    if (this.lastingOpacity < freshOpacity) {
-      // Only where no other wet ink landed: there, what is on top is what this
-      // stroke ran over.
-      gl.stencilFunc(gl.EQUAL, 0, 0xff);
-      gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
-      this.drawSegments(gpu, view, widthPx, heightPx, { overOwn: true });
-    }
-    gl.disable(gl.STENCIL_TEST);
+    this.drawSegments(gpu, target);
   }
 
   // --- Tiles -----------------------------------------------------------------
 
   /** Brings the tiles this view needs up to date, spending at most the frame's
-   * budget on new ones. Returns the vertices spent. */
+   * budget on new ones. Returns what it spent. */
   private bakeTiles(
     gpu: Gpu,
     view: Rect,
     visible: TileId[],
     level: number,
-    now: number,
   ): number {
     let spent = 0;
-    this.refreshing = false;
-    if (this.timeline.inkCount === 0 && this.restedRippleTotal === 0) {
-      return spent;
-    }
+    const { ink, under } = this.timeline;
+    if (ink.count + under.count + this.restedRippleTotal === 0) return spent;
 
     const missing: TileId[] = [];
     for (const id of visible) {
       const tile = this.tiles.get(tileKey(id));
-      if (tile) tile.seenAt = this.frameNumber;
       if (tile?.epoch === this.epoch) spent += this.updateTile(gpu, tile);
       else missing.push(id);
     }
@@ -1202,7 +1194,6 @@ export class InkCanvas {
     for (const id of missing) {
       if (baked > 0 && spent >= this.budget) break;
       const tile = this.addTile(id);
-      tile.seenAt = this.frameNumber;
       spent += this.updateTile(gpu, tile);
       baked++;
     }
@@ -1213,7 +1204,6 @@ export class InkCanvas {
       }
     }
     if (baked < missing.length) return spent;
-    spent += this.refreshTiles(gpu, visible, now, this.budget / 4);
 
     // Time left over goes to what the view may need next: the whole canvas at
     // low detail, then the area just outside the view.
@@ -1251,12 +1241,12 @@ export class InkCanvas {
   }
 
   private isCurrent(tile: Tile): boolean {
+    const { ink, under } = this.timeline;
     return (
       tile.epoch === this.epoch &&
-      layersOf(tile).every(
-        (layer) => layer === tile.next || layer.count >= this.timeline.inkCount,
-      ) &&
-      tile.rippleCount >= this.restedRippleTotal
+      tile.inkCount >= ink.count &&
+      tile.underCount >= under.count &&
+      tile.ringCount >= this.restedRippleTotal
     );
   }
 
@@ -1268,149 +1258,91 @@ export class InkCanvas {
     const tile: Tile = {
       id,
       area: tileTextureRect(id, this.pixelRatio),
-      ink: emptyLayer(),
-      before: null,
-      next: null,
-      ripples: null,
-      rippleCount: 0,
+      ink: null,
+      inkCount: 0,
+      underCount: 0,
+      rings: null,
+      ringCount: 0,
+      base: this.inkNow / 1000,
+      rates: this.rates,
       usedAt: this.frameNumber,
-      seenAt: 0,
       epoch: this.epoch,
     };
     this.tiles.set(key, tile);
     return tile;
   }
 
-  /** Draws into a tile whatever dried since it was last drawn. */
+  /** Draws into a tile whatever came to rest since it was last drawn. */
   private updateTile(gpu: Gpu, tile: Tile): number {
     tile.usedAt = this.frameNumber;
     if (this.isCurrent(tile)) return 0;
     const { gl } = gpu;
+    const { area } = tile;
+    const { ink, under } = this.timeline;
+    this.bringUpToDate(gpu, tile);
+    const target = { ...tile, width: TILE_PX, height: TILE_PX };
     let cost = 0;
-    cost += this.updateLayer(gpu, tile.area, tile.ink);
-    if (tile.before) {
-      cost += this.updateLayer(gpu, tile.area, tile.before.layer);
-    }
-    if (tile.rippleCount < this.restedRippleTotal) {
-      const from = tile.rippleCount;
-      tile.rippleCount = this.restedRippleTotal;
-      if (this.collectRipples(tile.area, from, this.restedRippleTotal) > 0) {
-        if (!tile.ripples) {
-          tile.ripples = this.takeSurface(gpu);
-          gl.bindFramebuffer(gl.FRAMEBUFFER, tile.ripples.framebuffer);
-          gl.clearColor(1, 1, 1, 1);
-          gl.clear(gl.COLOR_BUFFER_BIT);
-        }
-        gl.bindFramebuffer(gl.FRAMEBUFFER, tile.ripples.framebuffer);
-        gl.viewport(0, 0, TILE_PX, TILE_PX);
-        this.drawRestedRipples(
-          gpu,
-          tile.area,
-          TILE_PX,
-          from,
-          this.restedRippleTotal,
-        );
-        cost += TILE_COST;
-      }
-    }
-    return cost;
-  }
+    /** Draws into one of the tile's surfaces. */
+    const draw = (kind: "ink" | "rings", count: number, paint: () => void) => {
+      if (count === 0) return;
+      const isNew = !tile[kind];
+      const surface = (tile[kind] ??= this.takeSurface(gpu));
+      if (isNew) clearSurface(gl, surface.framebuffer, TILE_PX, TILE_PX);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, surface.framebuffer);
+      gl.viewport(0, 0, TILE_PX, TILE_PX);
+      paint();
+      cost += TILE_COST + count;
+      this.tilesDrawnTotal++;
+    };
+    const drawInk = () => this.drawSegments(gpu, target);
 
-  /** Brings one drawing of a tile up to date, or `most` segments closer. */
-  private updateLayer(
-    gpu: Gpu,
-    area: Rect,
-    layer: InkLayer,
-    most?: number,
-  ): number {
-    if (layer.count >= this.timeline.inkCount) return 0;
-    const { to, pieces } = this.collectInk(area, layer.count, most);
-    layer.count = to;
-    layer.drawn += pieces;
-    if (pieces === 0) return 0;
-    const { gl } = gpu;
-    const freshInk = !layer.surface;
-    const freshDepth = !layer.depth;
-    layer.surface ??= this.takeSurface(gpu);
-    layer.depth ??=
-      this.spareDepths.pop() ?? createDepth(gpu, TILE_PX, TILE_PX);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, layer.surface.framebuffer);
-    if (freshInk || freshDepth) {
-      gl.framebufferTexture2D(
-        gl.FRAMEBUFFER,
-        gl.DEPTH_ATTACHMENT,
-        gl.TEXTURE_2D,
-        layer.depth,
-        0,
-      );
-    }
-    gl.viewport(0, 0, TILE_PX, TILE_PX);
-    gl.depthMask(true);
-    gl.clearColor(0, 0, 0, 0);
-    const clears =
-      (freshInk ? gl.COLOR_BUFFER_BIT : 0) |
-      (freshDepth ? gl.DEPTH_BUFFER_BIT : 0);
-    if (clears) gl.clear(clears);
-    this.drawSegments(gpu, area, TILE_PX, TILE_PX);
-    this.tilesDrawnTotal++;
-    return TILE_COST + this.segmentCount;
-  }
-
-  /** Takes note that a piece of ink was drawn again further up. */
-  private noteReplaced(index: number): void {
-    const { bounds } = this.timeline;
-    const at = index * 4;
-    const reach = this.maxReach;
-    for (const tile of this.tiles.values()) {
-      const { x, y, w, h } = tile.area;
-      if (
-        bounds[at] - reach > x + w ||
-        bounds[at + 1] - reach > y + h ||
-        bounds[at + 2] + reach < x ||
-        bounds[at + 3] + reach < y
-      ) {
-        continue;
-      }
-      for (const layer of layersOf(tile)) {
-        if (layer.count > index) layer.stale++;
-      }
-    }
-  }
-
-  private isStale({ stale, drawn }: InkLayer): boolean {
-    return stale >= Math.max(MIN_STALE, drawn * STALE_SHARE);
-  }
-
-  /** Redraws tiles without the ink that was drawn again since, one at a time. */
-  private refreshTiles(
-    gpu: Gpu,
-    visible: TileId[],
-    now: number,
-    most: number,
-  ): number {
-    const tiles = visible.flatMap((id) => this.tiles.get(tileKey(id)) ?? []);
-    for (const tile of tiles) {
-      if (tile.before && Math.abs(now - tile.before.since) >= REFRESH_FADE_MS) {
-        this.releaseLayer(tile.before.layer);
-        tile.before = null;
-      }
-    }
-    const due = tiles.filter((tile) => !tile.before && this.isStale(tile.ink));
-    this.refreshing =
-      due.length > 0 || tiles.some(({ before }) => before !== null);
-    const tile = due.find(({ next }) => next) ?? due[0];
-    if (!tile) return 0;
-    tile.next ??= emptyLayer();
-    const cost = this.updateLayer(gpu, tile.area, tile.next, most);
-    if (tile.next.count < this.timeline.inkCount) return cost;
-    if (tile.ink.surface && tile.next.surface) {
-      tile.before = { layer: tile.ink, since: now };
+    if (!tile.ink) {
+      this.collectAllInk(area);
+      draw("ink", this.segmentCount, drawInk);
     } else {
-      this.releaseLayer(tile.ink);
+      this.segmentCount = 0;
+      this.collectInk(under, area, tile.underCount, under.count, true);
+      if (this.segmentCount > 0) {
+        gpu.scratch ??= createInkSurface(gpu, TILE_PX, TILE_PX);
+        clearSurface(gl, gpu.scratch.framebuffer, TILE_PX, TILE_PX);
+        drawInk();
+        putBeneath(gpu, gpu.scratch, tile.ink);
+        cost += TILE_COST + this.segmentCount;
+      }
+      this.segmentCount = 0;
+      this.collectInk(ink, area, tile.inkCount, ink.count, false);
+      draw("ink", this.segmentCount, drawInk);
     }
-    tile.ink = tile.next;
-    tile.next = null;
+    tile.inkCount = ink.count;
+    tile.underCount = under.count;
+
+    this.collectRipples(area, tile.ringCount, this.restedRippleTotal);
+    draw("rings", this.rippleCount, () => this.drawRipples(gpu, target));
+    tile.ringCount = this.restedRippleTotal;
     return cost;
+  }
+
+  /** Keeps the ages in a tile in the range its textures can hold. */
+  private bringUpToDate(gpu: Gpu, tile: Tile): void {
+    const now = this.inkNow / 1000;
+    if ((now - tile.base) * tile.rates[0] < MAX_HALVINGS) return;
+    const { gl, beneath } = gpu;
+    const [fading, lingering] = agingOf(tile, now);
+    for (const surface of [tile.ink, tile.rings]) {
+      if (!surface) continue;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, surface.fresh.framebuffer);
+      gl.viewport(0, 0, TILE_PX, TILE_PX);
+      gl.useProgram(beneath.program);
+      gl.bindVertexArray(gpu.emptyVao);
+      gl.enable(gl.BLEND);
+      gl.blendColor(fading, lingering, 1, 1);
+      gl.blendFunc(gl.ZERO, gl.CONSTANT_COLOR);
+      bindTexture(gl, beneath, "uSource", 0, surface.color.texture);
+      bindTexture(gl, beneath, "uAbove", 1, surface.color.texture);
+      gl.uniform1i(beneath.uniform("uHasAbove"), 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+    tile.base = now;
   }
 
   /** Tiles at other levels that can fill in for a missing one. */
@@ -1440,68 +1372,31 @@ export class InkCanvas {
     }
   }
 
-  private copyRippleTiles(gpu: Gpu, view: Rect, visible: TileId[]): void {
-    for (const { tile, fill } of this.tilesFor(visible)) {
-      if (!tile.ripples) continue;
-      const { texture } = tile.ripples;
-      this.copyTexture(gpu, texture, view, fill, tile.area, false);
-    }
-  }
-
-  private copyInkTiles(
+  /** Puts what the visible tiles hold into the bound framebuffer. */
+  private copyTiles(
     gpu: Gpu,
-    view: Rect,
+    { area, base }: Target,
     visible: TileId[],
-    now: number,
-  ): void {
-    const { gl, tile: program } = gpu;
-    gl.enable(gl.DEPTH_TEST);
-    gl.depthFunc(gl.ALWAYS);
-    gl.depthMask(true);
-    for (const { tile, fill } of this.tilesFor(visible)) {
-      const { ink, before } = tile;
-      if (!ink.surface) continue;
-      gl.useProgram(program.program);
-      gl.bindVertexArray(gpu.emptyVao);
-      const older = before?.layer.surface;
-      const fresh = older
-        ? Math.min(1, Math.abs(now - before!.since) / REFRESH_FADE_MS)
-        : 1;
-      const textures: [string, WebGLTexture][] = [
-        ["uTexture", ink.surface.texture],
-        ["uBefore", older?.texture ?? ink.surface.texture],
-        ["uDepth", ink.depth ?? gpu.noDepth],
-      ];
-      textures.forEach(([name, texture], unit) => {
-        gl.activeTexture(gl.TEXTURE0 + unit);
-        gl.bindTexture(gl.TEXTURE_2D, texture);
-        gl.uniform1i(program.uniform(name), unit);
-      });
-      gl.uniform1f(program.uniform("uFresh"), fresh);
-      gl.uniform1i(program.uniform("uHasDepth"), ink.depth ? 1 : 0);
-      placeCopy(gl, program, view, fill, tile.area);
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-    }
-    gl.disable(gl.DEPTH_TEST);
-  }
-
-  private copyTexture(
-    gpu: Gpu,
-    texture: WebGLTexture,
-    view: Rect,
-    fill: Rect,
-    covers: Rect,
-    fromLight: boolean,
+    kind: "ink" | "rings",
   ): void {
     const { gl, copy } = gpu;
     gl.useProgram(copy.program);
     gl.bindVertexArray(gpu.emptyVao);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, texture);
-    gl.uniform1i(copy.uniform("uTexture"), 0);
-    gl.uniform1i(copy.uniform("uFromLight"), fromLight ? 1 : 0);
-    placeCopy(gl, copy, view, fill, covers);
-    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.disable(gl.BLEND);
+    for (const { tile, fill } of this.tilesFor(visible)) {
+      const surface = tile[kind];
+      if (!surface) continue;
+      bindInk(gl, copy, surface);
+      gl.uniform2f(copy.uniform("uAging"), ...agingOf(tile, base));
+      for (const [name, { x, y, w, h }] of [
+        ["uView", area],
+        ["uRect", fill],
+        ["uCovers", tile.area],
+      ] as const) {
+        gl.uniform4f(copy.uniform(name), x, y, w, h);
+      }
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
   }
 
   private dropTiles(touching?: Rect): void {
@@ -1513,25 +1408,10 @@ export class InkCanvas {
   }
 
   private releaseTile(key: string, tile: Tile): void {
-    for (const layer of layersOf(tile)) this.releaseLayer(layer);
-    if (tile.ripples) this.releaseSurface(tile.ripples);
+    for (const surface of [tile.ink, tile.rings]) {
+      if (surface) this.spareSurfaces.push(surface);
+    }
     this.tiles.delete(key);
-  }
-
-  private releaseLayer(layer: InkLayer): void {
-    if (layer.surface) this.releaseSurface(layer.surface);
-    layer.surface = null;
-    this.releaseDepth(layer);
-  }
-
-  private releaseDepth(layer: InkLayer): void {
-    if (layer.depth) this.spareDepths.push(layer.depth);
-    layer.depth = null;
-  }
-
-  private releaseSurface(surface: Surface): void {
-    if (surface.precise === this.isPrecise) this.spareSurfaces.push(surface);
-    else if (this.gpu) deleteSurface(this.gpu, surface);
   }
 
   private evictTiles(visibleCount: number): void {
@@ -1544,124 +1424,61 @@ export class InkCanvas {
         this.releaseTile(key, tile);
       }
     }
-    // Which stroke is on top only matters where wet ink may land on it.
-    for (const tile of this.tiles.values()) {
-      if (tile.seenAt === this.frameNumber) continue;
-      for (const layer of layersOf(tile)) this.releaseDepth(layer);
-    }
     const gpu = this.gpu;
-    while (gpu && this.spareSurfaces.length > MIN_TILES) {
-      deleteSurface(gpu, this.spareSurfaces.pop()!);
-    }
-    while (gpu && this.spareDepths.length > MIN_TILES / 4) {
-      gpu.gl.deleteTexture(this.spareDepths.pop()!);
+    while (gpu && this.spareSurfaces.length > MIN_TILES / 4) {
+      deleteInkSurface(gpu, this.spareSurfaces.pop()!);
     }
   }
 
-  private get isPrecise(): boolean {
-    return this.faint && Boolean(this.gpu?.canBePrecise);
-  }
-
-  /** Moves the tiles to 16 bits per channel, redrawing them as time allows. */
-  private noteFaintInk(opacity: number): void {
-    if (this.faint || opacity >= FAINT_OPACITY) return;
-    this.faint = true;
-    this.epoch++;
-    const gpu = this.gpu;
-    if (gpu) for (const spare of this.spareSurfaces) deleteSurface(gpu, spare);
-    this.spareSurfaces = [];
-  }
-
-  private takeSurface(gpu: Gpu): Surface {
-    const spare = this.spareSurfaces.pop();
-    if (spare) return spare;
-    return createSurface(gpu, {
-      width: TILE_PX,
-      height: TILE_PX,
-      smooth: true,
-      precise: this.isPrecise,
-    });
+  private takeSurface(gpu: Gpu): InkSurface {
+    return this.spareSurfaces.pop() ?? createInkSurface(gpu, TILE_PX, TILE_PX);
   }
 
   // --- Ripples ---------------------------------------------------------------
 
-  private hasRipples(): boolean {
-    return this.restedRippleTotal > 0 || this.liveRipples.length > 0;
-  }
-
   private retireRipples(now: number): void {
     let kept = 0;
     for (const ripple of this.liveRipples) {
-      const endsAt = ripple.openAt + (ripple.replay ? 0 : ripple.fadeMs);
-      if (now < endsAt) this.liveRipples[kept++] = ripple;
-      else if (!ripple.replay) this.addRestedRipple(ripple);
+      if (now < ripple.openAt + RING_EASE_MS) {
+        this.liveRipples[kept++] = ripple;
+      } else {
+        this.addRestedRipple(ripple, ripple.madeAt);
+      }
     }
     this.liveRipples.length = kept;
   }
 
-  /** Multiplies every ring in view into one texture, under the trails. */
-  private drawLight(
-    gpu: Gpu,
-    view: Rect,
-    visible: TileId[],
-    now: number,
-  ): void {
-    if (!this.hasRipples()) return;
-    const { gl } = gpu;
-    const { width, height } = this.canvas;
-    if (gpu.light?.width !== width || gpu.light.height !== height) {
-      if (gpu.light) deleteSurface(gpu, gpu.light);
-      gpu.light = {
-        ...createSurface(gpu, { width, height, smooth: false }),
-        width,
-        height,
-      };
-    }
-    gl.bindFramebuffer(gl.FRAMEBUFFER, gpu.light.framebuffer);
-    gl.viewport(0, 0, width, height);
-    gl.clearColor(1, 1, 1, 1);
-    gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.ZERO, gl.SRC_COLOR);
-    this.copyRippleTiles(gpu, view, visible);
-    this.drawLiveRipples(gpu, view, width, now);
-  }
-
-  private drawLiveRipples(
-    gpu: Gpu,
-    view: Rect,
-    widthPx: number,
-    now: number,
-  ): void {
+  private collectLiveRipples(now: number): void {
     const ripples = this.liveRipples;
+    this.rippleCount = ripples.length;
     this.rippleData = grown(
       this.rippleData,
       ripples.length * FLOATS_PER_RIPPLE,
     );
     ripples.forEach((ripple, i) => {
-      const faded = Math.min(
+      const eased = Math.min(
         1,
-        Math.max(0, (now - ripple.openAt) / ripple.fadeMs),
+        Math.max(0, (now - ripple.openAt) / RING_EASE_MS),
       );
       writeRipple(
         this.rippleData,
         i,
         ripple,
         now - ripple.startedAt,
-        ripple.opacity + (ripple.restingOpacity - ripple.opacity) * faded,
-        ripple.replay,
+        1 + (RING_STRENGTH - 1) * eased,
+        ripple.madeAt / 1000,
       );
     });
-    this.drawRipples(gpu, view, widthPx, ripples.length);
   }
 
-  /** Copies the rested ripples touching `area` into the scratch buffer. */
-  private collectRipples(area: Rect, from: number, to: number): number {
+  /** Collects the rested ripples touching `area`. */
+  private collectRipples(area: Rect, from: number, to: number): void {
     const source = this.restedRipples;
     const stroke = this.rippleStyle.strokeWidth;
-    let count = 0;
+    this.rippleCount = 0;
     for (let i = from; i < to; i++) {
       const at = i * FLOATS_PER_RIPPLE;
+      if (source[at + 2] === GONE) continue;
       const reach = source[at + 2] + stroke;
       if (
         source[at] + reach < area.x ||
@@ -1671,50 +1488,58 @@ export class InkCanvas {
       ) {
         continue;
       }
-      this.rippleData = grown(this.rippleData, (count + 1) * FLOATS_PER_RIPPLE);
-      this.rippleData.set(
-        source.subarray(at, at + FLOATS_PER_RIPPLE),
-        count++ * FLOATS_PER_RIPPLE,
-      );
+      const place = this.rippleCount++ * FLOATS_PER_RIPPLE;
+      this.rippleData = grown(this.rippleData, place + FLOATS_PER_RIPPLE);
+      this.rippleData.set(source.subarray(at, at + FLOATS_PER_RIPPLE), place);
     }
-    return count;
   }
 
-  private drawRestedRipples(
-    gpu: Gpu,
-    area: Rect,
-    widthPx: number,
-    from: number,
-    to: number,
-  ): void {
-    this.drawRipples(gpu, area, widthPx, this.collectRipples(area, from, to));
+  /** Lets go of rings that were made again. */
+  private closeRingGaps(): void {
+    const left = new Int32Array(this.restedRippleTotal + 1);
+    const places = new Map<number, number>();
+    let kept = 0;
+    for (let i = 0; i < this.restedRippleTotal; i++) {
+      left[i] = kept;
+      const at = i * FLOATS_PER_RIPPLE;
+      if (this.restedRipples[at + 2] === GONE) continue;
+      this.restedRipples.copyWithin(
+        kept * FLOATS_PER_RIPPLE,
+        at,
+        at + FLOATS_PER_RIPPLE,
+      );
+      places.set(i, kept++);
+    }
+    left[this.restedRippleTotal] = kept;
+    this.restedRippleTotal = kept;
+    for (const [key, place] of this.ringPlaces) {
+      const next = places.get(place);
+      if (next === undefined) this.ringPlaces.delete(key);
+      else this.ringPlaces.set(key, next);
+    }
+    for (const tile of this.tiles.values()) {
+      tile.ringCount = left[tile.ringCount];
+    }
   }
 
-  private drawRipples(
-    gpu: Gpu,
-    view: Rect,
-    widthPx: number,
-    count: number,
-  ): void {
-    if (count === 0) return;
+  /** Draws the collected rings over what is in the bound framebuffer. */
+  private drawRipples(gpu: Gpu, target: Target): void {
+    if (this.rippleCount === 0) return;
     const { gl, ripple } = gpu;
     gl.useProgram(ripple.program);
     gl.bindVertexArray(gpu.rippleVao);
     gl.bindBuffer(gl.ARRAY_BUFFER, gpu.rippleBuffer);
     gl.bufferData(
       gl.ARRAY_BUFFER,
-      this.rippleData.subarray(0, count * FLOATS_PER_RIPPLE),
+      this.rippleData.subarray(0, this.rippleCount * FLOATS_PER_RIPPLE),
       gl.STREAM_DRAW,
     );
-    gl.uniform4f(ripple.uniform("uView"), view.x, view.y, view.w, view.h);
-    gl.uniform1f(ripple.uniform("uPx"), view.w / widthPx);
+    aimAt(gl, ripple, target);
     gl.uniform1f(ripple.uniform("uStroke"), this.rippleStyle.strokeWidth);
     gl.uniform1i(ripple.uniform("uRings"), Math.max(1, this.rippleStyle.rings));
     gl.uniform1f(ripple.uniform("uRingDelay"), this.rippleStyle.ringDelayMs);
-    gl.disable(gl.DEPTH_TEST);
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.ZERO, gl.SRC_COLOR);
-    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
+    drawOver(gl);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.rippleCount);
   }
 
   // --- Cursors ---------------------------------------------------------------
@@ -1770,9 +1595,7 @@ export class InkCanvas {
     );
     gl.uniform1i(sprite.uniform("uTexture"), 0);
     gl.uniform4f(sprite.uniform("uView"), view.x, view.y, view.w, view.h);
-    gl.disable(gl.DEPTH_TEST);
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    drawOver(gl);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, cursors.length);
   }
 
@@ -1807,7 +1630,6 @@ export class InkCanvas {
     this.gpu = null;
     this.tiles.clear();
     this.spareSurfaces = [];
-    this.spareDepths = [];
     this.sprites.clear();
     this.lastFrameKey = "";
   };
@@ -1834,8 +1656,8 @@ function writeRipple(
   index: number,
   ripple: InkRipple,
   sinceMs: number,
-  opacity: number,
-  replay: boolean,
+  strength: number,
+  madeAt: number,
 ): void {
   const at = index * FLOATS_PER_RIPPLE;
   target[at] = ripple.x;
@@ -1845,10 +1667,10 @@ function writeRipple(
   target[at + 4] = ripple.color[0];
   target[at + 5] = ripple.color[1];
   target[at + 6] = ripple.color[2];
-  target[at + 7] = opacity;
+  target[at + 7] = strength;
   target[at + 8] = sinceMs;
   target[at + 9] = ripple.velocity;
-  target[at + 10] = replay ? 1 : 0;
+  target[at + 10] = madeAt;
   target[at + 11] = 0;
 }
 
@@ -1877,21 +1699,81 @@ function strokeBounds({ bounds }: InkPieces, reach: number): Rect {
   };
 }
 
-/** Where a copy of a texture goes. */
-function placeCopy(
+/** What the freshness kept in a tile has come down to by `now`, in seconds. */
+function agingOf({ base, rates }: Tile, now: number): [number, number] {
+  return [2 ** ((base - now) * rates[0]), 2 ** ((base - now) * rates[1])];
+}
+
+function aimAt(
   gl: WebGL2RenderingContext,
   program: Program,
-  view: Rect,
-  fill: Rect,
-  covers: Rect,
+  { area, width, base, rates }: Target,
 ): void {
-  for (const [name, { x, y, w, h }] of [
-    ["uView", view],
-    ["uRect", fill],
-    ["uCovers", covers],
-  ] as const) {
-    gl.uniform4f(program.uniform(name), x, y, w, h);
-  }
+  gl.uniform4f(program.uniform("uView"), area.x, area.y, area.w, area.h);
+  gl.uniform1f(program.uniform("uPx"), area.w / width);
+  gl.uniform1f(program.uniform("uBase"), base);
+  gl.uniform2f(program.uniform("uRates"), ...rates);
+}
+
+function clearSurface(
+  gl: WebGL2RenderingContext,
+  framebuffer: WebGLFramebuffer | null,
+  width: number,
+  height: number,
+): void {
+  gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+  gl.viewport(0, 0, width, height);
+  gl.clearColor(0, 0, 0, 0);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+}
+
+/** New ink covers old, by as much of each pixel as it fills. */
+function drawOver(gl: WebGL2RenderingContext): void {
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+}
+
+function bindTexture(
+  gl: WebGL2RenderingContext,
+  program: Program,
+  name: string,
+  unit: number,
+  texture: WebGLTexture,
+): void {
+  gl.activeTexture(gl.TEXTURE0 + unit);
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.uniform1i(program.uniform(name), unit);
+}
+
+function bindInk(
+  gl: WebGL2RenderingContext,
+  program: Program,
+  { color, fresh }: InkSurface,
+): void {
+  bindTexture(gl, program, "uColor", 0, color.texture);
+  bindTexture(gl, program, "uFresh", 1, fresh.texture);
+}
+
+/** Adds ink to a tile where it has none yet. */
+function putBeneath(gpu: Gpu, ink: InkSurface, tile: InkSurface): void {
+  const { gl, beneath } = gpu;
+  gl.useProgram(beneath.program);
+  gl.bindVertexArray(gpu.emptyVao);
+  gl.viewport(0, 0, tile.width, tile.height);
+  gl.enable(gl.BLEND);
+  // How much of a pixel is taken is kept with the color, so that comes last.
+  gl.bindFramebuffer(gl.FRAMEBUFFER, tile.fresh.framebuffer);
+  gl.blendFunc(gl.ONE, gl.ONE);
+  bindTexture(gl, beneath, "uSource", 0, ink.fresh.texture);
+  bindTexture(gl, beneath, "uAbove", 1, tile.color.texture);
+  gl.uniform1i(beneath.uniform("uHasAbove"), 1);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, tile.color.framebuffer);
+  gl.blendFunc(gl.ONE_MINUS_DST_ALPHA, gl.ONE);
+  bindTexture(gl, beneath, "uSource", 0, ink.color.texture);
+  bindTexture(gl, beneath, "uAbove", 1, ink.color.texture);
+  gl.uniform1i(beneath.uniform("uHasAbove"), 0);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
 }
 
 function union(a: Rect | null, b: Rect): Rect {

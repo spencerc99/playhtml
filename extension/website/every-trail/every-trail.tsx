@@ -12,13 +12,10 @@ import { useChromeToggle } from "@movement/hooks/useChromeToggle";
 import { useCursorEventPool } from "@movement/hooks/useCursorEventPool";
 import { useCursorTrails } from "@movement/hooks/useCursorTrails";
 import type { InkTrailsHandle } from "@movement/hooks/useInkCanvas";
+import { INK_FADE } from "@movement/ink/inkFade";
 import { DEFAULT_CINEMATIC_CONFIG } from "@movement/utils/cinematicCamera";
 import type { TrailState } from "@movement/types";
-import {
-  EMPTY_PLAYLIST,
-  appendTrails,
-  type Playlist,
-} from "./growingPlaylist";
+import { EMPTY_PLAYLIST, appendTrails, type Playlist } from "./growingPlaylist";
 import { BATCH_MS, LiveCrowd } from "./liveCrowd";
 import { makeTrails } from "./makeTrails";
 import { usePanZoom } from "./usePanZoom";
@@ -47,8 +44,12 @@ interface Controls {
   moving: number;
   speed: number;
   stroke: number;
-  /** Opacity finished trails keep, in percent. */
-  finished: number;
+  /** Seconds in which a trail fades halfway. */
+  halfLife: number;
+  /** Opacity trails never fade below, in percent of a fresh one's. */
+  faintest: number;
+  /** How much of a trail fades far slower than the rest, in percent. */
+  linger: number;
   /** Canvas size, in screens across. */
   screens: number;
   follow: boolean;
@@ -63,7 +64,9 @@ const DEFAULTS: Controls = {
   moving: 60,
   speed: 1,
   stroke: DEFAULT_SETTINGS.strokeWidth,
-  finished: 100,
+  halfLife: INK_FADE.halfLifeMs / 1000,
+  faintest: INK_FADE.minimum * 100,
+  linger: INK_FADE.linger * 100,
   screens: 1,
   follow: false,
 };
@@ -92,7 +95,9 @@ function readControls(): Controls {
     moving: number("moving", 1, 5000),
     speed: number("speed", 0, 20),
     stroke: number("stroke", 1, 12),
-    finished: number("finished", 5, 100),
+    halfLife: number("halfLife", 1, 3600),
+    faintest: number("faintest", 0, 100),
+    linger: number("linger", 0, 100),
     screens: number("screens", 1, 8),
     follow: params.get("follow") === "1",
   };
@@ -265,7 +270,15 @@ function EveryTrail() {
   const count = useSettled(controls.trails);
   const moving = useSettled(controls.moving);
   const screens = useSettled(controls.screens);
-  const finished = useSettled(controls.finished);
+  const halfLife = useSettled(controls.halfLife);
+  const fade = useMemo(
+    () => ({
+      halfLifeMs: halfLife * 1000,
+      minimum: controls.faintest / 100,
+      linger: controls.linger / 100,
+    }),
+    [halfLife, controls.faintest, controls.linger],
+  );
   const world = useMemo(
     () => ({
       width: window.innerWidth * screens,
@@ -332,7 +345,7 @@ function EveryTrail() {
     handleRef,
     getView,
     allowSoftware,
-    finishedOpacity: finished / 100,
+    fade,
   };
   const loop = {
     ...shared,
@@ -418,14 +431,31 @@ function EveryTrail() {
                 onChange={(stroke) => change({ stroke })}
               />
               {usesGpu && (
-                <Slider
-                  label="finished %"
-                  min={5}
-                  max={100}
-                  step={5}
-                  value={controls.finished}
-                  onChange={(finished) => change({ finished })}
-                />
+                <>
+                  <Slider
+                    label="half-life (s)"
+                    min={1}
+                    max={600}
+                    curved
+                    value={controls.halfLife}
+                    onChange={(halfLife) => change({ halfLife })}
+                  />
+                  <Slider
+                    label="faintest %"
+                    min={1}
+                    max={50}
+                    value={controls.faintest}
+                    onChange={(faintest) => change({ faintest })}
+                  />
+                  <Slider
+                    label="lingers %"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={controls.linger}
+                    onChange={(linger) => change({ linger })}
+                  />
+                </>
               )}
               <Slider
                 label="screens wide"

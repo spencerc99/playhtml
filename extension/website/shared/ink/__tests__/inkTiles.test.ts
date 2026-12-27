@@ -18,8 +18,12 @@ describe("tiles", () => {
     const rects = tilesCovering(view, 0, 2).map((id) => tileRect(id, 2));
     expect(Math.min(...rects.map((r) => r.x))).toBeLessThanOrEqual(view.x);
     expect(Math.min(...rects.map((r) => r.y))).toBeLessThanOrEqual(view.y);
-    expect(Math.max(...rects.map((r) => r.x + r.w))).toBeGreaterThanOrEqual(1400);
-    expect(Math.max(...rects.map((r) => r.y + r.h))).toBeGreaterThanOrEqual(1000);
+    expect(Math.max(...rects.map((r) => r.x + r.w))).toBeGreaterThanOrEqual(
+      1400,
+    );
+    expect(Math.max(...rects.map((r) => r.y + r.h))).toBeGreaterThanOrEqual(
+      1000,
+    );
     const [first] = rects;
     expect(550).toBeGreaterThanOrEqual(first.x);
     expect(550).toBeLessThanOrEqual(first.x + first.w);

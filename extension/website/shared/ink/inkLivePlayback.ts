@@ -3,7 +3,6 @@
 
 import type { TrailState } from "../types";
 import type { TrailRenderer } from "../styles/trailRenderers";
-import { COMPLETED_OPACITY } from "../components/trailPrimitives";
 import { getPacedDrawDuration } from "../utils/trailAnimation";
 import type { InkCanvas, InkCursor } from "./InkCanvas";
 import { curvePointAt } from "./inkGeometry";
@@ -76,8 +75,6 @@ export class InkLivePlayback {
     private readonly ink: InkCanvas,
     private renderer: TrailRenderer,
     private settings: InkPlaybackSettings,
-    /** Opacity finished trails keep for good. */
-    private finishedOpacity = COMPLETED_OPACITY,
   ) {
     this.applyRippleStyle();
     this.applyStrokeStyle();
@@ -127,11 +124,6 @@ export class InkLivePlayback {
   /** The page changed size, and the ink left on it has to follow. */
   stretch(scaleX: number, scaleY: number): void {
     this.ink.stretch(scaleX, scaleY);
-  }
-
-  setFinishedOpacity(opacity: number): void {
-    this.finishedOpacity = opacity;
-    this.applyOpacity();
   }
 
   /** Draws one frame. Returns the trails whose data is no longer needed. */
@@ -317,6 +309,7 @@ export class InkLivePlayback {
           this.settings,
         ),
         clockMs,
+        clockMs,
       );
       onClick?.({ x, y, holdDuration: click.duration });
       entry.clicksOpened++;
@@ -332,8 +325,7 @@ export class InkLivePlayback {
   }
 
   private applyOpacity(): void {
-    const { trailOpacity } = this.settings;
-    this.ink.setOpacity(trailOpacity, trailOpacity * this.finishedOpacity);
+    this.ink.setOpacity(this.settings.trailOpacity * this.renderer.inkOpacity);
   }
 
   private applyRippleStyle(): void {
@@ -341,6 +333,7 @@ export class InkLivePlayback {
       rings: Math.max(1, this.settings.clickNumRings),
       ringDelayMs: this.settings.clickRingDelayMs,
       strokeWidth: this.settings.clickStrokeWidth,
+      opacity: this.settings.clickOpacity,
     });
   }
 }

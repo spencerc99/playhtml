@@ -2,25 +2,37 @@
 // ABOUTME: All of it is made again from scratch when the browser loses the GPU context.
 
 import {
+  BENEATH_FRAGMENT,
   COPY_FRAGMENT,
   COPY_VERTEX,
   FLOATS_PER_RIPPLE,
   POINTS_WIDTH,
   RIPPLE_FRAGMENT,
   RIPPLE_VERTEX,
+  SHOW_FRAGMENT,
   SPRITE_FRAGMENT,
   SPRITE_VERTEX,
   STROKE_FRAGMENT,
   STROKE_VERTEX,
-  TILE_FRAGMENT,
+  WHOLE_VERTEX,
   WORDS_PER_SEGMENT,
 } from "./inkShaders";
 import { CursorSprites } from "./cursorSprites";
 
+/** A texture that can be drawn into. */
 export interface Surface {
   texture: WebGLTexture;
   framebuffer: WebGLFramebuffer;
-  precise: boolean;
+}
+
+/** Somewhere to put ink: its color, and how fresh it is. See inkShaders. */
+export interface InkSurface {
+  width: number;
+  height: number;
+  color: Surface;
+  fresh: Surface;
+  /** Draws into both. */
+  framebuffer: WebGLFramebuffer;
 }
 
 export interface Program {
@@ -31,12 +43,11 @@ export interface Program {
 /** Everything that lives on the GPU and has to be made again after a lost context. */
 export interface Gpu {
   gl: WebGL2RenderingContext;
-  /** Whether tiles can hold 16 bits per channel. */
-  canBePrecise: boolean;
   stroke: Program;
   ripple: Program;
   copy: Program;
-  tile: Program;
+  beneath: Program;
+  show: Program;
   sprite: Program;
   emptyVao: WebGLVertexArrayObject;
   segmentVao: WebGLVertexArrayObject;
@@ -48,12 +59,12 @@ export interface Gpu {
   spriteTexture: WebGLTexture;
   points: WebGLTexture;
   pointRows: number;
-  /** Stands in where a tile keeps no depth. */
-  noDepth: WebGLTexture;
   table: WebGLTexture;
   tableRows: number;
-  /** Screen-sized target the moving and rested rings are multiplied in. */
-  light: (Surface & { width: number; height: number }) | null;
+  /** The ink on screen now, before it is shown as faded as it is. */
+  screen: InkSurface | null;
+  /** Tile-sized scratch space, for ink that goes under a tile's. */
+  scratch: InkSurface | null;
 }
 
 function compile(
@@ -96,61 +107,72 @@ function compile(
   };
 }
 
-interface SurfaceOptions {
-  width: number;
-  height: number;
-  /** Blend between texels when drawn at another size. */
-  smooth: boolean;
-  /** 16 bits per channel, for ink too faint for 8. */
-  precise?: boolean;
-}
+type Drawing = Pick<Gpu, "gl">;
 
+/** `smooth` blends between texels when drawn at another size. */
 export function createSurface(
-  { gl }: Pick<Gpu, "gl">,
-  { width, height, smooth, precise = false }: SurfaceOptions,
-): Surface {
-  const texture = gl.createTexture()!;
-  gl.activeTexture(gl.TEXTURE0);
-  gl.bindTexture(gl.TEXTURE_2D, texture);
-  gl.texStorage2D(
-    gl.TEXTURE_2D,
-    1,
-    precise ? gl.RGBA16F : gl.RGBA8,
-    width,
-    height,
-  );
-  const filter = smooth ? gl.LINEAR : gl.NEAREST;
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  const framebuffer = gl.createFramebuffer()!;
-  gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
-  gl.framebufferTexture2D(
-    gl.FRAMEBUFFER,
-    gl.COLOR_ATTACHMENT0,
-    gl.TEXTURE_2D,
-    texture,
-    0,
-  );
-  return { texture, framebuffer, precise };
-}
-
-/** Remembers which stroke lies on top at each pixel of a tile. */
-export function createDepth(
-  { gl }: Pick<Gpu, "gl">,
+  { gl }: Drawing,
   width: number,
   height: number,
-): WebGLTexture {
+  { format = gl.RGBA8 as number, smooth = false } = {},
+): Surface {
   gl.activeTexture(gl.TEXTURE0);
-  const depth = dataTexture(gl);
-  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, width, height);
-  return depth;
+  const texture = dataTexture(gl);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, format, width, height);
+  if (smooth) {
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  }
+  return { texture, framebuffer: framebufferFor(gl, [texture]) };
 }
 
-export function deleteSurface({ gl }: Pick<Gpu, "gl">, surface: Surface): void {
+function framebufferFor(
+  gl: WebGL2RenderingContext,
+  textures: readonly WebGLTexture[],
+): WebGLFramebuffer {
+  const framebuffer = gl.createFramebuffer()!;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+  const places = textures.map((texture, i) => {
+    const place = gl.COLOR_ATTACHMENT0 + i;
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, place, gl.TEXTURE_2D, texture, 0);
+    return place;
+  });
+  gl.drawBuffers(places);
+  return framebuffer;
+}
+
+export function createInkSurface(
+  gpu: Drawing,
+  width: number,
+  height: number,
+): InkSurface {
+  const { gl } = gpu;
+  const color = createSurface(gpu, width, height, { smooth: true });
+  const fresh = createSurface(gpu, width, height, {
+    format: gl.RG16F,
+    smooth: true,
+  });
+  return {
+    width,
+    height,
+    color,
+    fresh,
+    framebuffer: framebufferFor(gl, [color.texture, fresh.texture]),
+  };
+}
+
+/** Bytes a pixel of an InkSurface takes. */
+export const INK_PIXEL_BYTES = 8;
+
+export function deleteSurface({ gl }: Drawing, surface: Surface): void {
   gl.deleteFramebuffer(surface.framebuffer);
   gl.deleteTexture(surface.texture);
+}
+
+export function deleteInkSurface(gpu: Drawing, surface: InkSurface): void {
+  gpu.gl.deleteFramebuffer(surface.framebuffer);
+  deleteSurface(gpu, surface.color);
+  deleteSurface(gpu, surface.fresh);
 }
 
 function dataTexture(gl: WebGL2RenderingContext): WebGLTexture {
@@ -197,8 +219,16 @@ export function growPoints(gpu: Gpu, rows: number): void {
   gpu.pointRows = rows;
 }
 
+/** Whether textures can hold how old ink is. */
+export const canKeepAge = (gl: WebGL2RenderingContext): boolean =>
+  Boolean(
+    gl.getExtension("EXT_color_buffer_half_float") ??
+    gl.getExtension("EXT_color_buffer_float"),
+  );
+
 /** Builds every program, buffer and texture the renderer needs. */
 export function createGpu(gl: WebGL2RenderingContext): Gpu {
+  if (!canKeepAge(gl)) throw new Error("no half float textures to draw into");
   const instanced = (attributes: number) => {
     const vao = gl.createVertexArray()!;
     const buffer = gl.createBuffer()!;
@@ -229,19 +259,20 @@ export function createGpu(gl: WebGL2RenderingContext): Gpu {
   gl.bindVertexArray(segmentVao);
   gl.bindBuffer(gl.ARRAY_BUFFER, segmentBuffer);
   gl.enableVertexAttribArray(0);
-  gl.vertexAttribIPointer(0, WORDS_PER_SEGMENT, gl.UNSIGNED_INT, 0, 0);
+  const stride = WORDS_PER_SEGMENT * 4;
+  gl.vertexAttribIPointer(0, 3, gl.UNSIGNED_INT, stride, 0);
   gl.vertexAttribDivisor(0, 1);
+  gl.enableVertexAttribArray(1);
+  gl.vertexAttribPointer(1, 2, gl.FLOAT, false, stride, 12);
+  gl.vertexAttribDivisor(1, 1);
   gl.bindVertexArray(null);
   return {
     gl,
-    canBePrecise: Boolean(
-      gl.getExtension("EXT_color_buffer_half_float") ??
-      gl.getExtension("EXT_color_buffer_float"),
-    ),
     stroke: compile(gl, STROKE_VERTEX, STROKE_FRAGMENT),
     ripple: compile(gl, RIPPLE_VERTEX, RIPPLE_FRAGMENT),
     copy: compile(gl, COPY_VERTEX, COPY_FRAGMENT),
-    tile: compile(gl, COPY_VERTEX, TILE_FRAGMENT),
+    beneath: compile(gl, WHOLE_VERTEX, BENEATH_FRAGMENT),
+    show: compile(gl, WHOLE_VERTEX, SHOW_FRAGMENT),
     sprite: compile(gl, SPRITE_VERTEX, SPRITE_FRAGMENT),
     emptyVao: gl.createVertexArray()!,
     segmentVao,
@@ -253,9 +284,9 @@ export function createGpu(gl: WebGL2RenderingContext): Gpu {
     spriteTexture,
     points: dataTexture(gl),
     pointRows: 0,
-    noDepth: createDepth({ gl }, 1, 1),
     table: dataTexture(gl),
     tableRows: 0,
-    light: null,
+    screen: null,
+    scratch: null,
   };
 }

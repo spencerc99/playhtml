@@ -4,16 +4,15 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { TrailState } from "../../types";
 import { DEFAULT_SETTINGS } from "../../components/settingsDefaults";
-import { RESTING_OPACITY } from "../../components/trailPrimitives";
 import { getTrailRenderer } from "../../styles/trailRenderers";
 import { InkPlayback } from "../inkPlayback";
-import { DRY_MS } from "../inkTimeline";
+import { INK_FADE } from "../inkFade";
 import { FakeInk, suddenChanges, type PageInk } from "./fakeInk";
 
 const LOOP_MS = 60_000;
 const SETTINGS = { ...DEFAULT_SETTINGS, trailOpacity: 0.8 };
-const RESTING = RESTING_OPACITY * SETTINGS.trailOpacity;
-const FAINT = { loopMs: LOOP_MS, finishedOpacity: RESTING_OPACITY };
+const FAINTEST = INK_FADE.minimum * SETTINGS.trailOpacity;
+const PLAYLIST = { loopMs: LOOP_MS };
 
 function makeTrail(index: number, prefix = "a", clickAt?: number): TrailState {
   const points = Array.from({ length: 10 }, (_, i) => ({
@@ -72,20 +71,29 @@ describe("InkPlayback", () => {
   const trails = Array.from({ length: 12 }, (_, i) => makeTrail(i));
   const firstPoints = () => ink.page().map(({ points }) => points);
 
-  it("dries finished trails into ink and removes none", () => {
-    playback.setTrails(trails, FAINT);
+  it("turns finished trails into ink and removes none", () => {
+    playback.setTrails(trails, PLAYLIST);
     play(0, 13_000);
-    expect(ink.drySlots().length).toBeGreaterThan(3);
-    expect(ink.drySlots().length).toBeLessThan(12);
-    expect(ink.page()[0].opacity).toBeCloseTo(RESTING);
+    expect(ink.settledSlots()).toHaveLength(12);
     play(13_100, LOOP_MS - 100);
     play(0, 40_000, true);
     expect(ink.strokes.size).toBe(12);
-    expect(ink.drySlots()).toHaveLength(12);
+    expect(ink.settledSlots()).toHaveLength(12);
+  });
+
+  it("fades every part of a trail by its own age, never to nothing", () => {
+    playback.setTrails(trails, PLAYLIST);
+    play(0, LOOP_MS - 100);
+    const page = ink.page();
+    for (let i = 1; i < page.length; i++) {
+      expect(page[i].opacity).toBeGreaterThan(page[i - 1].opacity);
+    }
+    expect(page[0].opacity).toBeGreaterThan(FAINTEST);
+    expect(page.at(-1)!.opacity).toBeLessThan(FAINTEST * 4);
   });
 
   it("draws a trail again at full strength on top of the page", () => {
-    playback.setTrails(trails, FAINT);
+    playback.setTrails(trails, PLAYLIST);
     play(0, LOOP_MS - 100);
     play(0, 500, true);
     const top = ink.page().at(-1)!;
@@ -105,17 +113,17 @@ describe("InkPlayback", () => {
   });
 
   it("keeps ink in place when the data is refreshed with more trails", () => {
-    playback.setTrails(trails, FAINT);
+    playback.setTrails(trails, PLAYLIST);
     play(0, 40_000);
     const before = firstPoints();
-    playback.setTrails([...trails, makeTrail(12), makeTrail(13)], FAINT);
+    playback.setTrails([...trails, makeTrail(12), makeTrail(13)], PLAYLIST);
     play(0, 0);
     expect(ink.cleared).toBe(1);
     expect(firstPoints().slice(0, before.length)).toEqual(before);
   });
 
   it("keeps the ink of trails that leave when the loop moves on", () => {
-    playback.setTrails(trails, FAINT);
+    playback.setTrails(trails, PLAYLIST);
     play(0, 40_000);
     const before = firstPoints();
     playback.setTrails(
@@ -123,31 +131,31 @@ describe("InkPlayback", () => {
         ...trails.slice(-2),
         ...Array.from({ length: 10 }, (_, i) => makeTrail(i, "b")),
       ],
-      FAINT,
+      PLAYLIST,
     );
     play(0, 0);
     expect(firstPoints().slice(0, before.length)).toEqual(before);
   });
 
   it("starts the page over for a different set of trails", () => {
-    playback.setTrails(trails, FAINT);
+    playback.setTrails(trails, PLAYLIST);
     play(0, 40_000);
-    playback.setTrails([makeTrail(0, "other")], FAINT);
+    playback.setTrails([makeTrail(0, "other")], PLAYLIST);
     expect(ink.strokes.size).toBe(0);
   });
 
   it("brings trails back where they belong after a resize", () => {
-    playback.setTrails(trails, FAINT);
+    playback.setTrails(trails, PLAYLIST);
     play(0, 40_000);
     const order = [...new Set(firstPoints())].map((points) => points[0].y);
     const moved = trails.map((state) => ({
       ...state,
       variedPoints: state.variedPoints.map(({ x, y }) => ({ x: x / 2, y })),
     }));
-    playback.setTrails(moved, FAINT);
+    playback.setTrails(moved, PLAYLIST);
     play(0, 0);
     fillPage();
-    expect(ink.drySlots()).toHaveLength(12);
+    expect(ink.settledSlots()).toHaveLength(12);
     expect(firstPoints()[0]).toBe(moved[0].variedPoints);
     expect([...new Set(firstPoints())].map((points) => points[0].y)).toEqual(
       order,
@@ -156,11 +164,11 @@ describe("InkPlayback", () => {
 
   it("puts every trail on the page at once when asked, stacked by time", () => {
     const long = { ...makeTrail(0), durationMs: 8000 };
-    playback.setTrails([long, ...trails.slice(1)], FAINT);
+    playback.setTrails([long, ...trails.slice(1)], PLAYLIST);
     playback.showAll();
     play(0, 0);
     fillPage();
-    expect(ink.drySlots()).toHaveLength(12);
+    expect(ink.settledSlots()).toHaveLength(12);
     // The long trail was still drawing after the ones that began later.
     expect(firstPoints().lastIndexOf(long.variedPoints)).toBeGreaterThan(
       firstPoints().lastIndexOf(trails[5].variedPoints),
@@ -168,18 +176,18 @@ describe("InkPlayback", () => {
   });
 
   it("goes straight to ink for what was drawn before joining the loop", () => {
-    playback.setTrails(trails, FAINT);
+    playback.setTrails(trails, PLAYLIST);
     play(11_500, 11_500);
     fillPage();
-    expect(ink.drySlots()).toEqual(
-      [0, 1, 2, 3, 4].map(() => expect.any(Number)),
-    );
+    expect(ink.settledSlots()).toHaveLength(11);
     expect(playback.heads.map(({ index }) => index)).toEqual([11]);
     expect(new Set(firstPoints()).size).toBe(12);
+    const times = ink.page().map(({ at }) => at);
+    expect(times).toEqual([...times].sort((a, b) => a - b));
   });
 
   it("records how a trail swells as it is drawn", () => {
-    playback.setTrails([makeTrail(0)], FAINT);
+    playback.setTrails([makeTrail(0)], PLAYLIST);
     playback.frame({
       loopedMs: 500,
       wrapped: false,
@@ -190,32 +198,44 @@ describe("InkPlayback", () => {
     expect(ink.touches).toContainEqual({ strength: 0.5, width: 1.5 });
   });
 
-  it("opens a click's rings once, then replays over them", () => {
-    playback.setTrails([makeTrail(0, "a", 0.5)], FAINT);
-    play(0, 2000);
-    expect(ink.ripples.map(({ replay }) => replay)).toEqual([false]);
+  it("opens a click's rings afresh each time it plays", () => {
+    playback.setTrails([makeTrail(0, "a", 0.5)], PLAYLIST);
+    play(0, LOOP_MS - 100);
     play(0, 2000, true);
-    expect(ink.ripples.map(({ replay }) => replay)).toEqual([false, true]);
+    expect(ink.ripples.map(({ madeAt }) => madeAt)).toEqual([
+      500,
+      LOOP_MS + 500,
+    ]);
+    expect(ink.ripples[0].key).toBe(ink.ripples[1].key);
+  });
+
+  it("leaves the rings of trails drawn before the page opened, as old as they are", () => {
+    playback.setTrails([makeTrail(0, "a", 0.5)], PLAYLIST);
+    playback.showAll();
+    fillPage();
+    expect([...ink.restedRipples.values()]).toEqual([500 - LOOP_MS]);
   });
 
   it("plays on when more trails are added further along", () => {
-    playback.setTrails(trails, FAINT);
+    playback.setTrails(trails, PLAYLIST);
     play(0, 5500);
     const more = [...trails, makeTrail(12), makeTrail(13)];
-    expect(playback.setTrails(more, { ...FAINT, loopMs: 90_000 })).toBe(true);
+    expect(playback.setTrails(more, { ...PLAYLIST, loopMs: 90_000 })).toBe(
+      true,
+    );
     expect(playback.position).toBe(5500);
     play(5500, 5500);
     expect(playback.heads.map(({ index }) => index)).toEqual([5]);
   });
 
   it("starts from the top when a trail moves in time", () => {
-    playback.setTrails(trails, FAINT);
+    playback.setTrails(trails, PLAYLIST);
     play(0, 5500);
     const later = trails.map((trail) => ({
       ...trail,
       startOffsetMs: trail.startOffsetMs + 1,
     }));
-    expect(playback.setTrails(later, FAINT)).toBe(false);
+    expect(playback.setTrails(later, PLAYLIST)).toBe(false);
     expect(playback.position).toBe(0);
   });
 });
@@ -238,9 +258,9 @@ describe("ink on the page", () => {
     }
   }
 
-  describe.each([RESTING_OPACITY, 0.5, 1])("(dry at %s)", (finishedOpacity) => {
-    // Ends right after the last trail, while a lot of ink is still wet.
-    const playlist = { loopMs: 19_000, finishedOpacity };
+  describe("on a short loop", () => {
+    // Ends right after the last trail, while its ink is still fresh.
+    const playlist = { loopMs: 19_000 };
 
     beforeEach(() => {
       before = [];
@@ -277,7 +297,7 @@ describe("ink on the page", () => {
       playback.setTrails(more, { ...playlist, loopMs: 60_000 });
       playback.showAll(true);
       playSmoothly(9100, 25_000);
-      expect(ink.drySlots()).toHaveLength(32);
+      expect(ink.settledSlots()).toHaveLength(32);
     });
 
     it("never jumps when a finished batch hands over to one with the same trails", () => {
@@ -307,9 +327,9 @@ describe("ink on the page", () => {
 
   it("keeps what a trail had drawn when the loop ends partway through it", () => {
     before = [];
-    const playlist = { loopMs: 12_500, finishedOpacity: 0.5 };
+    const playlist = { loopMs: 12_500 };
     playback.setTrails(overlapping, playlist);
     playSmoothly(0, 12_400);
-    playSmoothly(0, DRY_MS, true);
+    playSmoothly(0, 6000, true);
   });
 });

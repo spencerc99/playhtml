@@ -1,26 +1,31 @@
 // ABOUTME: Checks that ink stacks in the order it was drawn and never changes in one step.
-// ABOUTME: Follows pieces from wet to dry, across crossings, second passes and trails that arrive late.
+// ABOUTME: Follows pieces from moving tip to ink, across crossings, second passes and older ink.
 
 import { beforeEach, describe, expect, it } from "vitest";
 import { buildInkGeometry } from "../inkGeometry";
-import { ARRIVE_MS, DRY_MS, InkTimeline, TAPER_MS } from "../inkTimeline";
+import { InkTimeline, TAPER_MS, type InkList } from "../inkTimeline";
 
 const LENGTH_MS = 4000;
-const LASTING = 0.5;
 
 const line = Array.from({ length: 81 }, (_, i) => ({ x: i * 10, y: 0 }));
 const { pieces } = buildInkGeometry(line, { msPerPoint: LENGTH_MS / 80 });
 
 let timeline: InkTimeline;
-let replaced: number[];
 
 /** Every piece on the page, lowest first. */
 function stack(): { slot: number; piece: number }[] {
-  const ink = Array.from({ length: timeline.inkCount }, (_, i) => ({
-    slot: timeline.slots[i],
-    piece: timeline.pieces[i],
-  })).filter(({ slot }) => slot >= 0);
-  return [...ink, ...timeline.wet.map(({ slot, piece }) => ({ slot, piece }))];
+  const { ink, under, wet } = timeline;
+  const pieceAt =
+    ({ slots, pieces }: InkList) =>
+    (_: unknown, i: number) => ({
+      slot: slots[i],
+      piece: pieces[i],
+    });
+  return [
+    ...Array.from({ length: under.count }, pieceAt(under)).reverse(),
+    ...Array.from({ length: ink.count }, pieceAt(ink)),
+    ...wet.map(({ slot, piece }) => ({ slot, piece })),
+  ].filter(({ slot }) => slot >= 0);
 }
 
 /** Draws strokes that start at these times, up to `until`. */
@@ -40,9 +45,7 @@ function draw(starts: number[], until: number, from = 0) {
 }
 
 beforeEach(() => {
-  replaced = [];
-  timeline = new InkTimeline((index) => replaced.push(index));
-  timeline.setLasting(LASTING);
+  timeline = new InkTimeline();
   for (const slot of [0, 1, 2]) timeline.setStroke(slot, pieces);
 });
 
@@ -72,32 +75,19 @@ describe("InkTimeline", () => {
       before = after;
     }
     expect(timeline.wet).toHaveLength(0);
-    expect(timeline.inkCount).toBe(pieces.count * 3);
+    expect(timeline.ink.count).toBe(pieces.count * 3);
   });
 
-  it("dries every piece smoothly to its lasting opacity before it turns to ink", () => {
-    const seen = new Map<number, number>();
-    for (let now = 0; now < 14_000; now += 50) {
-      draw([0], now, now);
-      const wet = new Set<number>();
-      for (const piece of timeline.wet) {
-        const [opacity] = timeline.opacityOf(piece);
-        const before = seen.get(piece.piece) ?? 1;
-        expect(Math.abs(opacity - before)).toBeLessThan(0.05);
-        seen.set(piece.piece, opacity);
-        wet.add(piece.piece);
-      }
-      for (const [piece, opacity] of seen) {
-        if (!wet.has(piece)) expect(opacity).toBeLessThan(LASTING + 0.05);
-      }
-    }
-  });
-
-  it("turns ink that doesn't fade to tiles at once, all but the tip", () => {
-    timeline.setLasting(1);
+  it("turns everything but the tip to ink at once, as old as it is", () => {
     draw([0], 3000);
-    expect(timeline.wet.length).toBeLessThan(5);
-    expect(timeline.inkCount).toBeGreaterThan(8);
+    const { ink, wet } = timeline;
+    expect(wet.length).toBeLessThan(5);
+    expect(ink.count).toBeGreaterThan(8);
+    for (let i = 0; i < ink.count; i++) {
+      const drawnAt = (pieces.starts[ink.pieces[i]] * LENGTH_MS) / 1000;
+      expect(ink.times[i * 2]).toBeCloseTo(drawnAt, 3);
+      expect(ink.times[i * 2 + 1]).toBeGreaterThan(ink.times[i * 2]);
+    }
   });
 
   it("puts a line drawn again on top, and lets go of its old ink", () => {
@@ -109,34 +99,28 @@ describe("InkTimeline", () => {
     expect(order.slice(-pieces.count).every(({ slot }) => slot === 0)).toBe(
       true,
     );
-    expect(replaced).toHaveLength(pieces.count);
   });
 
-  it("keeps newer ink waiting on top while older ink is laid", () => {
-    timeline.setLasting(1);
-    timeline.holding = true;
+  it("puts older ink under everything, newest first", () => {
     draw([0], 8000);
-    expect(timeline.inkCount).toBe(0);
-    timeline.lay(1, 0);
-    timeline.holding = false;
-    timeline.advance(8100);
-    expect(stack()[0]).toEqual({ slot: 1, piece: 0 });
-    expect(timeline.inkCount).toBe(pieces.count + 1);
+    timeline.layUnder(1, 1, -200, -100);
+    timeline.layUnder(1, 0, -300, -200);
+    const order = stack();
+    expect(order.slice(0, 2)).toEqual([
+      { slot: 1, piece: 0 },
+      { slot: 1, piece: 1 },
+    ]);
+    expect(order[2]).toEqual({ slot: 0, piece: 0 });
   });
 
-  it("fades a line that arrives late in, rather than down", () => {
-    timeline.trace(0, 1, 0, 1, undefined, true);
-    timeline.finish(0, 0);
-    timeline.advance(0);
-    expect(timeline.opacityOf(timeline.wet[0])[0]).toBeCloseTo(0, 2);
-    timeline.advance(ARRIVE_MS / 2);
-    expect(timeline.opacityOf(timeline.wet[0])[0]).toBeCloseTo(LASTING / 2, 2);
-    timeline.advance(ARRIVE_MS + 50);
-    expect(timeline.inkCount).toBe(pieces.count);
+  it("doesn't put an old copy under a piece already on the page", () => {
+    draw([0], 8000);
+    timeline.layUnder(0, 0, -300, -200);
+    expect(timeline.under.count).toBe(0);
   });
 
-  it("doesn't let someone holding still keep everyone's ink wet", () => {
-    for (let now = 0; now < DRY_MS * 2 + LENGTH_MS; now += 50) {
+  it("doesn't let someone holding still hold up everyone's ink", () => {
+    for (let now = 0; now < 12_000 + LENGTH_MS; now += 50) {
       timeline.trace(0, 0.1, now, LENGTH_MS);
       timeline.trace(1, Math.min(1, now / LENGTH_MS), now, LENGTH_MS);
       if (now >= LENGTH_MS) timeline.finish(1, LENGTH_MS);
@@ -149,23 +133,33 @@ describe("InkTimeline", () => {
   it("leaves a line that was cut short where it stopped", () => {
     draw([0], 2000);
     timeline.finish(0, 2000);
-    timeline.advance(2000 + DRY_MS + TAPER_MS + 200);
+    timeline.advance(2000 + TAPER_MS + 200);
     expect(timeline.wet).toHaveLength(0);
     expect(timeline.tipOf(0).progress).toBeCloseTo(0.5);
-    expect(timeline.inkCount).toBeLessThan(pieces.count);
+    expect(timeline.ink.count).toBeLessThan(pieces.count);
   });
 
   it("closes the gaps old ink leaves, keeping the order", () => {
-    timeline.setLasting(1);
+    timeline.layUnder(1, 0, -300, -200);
     for (let pass = 0; pass < 300; pass++) {
-      for (let piece = 0; piece < pieces.count; piece++) timeline.lay(0, piece);
+      const start = pass * 10_000;
+      timeline.begin(0);
+      timeline.trace(0, 1, start + LENGTH_MS, LENGTH_MS);
+      timeline.finish(0, start + LENGTH_MS);
+      timeline.advance(start + LENGTH_MS + TAPER_MS);
     }
-    timeline.lay(1, 0);
     const before = stack();
     const left = timeline.compact()!;
     expect(stack()).toEqual(before);
-    expect(timeline.inkCount).toBe(pieces.count + 1);
-    expect(left(pieces.count * 299)).toBe(0);
-    expect(left(pieces.count * 300 + 1)).toBe(pieces.count + 1);
+    expect(timeline.ink.count).toBe(pieces.count);
+    expect(timeline.under.count).toBe(1);
+    expect(left.ink(pieces.count * 299)).toBe(0);
+    expect(left.ink(pieces.count * 300)).toBe(pieces.count);
+    // Drawn again, a piece still finds its old place.
+    timeline.begin(0);
+    timeline.trace(0, 1, 4_000_000, LENGTH_MS);
+    timeline.finish(0, 4_000_000);
+    timeline.advance(4_000_000 + TAPER_MS);
+    expect(stack()).toEqual(before);
   });
 });

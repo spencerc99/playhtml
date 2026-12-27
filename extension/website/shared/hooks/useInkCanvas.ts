@@ -8,6 +8,7 @@ import {
   type RefObject,
 } from "react";
 import { InkCanvas, type InkStats } from "../ink/InkCanvas";
+import { INK_FADE, type InkFade } from "../ink/inkFade";
 import type { Rect } from "../ink/inkTiles";
 
 /** What a page can ask of the canvas while it plays. */
@@ -24,6 +25,8 @@ export interface InkProps {
   /** Shows this part of the trails' space instead of the default view. Read
    * every frame, so a page can pan and zoom without re-rendering. */
   getView?: () => Rect | null;
+  /** How trails fade with age. INK_FADE by default. */
+  fade?: InkFade;
   /** Use WebGL even without a GPU, for tests and screenshots. */
   allowSoftware?: boolean;
 }
@@ -32,6 +35,7 @@ interface UseInkCanvasOptions {
   hostRef: RefObject<HTMLElement | null>;
   allowSoftware: boolean;
   handleRef: InkProps["handleRef"];
+  fade: InkProps["fade"];
   /** Called with each new canvas, before anything is drawn on it. */
   onReady: (ink: InkCanvas) => void;
   onUnavailable: () => void;
@@ -53,16 +57,16 @@ const pictures = new WeakMap<Element, (scale: number) => HTMLCanvasElement>();
  * `scale` is picture pixels per page pixel. Returns what undoes it.
  */
 export function freezeInk(root: Element, scale: number): () => void {
-  const frozen = [...root.querySelectorAll<HTMLCanvasElement>("canvas")].flatMap(
-    (canvas) => {
-      const picture = pictures.get(canvas)?.(scale);
-      if (!picture) return [];
-      picture.style.cssText = canvas.style.cssText;
-      canvas.after(picture);
-      canvas.style.display = "none";
-      return [{ canvas, picture }];
-    },
-  );
+  const frozen = [
+    ...root.querySelectorAll<HTMLCanvasElement>("canvas"),
+  ].flatMap((canvas) => {
+    const picture = pictures.get(canvas)?.(scale);
+    if (!picture) return [];
+    picture.style.cssText = canvas.style.cssText;
+    canvas.after(picture);
+    canvas.style.display = "none";
+    return [{ canvas, picture }];
+  });
   return () => {
     for (const { canvas, picture } of frozen) {
       picture.remove();
@@ -104,6 +108,7 @@ export function useInkCanvas(options: UseInkCanvasOptions): InkCanvasRefs {
         host.clientHeight * scale,
       ),
     );
+    ink.setFade(latest.current.fade ?? INK_FADE);
     latest.current.onReady(ink);
     const { handleRef } = latest.current;
     if (handleRef) {
@@ -144,6 +149,11 @@ export function useInkCanvas(options: UseInkCanvasOptions): InkCanvasRefs {
       canvas.remove();
     };
   }, [allowSoftware, hostRef]);
+
+  const { fade = INK_FADE } = options;
+  useLayoutEffect(() => {
+    inkRef.current?.setFade(fade);
+  }, [fade]);
 
   return { inkRef, viewRef };
 }

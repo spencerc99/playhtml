@@ -20,8 +20,6 @@ import { AnimatedTrails, type AnimatedTrailsProps } from "./AnimatedTrails";
 export interface InkTrailsProps extends AnimatedTrailsProps, InkProps {
   /** Every trail is on the page from the start, and the loop plays over them. */
   startDrawn?: boolean;
-  /** Opacity ink dries to and keeps for good. COMPLETED_OPACITY by default. */
-  finishedOpacity?: number;
 }
 
 export const InkTrails: React.FC<InkTrailsProps> = memo((props) => {
@@ -32,7 +30,7 @@ export const InkTrails: React.FC<InkTrailsProps> = memo((props) => {
       getView: _view,
       allowSoftware: _allow,
       startDrawn: _drawn,
-      finishedOpacity: _finished,
+      fade: _fade,
       ...rest
     } = props;
     return <AnimatedTrails {...rest} />;
@@ -44,7 +42,6 @@ function GpuTrails(props: InkTrailsProps & { onUnavailable: () => void }) {
   const {
     trailStates,
     timeRange,
-    finishedOpacity,
     cinematic = null,
     cinematicNextSignal = 0,
     allowSoftware = false,
@@ -61,6 +58,7 @@ function GpuTrails(props: InkTrailsProps & { onUnavailable: () => void }) {
     hostRef,
     allowSoftware,
     handleRef: props.handleRef,
+    fade: props.fade,
     onReady: (ink) => {
       const { settings } = latest.current;
       playbackRef.current = new InkPlayback(
@@ -87,7 +85,6 @@ function GpuTrails(props: InkTrailsProps & { onUnavailable: () => void }) {
     const startAtMs = playback.position;
     const carriesOn = playback.setTrails(trailStates, {
       loopMs: timeRange.duration,
-      finishedOpacity,
     });
     if (trailStates.length === 0) {
       inkRef.current.render({ view: viewRef.current }, performance.now());
@@ -201,7 +198,7 @@ function GpuTrails(props: InkTrailsProps & { onUnavailable: () => void }) {
       },
       onFrame: draw,
     });
-  }, [trailStates, timeRange.duration, finishedOpacity]);
+  }, [trailStates, timeRange.duration]);
 
   return (
     <div

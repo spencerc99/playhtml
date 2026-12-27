@@ -4,15 +4,13 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { TrailState } from "../../types";
 import { DEFAULT_SETTINGS } from "../../components/settingsDefaults";
-import { RESTING_OPACITY } from "../../components/trailPrimitives";
 import { getTrailRenderer } from "../../styles/trailRenderers";
 import { InkLivePlayback, SETTLE_MS } from "../inkLivePlayback";
-import { DRY_MS } from "../inkTimeline";
+import { INK_FADE } from "../inkFade";
 import { FakeInk, suddenChanges, type PageInk } from "./fakeInk";
 
 const SETTINGS = { ...DEFAULT_SETTINGS, trailOpacity: 0.8 };
-const RESTING = RESTING_OPACITY * SETTINGS.trailOpacity;
-/** Past settling and drying. */
+/** Past settling. */
 const LONG_AFTER = SETTLE_MS + 20_000;
 
 function makeTrail(id: string, count: number): TrailState {
@@ -52,7 +50,6 @@ beforeEach(() => {
     ink.asCanvas(),
     getTrailRenderer("color"),
     SETTINGS,
-    RESTING_OPACITY,
   );
 });
 
@@ -67,8 +64,7 @@ describe("InkLivePlayback", () => {
     play(300, LONG_AFTER);
     expect(playback.heads).toHaveLength(0);
     expect(removed).toEqual(["a"]);
-    expect(ink.drySlots()).toEqual([0]);
-    expect(ink.page()[0].opacity).toBeCloseTo(RESTING);
+    expect(ink.settledSlots()).toEqual([0]);
   });
 
   it("picks up from the same place when more points arrive", () => {
@@ -92,7 +88,7 @@ describe("InkLivePlayback", () => {
     expect(ink.page().length).toBeGreaterThanOrEqual(before);
     expect(ink.page().length).toBeLessThan(before + 3);
     play(5200, LONG_AFTER);
-    expect(ink.drySlots()).toEqual([0]);
+    expect(ink.settledSlots()).toEqual([0]);
   });
 
   it("starts a new stretch where the last ended when someone comes back", () => {
@@ -105,7 +101,7 @@ describe("InkLivePlayback", () => {
     expect(ink.strokes.get(1)![0]).toEqual(ink.strokes.get(0)!.at(-1));
 
     play(back + 200, back + LONG_AFTER);
-    expect(ink.drySlots()).toEqual([0, 1]);
+    expect(ink.settledSlots()).toEqual([0, 1]);
     expect(removed).toEqual(["a", "a"]);
   });
 
@@ -128,7 +124,7 @@ describe("InkLivePlayback", () => {
     play(300, 400);
     expect(ink.tipOf(0)).toBeLessThan(1);
     play(500, LONG_AFTER);
-    expect(ink.drySlots()).toEqual([0]);
+    expect(ink.settledSlots()).toEqual([0]);
   });
 
   it("starts another stroke for points that come after the page changed size", () => {
@@ -151,33 +147,31 @@ describe("InkLivePlayback", () => {
     expect(ink.strokes.get(1)![0]).toEqual({ x: 380, y: 10 });
   });
 
-  it("dries a crowd's ink, so little is left to redraw", () => {
+  it("settles a crowd's ink, so little is left to redraw", () => {
     const crowd = Array.from({ length: 1000 }, (_, i) => makeTrail(`c${i}`, 5));
     playback.setTrails(crowd, 0);
-    play(0, DRY_MS + 3000);
+    play(0, 4000);
     expect(ink.timeline.wet).toHaveLength(0);
-    expect(ink.drySlots()).toHaveLength(1000);
+    expect(ink.settledSlots()).toHaveLength(1000);
   });
 
-  it.each([RESTING_OPACITY, 0.5, 1])(
-    "never changes ink in one step once it is drawn (dry at %s)",
-    (finishedOpacity) => {
-      playback.setFinishedOpacity(finishedOpacity);
-      const people = Array.from({ length: 6 }, (_, i) =>
-        makeTrail(`p${i}`, 20 + i * 30),
-      );
-      let before: PageInk[] = [];
-      playback.setTrails(people, 0);
-      for (let clockMs = 0; clockMs < LONG_AFTER; clockMs += 100) {
-        play(clockMs, clockMs);
-        const after = ink.page();
-        expect(suddenChanges(before, after)).toEqual([]);
-        before = after;
-      }
-      expect(ink.drySlots()).toHaveLength(6);
-      expect(ink.page()[0].opacity).toBeCloseTo(
-        finishedOpacity * SETTINGS.trailOpacity,
-      );
-    },
-  );
+  it("never changes ink in one step once it is drawn, however long ago", () => {
+    const people = Array.from({ length: 6 }, (_, i) =>
+      makeTrail(`p${i}`, 20 + i * 30),
+    );
+    let before: PageInk[] = [];
+    playback.setTrails(people, 0);
+    for (let clockMs = 0; clockMs < LONG_AFTER; clockMs += 100) {
+      play(clockMs, clockMs);
+      const after = ink.page();
+      expect(suddenChanges(before, after)).toEqual([]);
+      before = after;
+    }
+    expect(ink.settledSlots()).toHaveLength(6);
+    const hourLater = LONG_AFTER + 3_600_000;
+    play(hourLater, hourLater);
+    for (const { opacity } of ink.page()) {
+      expect(opacity).toBeCloseTo(INK_FADE.minimum * SETTINGS.trailOpacity, 3);
+    }
+  });
 });

@@ -1,5 +1,5 @@
-// ABOUTME: Puts trails on the page that were drawn before anyone was looking.
-// ABOUTME: Plays them back very fast, so they stack just as if they had been drawn in their time.
+// ABOUTME: Puts trails on the page that were drawn before anyone was looking, under what is there.
+// ABOUTME: Works back in time from the newest, so they stack just as if they had been drawn in their time.
 
 import type { InkCanvas } from "./InkCanvas";
 
@@ -21,24 +21,28 @@ export interface PastTrail {
 interface OpenTrail {
   past: PastTrail;
   slot: number;
+  /** The piece to lay next, from the last to the first. */
   next: number;
 }
 
+const endOf = ({ startsAt, durationMs }: PastTrail) => startsAt + durationMs;
+
 export class InkBacklog {
+  /** Latest to end first. */
   private waiting: PastTrail[] = [];
   private at = 0;
   private open: OpenTrail[] = [];
-  private startsAt = 0;
-  private endsAt = 0;
-  private playedTo = -Infinity;
+  /** How far back it has got. */
+  private playedTo = Infinity;
   private began: number | null = null;
+  private from = 0;
+  private to = 0;
 
   constructor(
     private readonly ink: InkCanvas,
     private readonly onDone: (past: PastTrail) => void,
-    /** Fades the trails in one after another over this long, on top of the page,
-     * rather than laying them down as old ink. */
-    private readonly arriveOverMs = 0,
+    /** Spreads the trails out over this long. */
+    private readonly overMs = 0,
   ) {}
 
   get isEmpty(): boolean {
@@ -48,16 +52,15 @@ export class InkBacklog {
   add(trails: readonly PastTrail[]): void {
     if (trails.length === 0) return;
     this.waiting = [...this.waiting.slice(this.at), ...trails].sort(
-      (a, b) => a.startsAt - b.startsAt,
+      (a, b) => endOf(b) - endOf(a),
     );
     this.at = 0;
-    this.startsAt = this.waiting[0].startsAt;
-    this.endsAt = this.waiting.reduce(
-      (end, { startsAt, durationMs }) => Math.max(end, startsAt + durationMs),
-      -Infinity,
+    this.from = endOf(this.waiting[0]);
+    this.to = this.waiting.reduce(
+      (start, { startsAt }) => Math.min(start, startsAt),
+      Infinity,
     );
-    this.playedTo = Math.min(this.playedTo, this.startsAt);
-    if (this.open.length === 0) this.playedTo = this.startsAt;
+    this.playedTo = Math.max(this.playedTo, this.from);
     this.began = null;
   }
 
@@ -85,66 +88,53 @@ export class InkBacklog {
     if (this.isEmpty) return;
     this.began ??= now;
     const target =
-      this.arriveOverMs > 0
-        ? this.startsAt +
-          (this.endsAt - this.startsAt) *
-            Math.min(1, (now - this.began) / this.arriveOverMs)
-        : Infinity;
+      this.overMs > 0
+        ? this.from -
+          (this.from - this.to) * Math.min(1, (now - this.began) / this.overMs)
+        : -Infinity;
     const startedAt = performance.now();
     while (!this.isEmpty && performance.now() - startedAt < FRAME_MS) {
       if (this.open.length === 0) {
-        this.playedTo = Math.max(this.playedTo, this.waiting[this.at].startsAt);
+        this.playedTo = Math.min(this.playedTo, endOf(this.waiting[this.at]));
       }
-      if (this.playedTo > target) break;
-      this.playedTo += STEP_MS;
-      this.step(now);
-      if (this.playedTo >= target) break;
+      if (this.playedTo < target) break;
+      this.playedTo -= STEP_MS;
+      this.step();
+      if (this.playedTo <= target) break;
     }
   }
 
-  private step(now: number): void {
+  private step(): void {
     const { ink, playedTo } = this;
     while (
       this.at < this.waiting.length &&
-      this.waiting[this.at].startsAt <= playedTo
+      endOf(this.waiting[this.at]) >= playedTo
     ) {
       const past = this.waiting[this.at++];
-      this.open.push({ past, slot: past.slot(), next: 0 });
+      const slot = past.slot();
+      const next = (ink.piecesOf(slot)?.count ?? 0) - 1;
+      this.open.push({ past, slot, next });
     }
-    const due: { slot: number; piece: number; at: number }[] = [];
+    const due: { slot: number; piece: number; from: number; to: number }[] = [];
     this.open = this.open.filter((trail) => {
       const { past, slot } = trail;
       const { startsAt, durationMs } = past;
-      const pieces = ink.piecesOf(slot);
-      const progress = Math.min(
-        1,
-        (playedTo - startsAt) / Math.max(1, durationMs),
-      );
-      if (this.arriveOverMs > 0) {
-        // Squeezed into the last few ms, which keeps the pieces in order.
-        ink.traceStroke(
-          slot,
-          progress,
-          now,
-          durationMs / 1000,
-          undefined,
-          true,
-        );
-        if (progress >= 1) ink.finishStroke(slot, now);
-      } else if (pieces) {
-        while (
-          trail.next < pieces.count &&
-          pieces.starts[trail.next] <= progress
-        ) {
-          const at = startsAt + pieces.starts[trail.next] * durationMs;
-          due.push({ slot, piece: trail.next++, at });
+      const starts = ink.piecesOf(slot)?.starts;
+      if (starts) {
+        for (; trail.next >= 0; trail.next--) {
+          const piece = trail.next;
+          const from = startsAt + starts[piece] * durationMs;
+          if (from < playedTo) return true;
+          const to = startsAt + starts[piece + 1] * durationMs;
+          due.push({ slot, piece, from, to });
         }
       }
-      if (progress < 1) return true;
       this.onDone(past);
       return false;
     });
-    due.sort((a, b) => a.at - b.at);
-    for (const { slot, piece } of due) ink.layPiece(slot, piece);
+    due.sort((a, b) => b.from - a.from);
+    for (const { slot, piece, from, to } of due) {
+      ink.layUnder(slot, piece, from, to);
+    }
   }
 }

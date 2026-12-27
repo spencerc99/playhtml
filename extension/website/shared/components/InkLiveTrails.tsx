@@ -8,7 +8,6 @@ import { useCinematicCamera } from "../hooks/useCinematicCamera";
 import { useInkCanvas, type InkProps } from "../hooks/useInkCanvas";
 import type { TrailSoundFrame } from "../sound/types";
 import { getTrailRenderer } from "../styles/trailRenderers";
-import { COMPLETED_OPACITY } from "./trailPrimitives";
 import {
   LiveTrails,
   createLiveSoundFrame,
@@ -22,10 +21,7 @@ export type InkLiveTrailsProps = Omit<
   LiveTrailsProps,
   "keepSettled" | "startDrawn"
 > &
-  InkProps & {
-    /** Opacity ink dries to and keeps for good. COMPLETED_OPACITY by default. */
-    finishedOpacity?: number;
-  };
+  InkProps;
 
 /** How many people's trails to keep growing at once. On the GPU, one past the
  * cap stays on the page as ink; as SVG it goes, because each one that stays
@@ -41,7 +37,7 @@ export const InkLiveTrails: React.FC<InkLiveTrailsProps> = memo((props) => {
       handleRef: _handle,
       getView: _view,
       allowSoftware: _allow,
-      finishedOpacity: _finished,
+      fade: _fade,
       ...rest
     } = props;
     return <LiveTrails {...rest} />;
@@ -85,7 +81,6 @@ function GpuLiveTrails(
     cinematic = null,
     cinematicNextSignal = 0,
     allowSoftware = false,
-    finishedOpacity = COMPLETED_OPACITY,
     settings,
   } = props;
   // The frame loop reads everything through this, so a changed prop never
@@ -99,13 +94,13 @@ function GpuLiveTrails(
     hostRef,
     allowSoftware,
     handleRef: props.handleRef,
+    fade: props.fade,
     onReady: (ink) => {
       const { settings } = latest.current;
       playbackRef.current = new InkLivePlayback(
         ink,
         getTrailRenderer(settings.trailVisualStyle ?? "color"),
         settings,
-        latest.current.finishedOpacity,
       );
     },
     onResize: (_ink, scaleX, scaleY) =>
@@ -126,10 +121,6 @@ function GpuLiveTrails(
       settings,
     );
   }, [settings]);
-
-  useEffect(() => {
-    playbackRef.current?.setFinishedOpacity(finishedOpacity);
-  }, [finishedOpacity]);
 
   useEffect(() => {
     playbackRef.current?.setTrails(trailStates, clock(performance.now()));
