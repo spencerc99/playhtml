@@ -34,6 +34,8 @@ describe("background upload flushing", () => {
   });
 
   afterEach(() => {
+    vi.doUnmock("../storage/playerIdentity");
+    vi.doUnmock("../storage/siteDelete");
     if (originalDefineBackground === undefined) {
       delete (globalThis as any).defineBackground;
     } else {
@@ -116,12 +118,15 @@ describe("background upload flushing", () => {
     expect(response).toEqual({ success: true });
     expect(store.getPendingEvents).toHaveBeenCalledWith(500);
     expect(uploadEvents).toHaveBeenCalledWith([navigationEvent]);
-    expect(store.markEventsAsUploaded).toHaveBeenCalledWith([
-      "event-1",
-      "scrap-1",
-      "me-1",
-      "off-1",
+    // Kept-local events are settled first, so a failing upload never leaves
+    // them waiting to be sent under a later setting.
+    expect(store.markEventsAsUploaded.mock.calls).toEqual([
+      [["scrap-1", "me-1", "off-1"]],
+      [["event-1"]],
     ]);
+    expect(store.markEventsAsUploaded.mock.invocationCallOrder[0]).toBeLessThan(
+      uploadEvents.mock.invocationCallOrder[0],
+    );
   });
 
   it("runs one drain at a time and one follow-up drain for requests during a drain", async () => {
@@ -210,19 +215,48 @@ describe("background upload flushing", () => {
     expect(store.markEventsAsUploaded).toHaveBeenNthCalledWith(2, ["event-2"]);
   });
 
-  it("settles events that are not shared as they are stored", async () => {
-    const sharedEvent = makeEvent("event-1");
-    const localEvent = makeEvent("local-1", "cursor");
-    const justMeEvent = makeEvent("me-1", "navigation", "https://news.chase.com/a");
-    const store = { addEvents: vi.fn().mockResolvedValue([]) };
+  it("sends nothing while a site is being deleted from the server", async () => {
+    const pending = [makeEvent("event-1")];
+    const steps: string[] = [];
+    let finishServerDelete: () => void = () => {};
+    const store = {
+      getPendingEvents: vi.fn(async () => [...pending]),
+      markEventsAsUploaded: vi.fn().mockResolvedValue(undefined),
+      deleteEventsForSite: vi.fn(async () => {
+        steps.push("deleted here");
+        pending.length = 0;
+        return { deleted: 1, scrapIds: [], imageSrcs: [] };
+      }),
+    };
+    const uploadEvents = vi.fn(async () => {
+      steps.push("uploaded");
+    });
     const onMessageAddListener = vi.fn();
 
     vi.doMock("../storage/LocalEventStore", () => ({
       LocalEventStore: vi.fn(() => store),
     }));
-    vi.doMock("../storage/sync", () => ({ uploadEvents: vi.fn() }));
+    vi.doMock("../storage/sync", () => ({ uploadEvents }));
     vi.doMock("../storage/restore", () => ({
       restoreEventsFromServer: vi.fn(),
+    }));
+    vi.doMock("../storage/playerIdentity", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("../storage/playerIdentity")>()),
+      forgetDiscoveredSites: vi.fn().mockResolvedValue(undefined),
+      getStoredPlayerIdentity: vi
+        .fn()
+        .mockResolvedValue({ public: { publicKey: "pk" }, privateKey: {} }),
+    }));
+    vi.doMock("../storage/siteDelete", () => ({
+      deleteSiteEventsFromServer: vi.fn(
+        () =>
+          new Promise<number>((resolve) => {
+            finishServerDelete = () => {
+              steps.push("deleted on the server");
+              resolve(1);
+            };
+          }),
+      ),
     }));
     vi.doMock("webextension-polyfill", () => ({
       default: {
@@ -230,8 +264,6 @@ describe("background upload flushing", () => {
           local: {
             get: vi.fn().mockResolvedValue({
               collection_mode_navigation: "shared",
-              collection_mode_cursor: "local",
-              site_settings: { "chase.com": { level: "just-me", since: 1 } },
             }),
             set: vi.fn().mockResolvedValue(undefined),
             remove: vi.fn().mockResolvedValue(undefined),
@@ -240,7 +272,7 @@ describe("background upload flushing", () => {
         runtime: {
           onInstalled: { addListener: vi.fn() },
           onMessage: { addListener: onMessageAddListener },
-          getURL: vi.fn((path: string) => `chrome-extension://test/${path}`),
+          getURL: vi.fn((path: string) => `chrome-extension://test${path}`),
         },
         tabs: { create: vi.fn().mockResolvedValue(undefined) },
         alarms: {
@@ -259,21 +291,92 @@ describe("background upload flushing", () => {
     await import("../entrypoints/background");
 
     const listener = onMessageAddListener.mock.calls[0][0];
-    const events = [sharedEvent, localEvent, justMeEvent].map((event) => ({
-      ...event,
-      uploaded: false,
+    const send = (message: unknown) =>
+      new Promise((resolve) => {
+        listener(
+          message,
+          { url: "chrome-extension://test/options.html" },
+          resolve,
+        );
+      });
+
+    const deletion = send({ type: "DELETE_SITE_DATA", host: "example.com" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await send({ type: "FLUSH_PENDING_UPLOADS" });
+    finishServerDelete();
+
+    expect(await deletion).toEqual({
+      success: true,
+      localDeleted: 1,
+      serverDeleted: 1,
+    });
+    expect(steps).toEqual(["deleted on the server", "deleted here"]);
+  });
+
+  it("settles events kept on this device as they are stored, so turning sharing on later never sends them", async () => {
+    const store = { addEvents: vi.fn().mockResolvedValue([]) };
+    const onMessageAddListener = vi.fn();
+    vi.doMock("../storage/LocalEventStore", () => ({
+      LocalEventStore: vi.fn(() => store),
     }));
+    vi.doMock("../storage/restore", () => ({
+      restoreEventsFromServer: vi.fn(),
+    }));
+    vi.doMock("webextension-polyfill", () => ({
+      default: {
+        storage: {
+          local: {
+            get: vi.fn().mockResolvedValue({
+              collection_mode_navigation: "shared",
+              collection_mode_keyboard: "local",
+              site_settings: { "chase.com": { level: "just-me", since: 1 } },
+            }),
+            set: vi.fn().mockResolvedValue(undefined),
+            remove: vi.fn().mockResolvedValue(undefined),
+          },
+        },
+        runtime: {
+          onInstalled: { addListener: vi.fn() },
+          onMessage: { addListener: onMessageAddListener },
+          getURL: vi.fn((path: string) => `chrome-extension://test/${path}`),
+          sendMessage: vi.fn().mockResolvedValue(undefined),
+        },
+        tabs: { create: vi.fn().mockResolvedValue(undefined) },
+        alarms: {
+          get: vi.fn().mockResolvedValue(undefined),
+          create: vi.fn(),
+          onAlarm: { addListener: vi.fn() },
+        },
+      },
+    }));
+    (globalThis as any).defineBackground = (setup: () => void) => {
+      setup();
+      return setup;
+    };
+    await import("../entrypoints/background");
+
+    const events = [
+      makeEvent("shared-1"),
+      makeEvent("typed-1", "keyboard"),
+      makeEvent("just-me-1", "navigation", "https://chase.com/a"),
+    ].map((event) => ({ ...event, uploaded: false }));
     const response = await new Promise((resolve) => {
-      listener({ type: "STORE_EVENTS", events }, {}, resolve);
+      onMessageAddListener.mock.calls[0][0](
+        { type: "STORE_EVENTS", events },
+        {},
+        resolve,
+      );
     });
 
-    // Pending events are uploaded whenever sharing is on at the next upload,
-    // so one recorded while it was off must never be stored as pending.
     expect(response).toEqual({ success: true });
-    expect(store.addEvents).toHaveBeenCalledWith([
-      expect.objectContaining({ id: "event-1", uploaded: false }),
-      expect.objectContaining({ id: "local-1", uploaded: true }),
-      expect.objectContaining({ id: "me-1", uploaded: true }),
+    expect(
+      store.addEvents.mock.calls[0][0].map(
+        (event: { id: string; uploaded: boolean }) => [event.id, event.uploaded],
+      ),
+    ).toEqual([
+      ["shared-1", false],
+      ["typed-1", true],
+      ["just-me-1", true],
     ]);
   });
 });

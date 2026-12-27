@@ -187,6 +187,12 @@ export const PIECE_MATERIAL_STYLES = `
     transform: none;
   }
 
+  /* A picture pulled out of its proportions stretches, as the bake draws it. */
+  .collage-piece__source .scrap-collage__image,
+  .collage-piece__source .scrap-collage__cursor {
+    object-fit: fill;
+  }
+
   /* The swatch stand-in follows the same box as the cursor it sits under. */
   .collage-piece__source .scrap-collage__swatch,
   .collage-tray__thumb .scrap-collage__swatch {

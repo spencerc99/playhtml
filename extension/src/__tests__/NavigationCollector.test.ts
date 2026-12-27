@@ -165,7 +165,7 @@ describe("NavigationCollector", () => {
   });
 
   describe("popstate event", () => {
-    it("emits popstate event with URL and state", () => {
+    it("emits popstate event with URL, without the page history state", () => {
       collector.enable();
       emitCallback.mockClear(); // Ignore synthetic initial focus.
 
@@ -194,7 +194,8 @@ describe("NavigationCollector", () => {
       const call = emitCallback.mock.calls[0][0] as NavigationEventData;
       expect(call.event).toBe("popstate");
       expect(call.url).toBe("https://example.com/page?page=2");
-      expect(call.state).toEqual(mockState);
+      // Sites keep drafts and tokens there, and it may not even serialize.
+      expect(call).not.toHaveProperty("state");
       expect(call.page_ref).toBeTruthy();
       expect(call.canonical_url).toContain("https://example.com/page?page=2");
     });
@@ -209,7 +210,7 @@ describe("NavigationCollector", () => {
       expect(emitCallback).toHaveBeenCalledTimes(1);
       const call = emitCallback.mock.calls[0][0] as NavigationEventData;
       expect(call.event).toBe("popstate");
-      expect(call.state).toBeNull();
+      expect(call).not.toHaveProperty("state");
     });
   });
 
@@ -232,6 +233,36 @@ describe("NavigationCollector", () => {
       expect(call.title).toBeTruthy();
     });
 
+    it("starts a new visit when the page stays after beforeunload", () => {
+      // A download link and a cancelled leave both fire beforeunload.
+      collector.enable();
+      window.dispatchEvent(new Event("beforeunload"));
+      emitCallback.mockClear();
+
+      document.dispatchEvent(new Event("pointermove"));
+
+      expect(emitCallback.mock.calls.map(([data]) => data.event)).toEqual(["focus"]);
+    });
+
+    it("closes the visit when the page goes without beforeunload", () => {
+      collector.enable();
+      emitCallback.mockClear();
+
+      collector.leavePage();
+
+      expect(emitCallback.mock.calls.map(([data]) => data.event)).toEqual(["blur"]);
+    });
+
+    it("does not close the visit twice", () => {
+      collector.enable();
+      window.dispatchEvent(new Event("beforeunload"));
+      emitCallback.mockClear();
+
+      collector.leavePage();
+
+      expect(emitCallback).not.toHaveBeenCalled();
+    });
+
     it("opens a new session on input when the page stays", () => {
       collector.enable();
       emitCallback.mockClear();
@@ -251,11 +282,11 @@ describe("NavigationCollector", () => {
       emitCallback.mockClear();
 
       window.dispatchEvent(new Event("beforeunload"));
-      window.dispatchEvent(new Event("pagehide"));
+      collector.leavePage();
       expect(emitCallback).toHaveBeenCalledTimes(1);
 
       window.dispatchEvent(new Event("pointermove"));
-      window.dispatchEvent(new Event("pagehide"));
+      collector.leavePage();
 
       expect(emitCallback.mock.calls.map(([data]) => data.event)).toEqual([
         "beforeunload",

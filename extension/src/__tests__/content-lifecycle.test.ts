@@ -30,7 +30,7 @@ vi.mock("webextension-polyfill", () => ({
   },
 }));
 
-const managers = vi.hoisted((): { flushForUnload: Mock }[] => []);
+const managers = vi.hoisted((): { flushAll: Mock; stopAll: Mock }[] => []);
 
 vi.mock("../collectors/CollectorManager", () => ({
   CollectorManager: class {
@@ -38,9 +38,11 @@ vi.mock("../collectors/CollectorManager", () => ({
       managers.push(this);
     }
     registerCollector = vi.fn();
-    setSiteOff = vi.fn().mockResolvedValue(undefined);
+    setSiteLevel = vi.fn().mockResolvedValue(undefined);
     init = vi.fn().mockResolvedValue(undefined);
-    flushForUnload = vi.fn(() => Promise.resolve());
+    stopAll = vi.fn(() => Promise.resolve());
+    flushAll = vi.fn(() => Promise.resolve());
+    resume = vi.fn(() => Promise.resolve());
     pauseAll = vi.fn();
     resumeAll = vi.fn();
     getCollectorStatuses = vi.fn(() => []);
@@ -134,9 +136,12 @@ describe("content page-lifecycle wiring", () => {
         persisted: true,
       }));
 
-      await vi.waitFor(() => {
-        expect(injected).toHaveBeenCalledTimes(2);
-      });
+      await vi.waitFor(
+        () => {
+          expect(injected).toHaveBeenCalledTimes(2);
+        },
+        { timeout: 5000 },
+      );
 
       // A second round trip must also restore — the listeners are not one-shot.
       window.dispatchEvent(new PageTransitionEvent("pagehide", {
@@ -146,9 +151,12 @@ describe("content page-lifecycle wiring", () => {
         persisted: true,
       }));
 
-      await vi.waitFor(() => {
-        expect(injected).toHaveBeenCalledTimes(3);
-      });
+      await vi.waitFor(
+        () => {
+          expect(injected).toHaveBeenCalledTimes(3);
+        },
+        { timeout: 5000 },
+      );
     } finally {
       document.removeEventListener("playhtml:configure-identity", injected);
     }
@@ -295,7 +303,7 @@ describe("content page-lifecycle wiring", () => {
     expect(sendResponse).toHaveBeenCalledWith({ success: true });
   });
 
-  it("flushes collected events every time the page may be going away", async () => {
+  it("saves collected events every time the page may be going away", async () => {
     const contentScript = (await import("../entrypoints/content")).default as {
       main: () => void;
     };
@@ -303,13 +311,14 @@ describe("content page-lifecycle wiring", () => {
 
     await vi.waitFor(() => {
       window.dispatchEvent(new Event("beforeunload"));
-      expect(managers[0]?.flushForUnload).toHaveBeenCalled();
+      expect(managers[0]?.flushAll).toHaveBeenCalled();
     });
-    const { flushForUnload } = managers[0];
-    flushForUnload.mockClear();
+    const { flushAll, stopAll } = managers[0];
+    flushAll.mockClear();
     window.dispatchEvent(new Event("beforeunload"));
     window.dispatchEvent(new PageTransitionEvent("pagehide"));
 
-    expect(flushForUnload).toHaveBeenCalledTimes(2);
+    expect(flushAll).toHaveBeenCalledTimes(1);
+    expect(stopAll).toHaveBeenCalledTimes(1);
   });
 });

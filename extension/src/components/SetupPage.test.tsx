@@ -87,7 +87,7 @@ async function exportFile(
     contents: {
       history: 2,
       you: true,
-      youColor: "#aa3366",
+      youColor: person.public.playerStyle.colorPalette[0],
       youId: person.public.publicKey,
       ...(setup ? { setup: true } : {}),
     },
@@ -282,6 +282,40 @@ describe("SetupPage", () => {
         expect.objectContaining({ onboarding_complete: "true" }),
       );
       expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      cleanup(root, container);
+    }
+  });
+
+  it("becomes the person the preview showed when two files hold different ones", async () => {
+    vi.mocked(browser.runtime.sendMessage).mockResolvedValue({
+      success: true,
+      imported: 2,
+      alreadyHeld: 0,
+      scrapsAdded: false,
+    });
+    const { container, root } = await renderSetup();
+
+    try {
+      await click(container, "Import your data");
+      await pickFile(
+        container,
+        await exportFile(),
+        await exportFile(undefined, undefined, {
+          ...importedPerson,
+          public: { ...importedPerson.public, publicKey: "pk_someone_else" },
+        }),
+      );
+      await eventually(() =>
+        expect(container.textContent).toContain("pk_impo…person"),
+      );
+      await click(container, "Import");
+      await eventually(() =>
+        expect(container.textContent).toContain("Imported 4 events."),
+      );
+      expect(vi.mocked(saveStoredPlayerIdentity).mock.calls).toEqual([
+        [importedPerson],
+      ]);
     } finally {
       cleanup(root, container);
     }
@@ -650,6 +684,74 @@ describe("SetupPage", () => {
       await click(container, "Close setup");
       await vi.waitFor(() => {
         expect(browser.tabs.remove).toHaveBeenCalledWith(1);
+      });
+    } finally {
+      cleanup(root, container);
+    }
+  });
+
+  it("completes setup when the subscription request gets no answer", async () => {
+    vi.mocked(fetch).mockImplementationOnce(
+      (_url, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () =>
+            reject(init.signal?.reason),
+          );
+        }),
+    );
+    const abort = new AbortController();
+    const timeout = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockReturnValue(abort.signal);
+    const { container, root } = await renderSetup();
+
+    try {
+      await fillEmail(container, "person@example.com");
+      await click(container, "Get started");
+      await click(container, "Continue");
+      await click(container, "Finish setup");
+      await act(async () => abort.abort());
+
+      await vi.waitFor(() =>
+        expect(browser.storage.local.set).toHaveBeenCalledWith({
+          onboarding_complete: "true",
+          newtab_takeover_enabled: true,
+        }),
+      );
+    } finally {
+      timeout.mockRestore();
+      cleanup(root, container);
+    }
+  });
+
+  it("starts from the choices saved before when it is opened again", async () => {
+    vi.mocked(browser.storage.local.get).mockResolvedValue({
+      collection_mode_cursor: "local",
+      collection_mode_navigation: "local",
+      collection_mode_viewport: "local",
+      collection_mode_keyboard: "off",
+      collection_keyboard_privacy_level: 100,
+      newtab_takeover_enabled: false,
+    });
+    const { container, root } = await renderSetup();
+
+    try {
+      await click(container, "Get started");
+      expect(container.textContent).toContain(
+        "collector choices: cursor local, keyboard off",
+      );
+      await click(container, "Continue");
+      expect(browser.storage.local.set).toHaveBeenCalledWith(
+        expect.objectContaining({
+          collection_mode_cursor: "local",
+          collection_mode_keyboard: "off",
+          collection_keyboard_privacy_level: 100,
+        }),
+      );
+      await click(container, "Finish setup");
+      expect(browser.storage.local.set).toHaveBeenCalledWith({
+        onboarding_complete: "true",
+        newtab_takeover_enabled: false,
       });
     } finally {
       cleanup(root, container);

@@ -40,7 +40,6 @@ export class NavigationCollector extends BaseCollector<NavigationEventData> {
   private visibilityChangeHandler?: () => void;
   private popstateHandler?: (e: PopStateEvent) => void;
   private beforeunloadHandler?: (e: BeforeUnloadEvent) => void;
-  private pagehideHandler?: () => void;
   private activityHandler?: () => void;
 
   // Idle detection: the clock stops after IDLE_TIMEOUT_MS without input, or
@@ -95,7 +94,7 @@ export class NavigationCollector extends BaseCollector<NavigationEventData> {
     };
     
     // Popstate handler (back/forward navigation)
-    this.popstateHandler = (e: PopStateEvent) => {
+    this.popstateHandler = () => {
       if (this.isDuplicate('popstate')) {
         return;
       }
@@ -103,7 +102,6 @@ export class NavigationCollector extends BaseCollector<NavigationEventData> {
       this.emitDiscreteEvent({
         event: 'popstate',
         url: window.location.href,
-        state: e.state,
         ...this.getPageSnapshot(window.location.href),
       });
       
@@ -112,29 +110,17 @@ export class NavigationCollector extends BaseCollector<NavigationEventData> {
     
     // Beforeunload handler (page leaving)
     this.beforeunloadHandler = (e: BeforeUnloadEvent) => {
-      // Never deduped: each one closes the session it leaves
+      // Don't dedupe beforeunload
       this.emitDiscreteEvent({
         event: 'beforeunload',
         from_url: window.location.href,
         ...this.getPageSnapshot(window.location.href),
       });
       this.updateLastEvent('beforeunload');
-      // The page may stay (a download link) or come back from the
-      // back/forward cache; the next input then opens a new session.
+      // The page stays when the link was a download or mail link, or the person
+      // chose to stay. The next input then resumes the session, as after idling.
+      this.clearIdleTimer();
       this.idle = true;
-    };
-
-    // Input while the next page loads opens a session that beforeunload can no
-    // longer close, so leaving closes it here.
-    this.pagehideHandler = () => {
-      if (this.idle || document.visibilityState !== 'visible') return;
-      this.idle = true;
-      this.emitDiscreteEvent({
-        event: 'blur',
-        visibility_state: 'visible',
-        ...this.getPageSnapshot(),
-      });
-      this.updateLastEvent('blur');
     };
     
     // Any input marks the tab active and resumes a session that went idle
@@ -157,7 +143,6 @@ export class NavigationCollector extends BaseCollector<NavigationEventData> {
     document.addEventListener('visibilitychange', this.visibilityChangeHandler);
     window.addEventListener('popstate', this.popstateHandler);
     window.addEventListener('beforeunload', this.beforeunloadHandler);
-    window.addEventListener('pagehide', this.pagehideHandler);
     for (const type of ACTIVITY_EVENTS) {
       window.addEventListener(type, this.activityHandler, { capture: true, passive: true });
     }
@@ -205,11 +190,20 @@ export class NavigationCollector extends BaseCollector<NavigationEventData> {
       window.removeEventListener('beforeunload', this.beforeunloadHandler);
       this.beforeunloadHandler = undefined;
     }
+  }
 
-    if (this.pagehideHandler) {
-      window.removeEventListener('pagehide', this.pagehideHandler);
-      this.pagehideHandler = undefined;
-    }
+  /**
+   * iPhone Safari sends no beforeunload, so close the visit here if nothing has.
+   */
+  leavePage(): void {
+    if (!this.enabled || this.idle || document.hidden) return;
+    this.emitDiscreteEvent({
+      event: 'blur',
+      visibility_state: 'hidden',
+      ...this.getPageSnapshot(),
+    });
+    this.updateLastEvent('blur');
+    this.idle = true;
   }
 
   /**

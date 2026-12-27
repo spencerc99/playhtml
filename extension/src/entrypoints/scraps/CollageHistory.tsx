@@ -260,6 +260,7 @@ export function CollageHistory({
     inBackground(releaseCollageImages(id));
     // Keeps the other copy of the extension on an iPhone from bringing it back.
     inBackground(recordCollageDeletion(id));
+    setError(null);
     setConfirmingId(null);
     setSummaries((current) =>
       current ? current.filter((entry) => entry.id !== id) : current,

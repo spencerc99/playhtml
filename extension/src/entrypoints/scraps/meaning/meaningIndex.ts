@@ -23,7 +23,14 @@ function openDatabase(): Promise<IDBDatabase> {
         db.createObjectStore(VECTORS, { keyPath: "src" });
       }
     };
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => {
+      // The browser closes the database itself after a storage failure such as
+      // a full disk; the next use opens it again.
+      request.result.onclose = () => {
+        opening = null;
+      };
+      resolve(request.result);
+    };
     request.onerror = () => {
       opening = null;
       reject(request.error);
@@ -77,5 +84,17 @@ export async function clearMeaningVectors(): Promise<void> {
   const db = await openDatabase();
   const transaction = db.transaction(VECTORS, "readwrite");
   transaction.objectStore(VECTORS).clear();
+  await done(transaction);
+}
+
+/** Forgets what was seen in these pictures, once their scraps are deleted. */
+export async function forgetMeaningVectors(
+  srcs: readonly string[],
+): Promise<void> {
+  if (srcs.length === 0) return;
+  const db = await openDatabase();
+  const transaction = db.transaction(VECTORS, "readwrite");
+  const store = transaction.objectStore(VECTORS);
+  for (const src of srcs) store.delete(src);
   await done(transaction);
 }

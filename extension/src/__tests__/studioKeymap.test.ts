@@ -35,6 +35,30 @@ const IDLE: KeymapContext = {
 };
 
 describe("isTypingTarget", () => {
+  it("does not count a slider or a tick box, which only keep focus", () => {
+    const slider = { tagName: "INPUT", type: "range" };
+    const tick = { tagName: "INPUT", type: "checkbox" };
+    expect(isTypingTarget(press("a", { target: slider }))).toBe(false);
+    expect(isTypingTarget(press("a", { target: tick }))).toBe(false);
+    expect(
+      isTypingTarget(press("a", { target: { tagName: "INPUT", type: "text" } })),
+    ).toBe(true);
+    const tuning = { ...IDLE, mode: "cutout" as const };
+    expect(
+      studioCommandFor(press("Escape", { target: slider }), tuning),
+    ).toEqual({ kind: "cancel" });
+    expect(studioCommandFor(press("Enter", { target: slider }), tuning)).toEqual(
+      { kind: "confirm" },
+    );
+    expect(
+      studioCommandFor(press("z", { ctrlKey: true, target: slider }), tuning),
+    ).toEqual({ kind: "undo" });
+    // The arrows still move the slider.
+    expect(
+      studioCommandFor(press("ArrowLeft", { target: slider }), IDLE),
+    ).toBeNull();
+  });
+
   it("recognizes the fields a person types into", () => {
     expect(isTypingTarget(press("a", { target: { tagName: "INPUT" } }))).toBe(
       true,

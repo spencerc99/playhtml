@@ -28,3 +28,5 @@ extension/website/public/changelog/media/ and reference them here:
 - A new cursor color now shows right away on Wikipedia articles you already have open.
 - Wikipedia chat no longer loses messages when you send two quickly or your connection drops for a moment.
 - Wikipedia chat keeps what you were typing when you minimize it, and works with Japanese, Chinese, and Korean keyboards.
+- More automatic exclusions of sensitive text input for text collecting
+- Bug fixes and performance
