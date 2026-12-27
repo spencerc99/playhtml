@@ -14,7 +14,7 @@ export interface InkFade {
 export const SLOW = 8;
 
 export const INK_FADE: InkFade = {
-  halfLifeMs: 6000,
+  halfLifeMs: 8000,
   minimum: 0.06,
   linger: 0.2,
 };
