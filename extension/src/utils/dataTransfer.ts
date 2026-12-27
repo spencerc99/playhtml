@@ -3,7 +3,9 @@
 
 import type { PlayerIdentity } from "@playhtml/common";
 import type { CollectionEvent } from "@playhtml/extension-types";
+import type { FeatureOverrides } from "../flags";
 import type { StoredPlayerIdentity } from "../storage/playerIdentity";
+import type { ExportedSetup } from "./exportedSetup";
 import type { ExportContents } from "./importStream";
 
 /** Events per export page; small enough that one page stays far below message limits. */
@@ -63,6 +65,10 @@ export interface ExportSections {
   identity: PlayerIdentity | null;
   /** The private side of the identity, only when the person chose to bring it. */
   you?: StoredPlayerIdentity | null;
+  /** Setup choices, so a new browser doesn't have to ask for them again. */
+  setup?: ExportedSetup | null;
+  /** Experiments this person turned on or off. Only written along with `you`. */
+  experiments?: FeatureOverrides;
   onProgress?: (
     section: "events" | "images" | "collages",
     written: number,
@@ -112,7 +118,13 @@ export async function gzipExport(sections: ExportSections): Promise<Blob> {
       yield "]";
     }
     yield `,"identity":${JSON.stringify(sections.identity)}`;
-    if (sections.you) yield `,"you":${JSON.stringify(sections.you)}`;
+    if (sections.setup) yield `,"setup":${JSON.stringify(sections.setup)}`;
+    if (sections.you) {
+      yield `,"you":${JSON.stringify(sections.you)}`;
+      // After the identity, so an import knows whose choices these are.
+      if (sections.experiments && Object.keys(sections.experiments).length > 0)
+        yield `,"experiments":${JSON.stringify(sections.experiments)}`;
+    }
     yield "}";
   }
 

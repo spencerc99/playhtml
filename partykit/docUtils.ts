@@ -14,6 +14,10 @@ import { Buffer } from "node:buffer";
 
 const META_MAP_NAME = "__playhtml_meta";
 
+// Transaction origin for swapping in a whole document, so update listeners can
+// tell it apart from an edit.
+export const REPLACE_DOC_ORIGIN = "hard-reset";
+
 /**
  * Extract plain JSON data from a Y.Doc's play structure.
  * Uses SyncedStore to access the data exactly as PlayHTML clients do.
@@ -71,9 +75,6 @@ export function replaceDocFromSnapshot(
 ): void {
   const buffer = new Uint8Array(Buffer.from(snapshotBase64, "base64"));
 
-  // Use a specific origin to help distinguish this "system" update if needed
-  const origin = "hard-reset";
-
   doc.transact(() => {
     // NUCLEAR OPTION: Deep clean the Y.Doc internals to remove history/tombstones.
     // This is required because standard delete() operations leave tombstones.
@@ -105,7 +106,7 @@ export function replaceDocFromSnapshot(
 
     // Apply the snapshot. Since the store is empty, this is effectively a fresh load.
     Y.applyUpdate(doc, buffer);
-  }, origin);
+  }, REPLACE_DOC_ORIGIN);
 }
 
 /**

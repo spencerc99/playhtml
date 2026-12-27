@@ -53,7 +53,6 @@ export interface NavigationEventData {
   event: NavigationEventType;
   url?: string;              // for popstate: new URL
   from_url?: string;         // for beforeunload: URL being left
-  state?: unknown;           // for popstate: history state
   visibility_state?: string; // for focus/blur: 'visible' or 'hidden'
   idle?: boolean;            // for blur: emitted because the visible tab went idle
   page_ref?: string;         // stable ref derived from canonical URL

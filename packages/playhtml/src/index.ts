@@ -56,6 +56,7 @@ import type {
   PresenceRoom,
 } from "@playhtml/common";
 import {
+  clearSharedPermissions,
   findSharedElementsOnPage,
   findSharedReferencesOnPage,
   isSharedReadOnly,
@@ -320,12 +321,16 @@ const yObserverByKey = new Map<string, (...args: unknown[]) => void>();
 // Page data channel tracking, scoped here so init() can clear them
 const pageDataRefCounts = new Map<string, number>();
 const pageDataListeners = new Map<string, Set<(data: any) => void>>();
+const pageDataDefaults = new Map<string, unknown>();
+const pendingPageDataWrites: Array<() => void> = [];
 // Dev: track hydration of shared references for warnings
 const sharedUpdateSeen: Set<string> = new Set();
 const sharedHydrationTimers: Map<string, number> = new Map();
 
 // Track discovered shared references to avoid duplicates
 const discoveredSharedReferences = new Set<string>();
+// Ids of the shared elements the latest connection's URL declared
+const declaredSharedElementIds = new Set<string>();
 
 // Handle discovery of a new shared reference element
 function handleNewSharedReference(element: HTMLElement): void {
@@ -340,36 +345,36 @@ function handleNewSharedReference(element: HTMLElement): void {
     return;
   }
 
+  // Before the connection is up there is nobody to tell. The next connect
+  // declares what is on the page, and the sync after it announces the rest.
+  if (!yprovider?.wsconnected) return;
+
   // Unified dedupe key shape
   const referenceKey = `${domain}${path}#${elementId}`;
   if (discoveredSharedReferences.has(referenceKey)) return;
   discoveredSharedReferences.add(referenceKey);
 
-  // Send updated shared references to the server if we're connected
-  if (yprovider?.wsconnected) {
-    try {
-      const newReference = { domain, path, elementId };
-      // Send individual reference update
-      yprovider.sendMessage(
-        JSON.stringify({
-          type: "add-shared-reference",
-          reference: newReference,
-        }),
-      );
+  try {
+    // Send individual reference update
+    yprovider.sendMessage(
+      JSON.stringify({
+        type: "add-shared-reference",
+        reference: { domain, path, elementId },
+      }),
+    );
 
-      // Request permissions for this specific element
-      yprovider.sendMessage(
-        JSON.stringify({
-          type: "export-permissions",
-          elementIds: [elementId],
-        }),
-      );
-    } catch (error) {
-      console.warn(
-        "[PLAYHTML] Failed to notify server of new shared reference:",
-        error,
-      );
-    }
+    // Request permissions for this specific element
+    yprovider.sendMessage(
+      JSON.stringify({
+        type: "export-permissions",
+        elementIds: [elementId],
+      }),
+    );
+  } catch (error) {
+    console.warn(
+      "[PLAYHTML] Failed to notify server of new shared reference:",
+      error,
+    );
   }
 }
 
@@ -379,9 +384,6 @@ function handleNewSharedElement(element: HTMLElement): void {
 
   const elementId = element.id;
   const permissionMode = parseSharedPermission(element.getAttribute("shared"));
-
-  // Update local permissions
-  setSharedPermission(elementId, permissionMode);
 
   // Send to server if connected
   if (yprovider?.wsconnected) {
@@ -627,6 +629,9 @@ function getTagTypes(): (TagType | string)[] {
 }
 
 function sendPlayEvent(eventMessage: EventMessage) {
+  // Events are live-only, so one sent while disconnected is dropped. Sending
+  // on a socket that is still connecting would throw into the caller.
+  if (!yprovider?.wsconnected) return;
   yprovider.sendMessage(JSON.stringify(eventMessage));
 }
 
@@ -676,13 +681,6 @@ function onMessage(data: string) {
         >;
         Object.entries(perms).forEach(([elementId, mode]) => {
           setSharedPermission(elementId, mode);
-          if (mode === "read-only") {
-            // Add not-allowed affordance to any matching referenced element
-            const el = document.querySelector(
-              `[data-source$="#${CSS.escape(elementId)}"]`,
-            ) as HTMLElement | null;
-            if (el) el.setAttribute("data-source-read-only", "");
-          }
         });
       } catch {}
     }
@@ -1049,37 +1047,46 @@ function applyConfig(options: InitOptions): void {
 /**
  * Builds a fresh main Yjs provider for the given room. Side effects:
  * assigns module-level `yprovider`, attaches onError, attaches
- * raw-socket message handler via microtask. Also walks shared elements/
- * references for the current DOM. Does NOT await sync.
+ * raw-socket message handler via microtask. Does NOT await sync.
  */
 function buildMainProvider(args: {
   room: string;
   partykitHost: string;
   onError: (() => void) | undefined;
   onMessage: (data: string) => void;
-}): { sharedReferences: ReturnType<typeof findSharedReferencesOnPage> } {
+}): void {
   const { room, partykitHost, onError, onMessage } = args;
 
-  const sharedElements = findSharedElementsOnPage();
-  const sharedReferences = findSharedReferencesOnPage();
-
-  sharedReferences.forEach((ref) => {
-    const referenceKey = `${ref.domain}${ref.path}#${ref.elementId}`;
-    discoveredSharedReferences.add(referenceKey);
-  });
+  // What an earlier connection knew does not carry over: this room's server
+  // has to be told about every reference, and permissions are asked for again.
+  discoveredSharedReferences.clear();
+  clearSharedPermissions();
 
   // Settle the stored epoch now, while the doc is still empty, so a reconnect
   // never adopts an epoch another tab stored later (see resetEpochByRoom).
   getResetEpochForRoom(room);
   // Resolved before every connect and reconnect, so a reconnect after a
   // room-reset or reset-epoch notice always carries the latest epoch.
+  // Shared elements are scanned then too, so ones added while offline count.
   const params = () => {
     const clientResetEpoch = getResetEpochForRoom(room);
+    const sharedElements = findSharedElementsOnPage();
+    const sharedReferences = findSharedReferencesOnPage();
+    for (const { domain, path, elementId } of sharedReferences) {
+      discoveredSharedReferences.add(`${domain}${path}#${elementId}`);
+    }
+    declaredSharedElementIds.clear();
+    for (const { elementId } of sharedElements) {
+      declaredSharedElementIds.add(elementId);
+    }
     return {
       sharedElements: JSON.stringify(sharedElements),
       sharedReferences: JSON.stringify(sharedReferences),
       clientResetEpoch:
         clientResetEpoch !== null ? String(clientResetEpoch) : null,
+      // Asks the server to send the document as part of connecting. A
+      // reconnect already has most of it and only asks for what it missed.
+      needsDocument: doc.store.clients.size === 0 ? "1" : null,
     };
   };
 
@@ -1089,22 +1096,29 @@ function buildMainProvider(args: {
     flushesUpdatesOnPageHide = true;
     // Send changes still waiting for the next batch before the page goes
     // away or is hidden; hidden tabs throttle the batch timer for up to a
-    // minute.
+    // minute. Firefox closes the socket before pagehide, so it needs
+    // beforeunload.
+    window.addEventListener("beforeunload", () => mainUpdateCoalescer?.flush());
     window.addEventListener("pagehide", () => mainUpdateCoalescer?.flush());
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "hidden") mainUpdateCoalescer?.flush();
     });
   }
-  yprovider.on("error", () => {
+  // Report each outage once; the provider emits an error per failed retry.
+  let outageReported = false;
+  yprovider.on("connection-error", () => {
+    if (outageReported) return;
+    outageReported = true;
     onError?.();
+  });
+  yprovider.on("status", ({ status }: { status: string }) => {
+    if (status === "connected") outageReported = false;
   });
   yprovider.on("sync", handleMainProviderSync);
 
   // Register custom-message handler once, outside the sync callback,
   // to avoid duplicate registrations on reconnect.
   yprovider.on("custom-message", onMessage);
-
-  return { sharedReferences };
 }
 
 /** Destroy the cursor client and release its presence transport. */
@@ -1384,11 +1398,45 @@ function waitForMainProviderSync(timeoutMs?: number): Promise<void> {
   });
 }
 
+/**
+ * Tells the server about shared elements that appeared while the connection was
+ * opening, after its URL had already declared what was on the page.
+ */
+function announceUndeclaredSharedElements(): void {
+  document
+    .querySelectorAll<HTMLElement>("[data-source]")
+    .forEach(handleNewSharedReference);
+  document.querySelectorAll<HTMLElement>("[shared]").forEach((element) => {
+    if (!declaredSharedElementIds.has(element.id)) {
+      handleNewSharedElement(element);
+    }
+  });
+}
+
+/**
+ * Asks which elements this page reads from other pages are read-only, so local
+ * writes to them can be blocked. Runs on every sync: the answer belongs to one
+ * room, and a source can change it at any time.
+ */
+function requestSharedPermissions(): void {
+  const elementIds = findSharedReferencesOnPage().map((r) => r.elementId);
+  if (elementIds.length === 0) return;
+  try {
+    yprovider.sendMessage(
+      JSON.stringify({ type: "export-permissions", elementIds }),
+    );
+  } catch (error) {
+    console.error("[PLAYHTML] Error requesting shared permissions:", error);
+  }
+}
+
 function handleMainProviderSync(connected: boolean): void {
   if (!connected) {
     console.error("Issue connecting to yjs...");
     return;
   }
+  announceUndeclaredSharedElements();
+  requestSharedPermissions();
   if (hasRoomSynced(lifecycle)) return;
   transition({ type: "providerSynced" });
   if (!hasRoomSynced(lifecycle)) return;
@@ -1477,7 +1525,7 @@ async function resetCurrentRoomFromServer(): Promise<void> {
 
   markAllElementsAsLoading();
   await waitForMainProviderSync(SERVER_ROOM_RESET_SYNC_TIMEOUT_MS);
-  refreshPageDataChannels(getPageDataDeps());
+  refreshPageData();
   reinitializeElements();
   markAllElementsAsReady();
   transition({ type: "elementsReady" });
@@ -1525,6 +1573,32 @@ function setupExtensionIdentityListener(): void {
   document.dispatchEvent(new CustomEvent("playhtml:ready"));
 }
 
+// Set while a navigation waits for its room to sync.
+let abandonNavigationWait: (() => void) | null = null;
+
+// True from switching rooms until the new room's data reaches the page. It
+// outlives an abandoned wait, so a later run for the same room still finishes.
+let roomSwitchUnfinished = false;
+
+/** Resolves true once the room syncs, or false if the page left it first. */
+async function waitForNavigatedRoom(): Promise<boolean> {
+  try {
+    return await Promise.race([
+      waitForMainProviderSync().then(() => true),
+      new Promise<boolean>((resolve) => {
+        abandonNavigationWait = () => resolve(false);
+      }),
+    ]);
+  } finally {
+    abandonNavigationWait = null;
+  }
+}
+
+/** Lets a queued navigation run now if the room being waited on was left. */
+function handleQueuedNavigation(): void {
+  if (resolveCurrentRoomId() !== __currentRoomId) abandonNavigationWait?.();
+}
+
 async function runHandleNavigation(): Promise<void> {
   // Navigation only runs once the first setup created the navigation
   // controller (a delegated instance never creates one). A reset while the
@@ -1536,12 +1610,7 @@ async function runHandleNavigation(): Promise<void> {
     if ((lifecycle as Lifecycle).phase === "idle") return;
   }
 
-  const nextRoomInput =
-    resolveExplicitRoom() ??
-    getDefaultRoom(
-      configuredOptions?.defaultRoomOptions ?? { includeSearch: false },
-    );
-  const newMainRoom = normalizeRoomId(getCurrentRoomHost(), nextRoomInput);
+  const newMainRoom = resolveCurrentRoomId();
   const mainRoomChanged = newMainRoom !== __currentRoomId;
 
   const cursorOptions = configuredOptions?.cursors;
@@ -1594,6 +1663,8 @@ async function runHandleNavigation(): Promise<void> {
     disconnectUsersPresenceTransport();
     transition({ type: "connect", room: newMainRoom });
     applyElementAwareness(new Map());
+    // Writes still waiting were meant for a room the page has already left.
+    pendingPageDataWrites.length = 0;
     // Re-init the doc for the new room: page AND element data are room-scoped,
     // and the doc is reused across rooms, so a fresh doc resets both to the new
     // room (like a page reload) without syncing a delete tombstone back to the
@@ -1607,6 +1678,7 @@ async function runHandleNavigation(): Promise<void> {
       onMessage,
     });
     __currentRoomId = newMainRoom;
+    roomSwitchUnfinished = true;
     connectUsersPresenceTransport(newMainRoom);
     buildElementAwarenessClient();
     // Retained handlers (still-mounted SPA/React elements) keep their
@@ -1639,12 +1711,11 @@ async function runHandleNavigation(): Promise<void> {
 
   markAllElementsAsLoading();
 
-  if (mainRoomChanged) {
-    await waitForMainProviderSync();
-    refreshPageDataChannels(getPageDataDeps());
-  }
-
-  if (mainRoomChanged) {
+  // Also waits when the page navigates within a room that is still loading.
+  if (!hasRoomSynced(lifecycle) && !(await waitForNavigatedRoom())) return;
+  if (roomSwitchUnfinished) {
+    roomSwitchUnfinished = false;
+    refreshPageData();
     reinitializeElements();
   } else {
     setupElements();
@@ -1684,7 +1755,9 @@ function initPlayHTML(options: InitOptions = {}) {
   }
 
   const existingPlayhtml = (window as any).playhtml;
-  if (existingPlayhtml) {
+  // A page may put this same instance on window before calling init(). Handing
+  // off to itself would wait on its own ready promise forever.
+  if (existingPlayhtml && existingPlayhtml !== playhtml) {
     if (isPromiseLike(existingPlayhtml.ready)) {
       transition({ type: "delegate" });
       readyPromise = existingPlayhtml.ready;
@@ -1725,11 +1798,6 @@ async function initPlayHTMLOnce() {
   const cursors = configuredOptions?.cursors ?? {};
   // The cursor client downloads while the main socket connects.
   const cursorModuleLoading = cursors.enabled ? loadCursorModule() : null;
-  const inputRoom =
-    resolveExplicitRoom() ??
-    getDefaultRoom(
-      configuredOptions?.defaultRoomOptions ?? { includeSearch: false },
-    );
   const onError = configuredOptions?.onError;
   // @ts-ignore
   window.playhtml = playhtml;
@@ -1740,7 +1808,7 @@ async function initPlayHTMLOnce() {
 
   // TODO: change to md5 hash if room ID length becomes problem / if some other analytic for telling who is connecting
   // TODO: We want to normalize here but we can't without losing data.
-  const room = normalizeRoomId(getCurrentRoomHost(), inputRoom);
+  const room = resolveCurrentRoomId();
 
   const partykitHost = getPartykitHost(host);
   __currentRoomId = room;
@@ -1758,7 +1826,7 @@ async function initPlayHTMLOnce() {
 ࿂࿂࿂࿂࿂࿂࿂࿂࿂࿂࿂࿂࿂࿂࿂࿂࿂࿂࿂࿂࿂࿂࿂࿂࿂࿂࿂࿂࿂࿂࿂࿂࿂࿂࿂࿂࿂࿂`,
   );
 
-  const { sharedReferences } = buildMainProvider({
+  buildMainProvider({
     room,
     partykitHost,
     onError,
@@ -1832,26 +1900,19 @@ async function initPlayHTMLOnce() {
   // Mark all discovered playhtml elements as loading before sync
   markAllElementsAsLoading();
 
+  // Before the first sync, so navigating while the page loads switches rooms.
+  startNavigationTracking();
+
   await waitForMainProviderSync();
   console.log("[PLAYHTML]: Setting up elements... Time to have some fun");
 
   setupElements();
+  // Seed handlers from any peer state that arrived before elements bound.
+  elementAwarenessClient?.refresh();
 
   // Mark all elements as ready after sync completes and elements are set up
   markAllElementsAsReady();
   transition({ type: "elementsReady" });
-
-  // Fetch simple permissions for referenced shared elements so clients can block writes locally
-  if (sharedReferences.length > 0) {
-    try {
-      const elementIds = sharedReferences.map((r) => r.elementId);
-      yprovider.sendMessage(
-        JSON.stringify({ type: "export-permissions", elementIds })
-      );
-    } catch (error) {
-      console.error("[PLAYHTML] Error during post-sync setup:", error);
-    }
-  }
 
   return yprovider;
 }
@@ -2352,19 +2413,28 @@ function setupElementsFromDocument(reinitializeExisting: boolean): void {
       }),
     );
   }
+}
 
-  // The rest runs once per instance: the first setup wires navigation.
-  if (navigationController) {
-    return;
-  }
+/** The room the current URL and options resolve to. */
+function resolveCurrentRoomId(): string {
+  const roomInput =
+    resolveExplicitRoom() ??
+    getDefaultRoom(
+      configuredOptions?.defaultRoomOptions ?? { includeSearch: false },
+    );
+  return normalizeRoomId(getCurrentRoomHost(), roomInput);
+}
 
-  // Seed handlers from any peer state that arrived before elements bound.
-  elementAwarenessClient?.refresh();
-
-  navigationController = createNavigationController(async () => {
-    await runHandleNavigation();
-  });
+function startNavigationTracking(): void {
+  navigationController = createNavigationController(
+    runHandleNavigation,
+    handleQueuedNavigation,
+  );
   detachNavListeners = attachNavigationListeners(navigationController);
+  // The URL may have changed while init was still loading modules.
+  if (resolveCurrentRoomId() !== __currentRoomId) {
+    void navigationController.trigger();
+  }
 }
 
 function getPageDataDeps() {
@@ -2378,7 +2448,17 @@ function getPageDataDeps() {
     yObserverByKey,
     channelRefCounts: pageDataRefCounts,
     channelListeners: pageDataListeners,
+    channelDefaults: pageDataDefaults,
+    hasRoomSynced: () => hasRoomSynced(lifecycle),
+    pendingWrites: pendingPageDataWrites,
   };
+}
+
+/** Re-attaches open page-data channels to the room that just synced. */
+function refreshPageData(): void {
+  if (pageDataListeners.size === 0) return;
+  watchPlayMapReplacement();
+  refreshPageDataChannels(getPageDataDeps());
 }
 
 function createPageData<T>(name: string, defaultValue: T): PageDataChannel<T> {
@@ -2522,6 +2602,9 @@ export async function resetPlayHTML(): Promise<void> {
   eventHandlers.clear();
   pageDataRefCounts.clear();
   pageDataListeners.clear();
+  pageDataDefaults.clear();
+  pendingPageDataWrites.length = 0;
+  roomSwitchUnfinished = false;
   mainProviderSyncWaiters.clear();
   disconnectRegisteredElementObserver();
 
@@ -2786,6 +2869,7 @@ async function setupPlayElementForTag<T extends TagType | string>(
     return;
   }
 
+  const setupDoc = doc;
   let hashed = findHashedElementId(element);
   if (!element.id) {
     // TODO: better way for unique ID here? but actually having it reversible is a nice property
@@ -2815,7 +2899,17 @@ async function setupPlayElementForTag<T extends TagType | string>(
   const previousElementIds = hashed
     ? await getPreviousIdsForNewRecord(element, tag, hashed)
     : [];
+  // The room changed while the id was hashed. Its own setup pass covers this
+  // element; seeding data before that room syncs could replace its records.
+  if (doc !== setupDoc) return;
   const elementId = getIdForElement(element);
+
+  if (!elementId && element.hasAttribute("data-source")) {
+    console.error(
+      `[playhtml] Ignoring an element with an invalid data-source "${element.getAttribute("data-source")}". Use the form data-source="domain/path#elementId".`,
+    );
+    return;
+  }
 
   if (!elementId) {
     console.error(
@@ -2866,6 +2960,12 @@ async function setupPlayElementForTag<T extends TagType | string>(
     attachSyncedStoreObserver(tag as string, elementId);
     return;
   } else {
+    let wroteDataOnMount = false;
+    const { onChange } = elementData;
+    elementData.onChange = (newData) => {
+      wroteDataOnMount = true;
+      onChange(newData);
+    };
     const handler = new ElementHandler(elementData, {
       getUsers: getElementUsers,
       getMe: getElementMe,
@@ -2875,6 +2975,10 @@ async function setupPlayElementForTag<T extends TagType | string>(
         : {}),
     });
     tagElementHandlers.set(elementId, handler);
+    // Nothing observes the record until setup finishes, so draw what onMount wrote.
+    if (wroteDataOnMount) {
+      applySharedElementDataToHandler(tag as string, elementId, handler);
+    }
     // View handlers can emit capability descendants (mount points for
     // `define`d capabilities / `register`ed ids). Bind the current children and
     // re-bind only when the subtree's child structure changes (observer-driven,
@@ -3029,6 +3133,9 @@ function attachSyncedStoreObserver(tag: string, elementId: string) {
     scheduled = true;
     queueMicrotask(() => {
       scheduled = false;
+      // Shared data is about to be drawn over the DOM, so save this visitor's
+      // pending edits first or they'd be overwritten and lost.
+      if (tag === TagType.CanMirror) canMirrorDataQueue.flush();
       if (!applySharedElementDataToHandler(tag, elementId, handler)) return;
       // Mark that this shared reference has received data
       sharedUpdateSeen.add(key);

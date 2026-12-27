@@ -160,6 +160,50 @@
     margin-top: 12px;
   }
 
+  // Matches the "Seen by" choices in the popup.
+  &__choices {
+    display: flex;
+    flex-shrink: 0;
+    gap: 2px;
+    padding: 2px;
+    border-radius: 7px;
+    background: $surface-hover;
+
+    label {
+      position: relative;
+      cursor: pointer;
+    }
+
+    input {
+      position: absolute;
+      inset: 0;
+      margin: 0;
+      opacity: 0;
+      cursor: pointer;
+    }
+
+    span {
+      display: block;
+      padding: 6px 12px;
+      border-radius: 6px;
+      color: $text-secondary;
+      font-size: 12px;
+      text-transform: capitalize;
+    }
+
+    input:checked + span {
+      background: $raised;
+      color: $text;
+      font-weight: 700;
+      box-shadow: 0 1px 2px alpha($shade, 0.2);
+    }
+
+    input:focus-visible + span {
+      outline: 2px solid $accent-teal;
+      outline-offset: 1px;
+    }
+  }
+
   &__access-request {
     strong {
       color: $accent-teal;

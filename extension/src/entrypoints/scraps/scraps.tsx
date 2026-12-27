@@ -11,12 +11,15 @@ import "@fontsource/atkinson-hyperlegible/latin-700.css";
 import "@fontsource/lora/latin-400-italic.css";
 import "@fontsource/lora/latin-600.css";
 import "@fontsource/lora/latin-700.css";
+import "./scraps.scss";
 import { groupPhotoEncounters } from "@movement/utils/scrapPhotoGroups";
 import { ExtensionPageNav } from "../../components/ExtensionPageNav";
+import { useDarkMode } from "../../utils/useDarkMode";
 import {
   canonicalScrapKey,
   COLLAGE_STYLES,
   ScrapCollage,
+  ScrapGroundContext,
   type ScrapItem,
 } from "@movement/components/ScrapCollage";
 import { toScrapItem, type ScrapRecord } from "./scrapItems";
@@ -35,6 +38,7 @@ import {
   keepCollageImages,
   serveLocalScrapImages,
 } from "./localScrapImages";
+import { followTheme } from "../../utils/theme";
 
 serveLocalScrapImages();
 
@@ -57,6 +61,20 @@ function isScrapsResponse(
   );
 }
 
+async function fetchScrapsPage(
+  limit: number,
+  cursor?: ScrapsResponse["nextCursor"],
+): Promise<ScrapsResponse> {
+  const response = (await browser.runtime.sendMessage({
+    type: "GET_SCRAPS",
+    options: { limit, ...(cursor ? { cursor } : {}) },
+  })) as ScrapsResponse;
+  if (!isScrapsResponse(response)) {
+    throw new Error("GET_SCRAPS returned an invalid response");
+  }
+  return response;
+}
+
 const centeredMessageStyle: React.CSSProperties = {
   position: "absolute",
   inset: 0,
@@ -65,7 +83,7 @@ const centeredMessageStyle: React.CSSProperties = {
   alignItems: "center",
   justifyContent: "center",
   padding: 24,
-  color: "#827a72",
+  color: "var(--wwo-text-muted, #827a72)",
   fontFamily: '"Martian Mono", monospace',
   fontSize: 11,
   letterSpacing: "0.02em",
@@ -85,7 +103,7 @@ export function ScrapsPage() {
   const [revision, setRevision] = useState(0);
   /**
    * True once the archive has been gathered. Scraps collected in another tab
-   * gather it again, and the page keeps showing what it has meanwhile: taking
+   * list it again, and the page keeps showing what it has meanwhile: taking
    * the studio down for the reload would reopen it on the collage it was
    * first opened with, which looked like every newer piece had vanished.
    */
@@ -97,6 +115,13 @@ export function ScrapsPage() {
   const [studioSession, setStudioSession] = useState(0);
   const [savedRevision, setSavedRevision] = useState(0);
   const requestGeneration = useRef(0);
+  /** Scraps deleted here, so a list read before the deletion cannot bring them back. */
+  const deletedIdsRef = useRef(new Set<string>());
+  /** Whether the shown archive is being listed again, and whether to go once more after. */
+  const refreshRef = useRef<{ running: boolean; again: boolean }>({
+    running: false,
+    again: false,
+  });
   const items = useMemo(
     () =>
       groupPhotoEncounters(records)
@@ -124,11 +149,13 @@ export function ScrapsPage() {
       const response = (await browser.runtime.sendMessage({
         type: "DELETE_SCRAPS",
         ids,
-      })) as { deleted?: number; error?: string } | undefined;
+      })) as { deleted?: number; ids?: string[]; error?: string } | undefined;
       if (!response || response.error || typeof response.deleted !== "number") {
         throw new Error(response?.error ?? "DELETE_SCRAPS returned no response");
       }
-      const removed = new Set(ids);
+      // Encounters kept since this page last listed the scraps went too.
+      const removed = new Set([...ids, ...(response.ids ?? [])]);
+      for (const id of removed) deletedIdsRef.current.add(id);
       setRecords((current) =>
         current.filter((record) => !removed.has(record.id)),
       );
@@ -143,6 +170,7 @@ export function ScrapsPage() {
     typeof import("./CreateMode") | null
   >(null);
   const [createError, setCreateError] = useState(false);
+  const dark = useDarkMode();
   const seed = useMemo(() => Math.floor(Date.now() / 86_400_000), []);
   const collagesFeature = useSettledFeatureState("SCRAP_COLLAGES");
   const canCreate = collagesFeature?.enabled ?? false;
@@ -405,7 +433,61 @@ export function ScrapsPage() {
     };
   }, []);
 
+  const mountedRef = useRef(true);
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  /**
+   * Lists an archive that is already showing again, swapping it in only once
+   * all of it has arrived. Showing the first page meanwhile would shrink a
+   * large archive under whoever is scrolled into it.
+   */
+  const refreshArchive = useCallback(async () => {
+    const refresh = refreshRef.current;
+    if (refresh.running) {
+      refresh.again = true;
+      return;
+    }
+    refresh.running = true;
+    try {
+      do {
+        refresh.again = false;
+        const fresh: ScrapRecord[] = [];
+        let cursor: ScrapsResponse["nextCursor"] = null;
+        do {
+          const page = await fetchScrapsPage(HISTORY_PAGE_SIZE, cursor);
+          fresh.push(...page.scraps);
+          cursor = page.nextCursor;
+        } while (cursor && mountedRef.current);
+        if (!mountedRef.current) return;
+        // Anything the first load was still gathering is in this list.
+        requestGeneration.current += 1;
+        setRecords(
+          fresh.filter((record) => !deletedIdsRef.current.has(record.id)),
+        );
+        setNextCursor(null);
+        setHistoryError(null);
+      } while (refresh.again);
+    } catch (refreshError) {
+      // What is showing stays; the next change lists the scraps again.
+      console.error("Failed to refresh internet scraps:", refreshError);
+    } finally {
+      refresh.running = false;
+    }
+  }, []);
+
+  const gatheredRef = useRef(false);
+  gatheredRef.current = gathered;
+
+  useEffect(() => {
+    if (gatheredRef.current) {
+      void refreshArchive();
+      return;
+    }
     let cancelled = false;
     requestGeneration.current += 1;
     setLoading(true);
@@ -413,13 +495,7 @@ export function ScrapsPage() {
     setNextCursor(null);
     const loadScraps = async () => {
       try {
-        const response = (await browser.runtime.sendMessage({
-          type: "GET_SCRAPS",
-          options: { limit: SCRAPS_PAGE_SIZE },
-        })) as ScrapsResponse;
-        if (!isScrapsResponse(response)) {
-          throw new Error("GET_SCRAPS returned an invalid response");
-        }
+        const response = await fetchScrapsPage(SCRAPS_PAGE_SIZE);
         if (!cancelled) {
           setRecords(response.scraps);
           setNextCursor(response.nextCursor);
@@ -440,7 +516,7 @@ export function ScrapsPage() {
     return () => {
       cancelled = true;
     };
-  }, [revision]);
+  }, [revision, refreshArchive]);
 
   // The first page paints quickly; the rest of the archive follows in the
   // background so the count, collage, search, and filters cover everything.
@@ -454,15 +530,12 @@ export function ScrapsPage() {
       let cursor: ScrapsResponse["nextCursor"] = nextCursor;
       try {
         while (cursor && !cancelled && generation === requestGeneration.current) {
-          const response = (await browser.runtime.sendMessage({
-            type: "GET_SCRAPS",
-            options: { limit: HISTORY_PAGE_SIZE, cursor },
-          })) as ScrapsResponse;
-          if (!isScrapsResponse(response)) {
-            throw new Error("GET_SCRAPS returned an invalid response");
-          }
-          olderRecords.push(...response.scraps);
-          cursor = response.nextCursor;
+          const page: ScrapsResponse = await fetchScrapsPage(
+            HISTORY_PAGE_SIZE,
+            cursor,
+          );
+          olderRecords.push(...page.scraps);
+          cursor = page.nextCursor;
         }
         if (!cancelled && generation === requestGeneration.current) {
           setRecords((current) => [...current, ...olderRecords]);
@@ -491,8 +564,8 @@ export function ScrapsPage() {
         position: "relative",
         width: "100vw",
         overflow: "hidden",
-        background: "#faf9f6",
-        color: "#3d3833",
+        background: "var(--wwo-bg, #faf9f6)",
+        color: "var(--wwo-text, #3d3833)",
       }}
     >
       {canCreate && <style>{COLLAGE_STYLES}</style>}
@@ -512,38 +585,38 @@ export function ScrapsPage() {
       <style>{`
         .collage-chip {
           padding: 3px 7px;
-          border: 1px solid rgba(61, 56, 51, 0.18);
+          border: 1px solid color-mix(in srgb, var(--wwo-ink, #3d3833) 18%, transparent);
           border-radius: 3px;
           background: transparent;
-          color: #827a72;
+          color: var(--wwo-text-muted, #827a72);
           font-family: "Martian Mono", monospace;
           font-size: 9px;
           letter-spacing: 0.03em;
           cursor: pointer;
         }
         .collage-chip:hover {
-          border-color: rgba(61, 56, 51, 0.35);
-          color: #3d3833;
+          border-color: color-mix(in srgb, var(--wwo-ink, #3d3833) 35%, transparent);
+          color: var(--wwo-text, #3d3833);
         }
         .collage-chip--active {
-          background: rgba(61, 56, 51, 0.08);
-          border-color: rgba(61, 56, 51, 0.4);
-          color: #3d3833;
+          background: color-mix(in srgb, var(--wwo-ink, #3d3833) 8%, transparent);
+          border-color: color-mix(in srgb, var(--wwo-ink, #3d3833) 40%, transparent);
+          color: var(--wwo-text, #3d3833);
         }
         .collage-mode-switch {
           display: inline-flex;
           gap: 3px;
           padding: 3px;
-          border: 1px solid rgba(61, 56, 51, 0.16);
+          border: 1px solid color-mix(in srgb, var(--wwo-ink, #3d3833) 16%, transparent);
           border-radius: 4px;
-          background: rgba(245, 240, 232, 0.9);
+          background: color-mix(in srgb, var(--wwo-surface, #f5f0e8) 90%, transparent);
         }
         /* The visible height, so on a phone nothing sits under the browser's
            own toolbar; browsers without dynamic units keep the plain one. */
         .scraps-page { height: 100vh; height: 100dvh; }
         .scraps-heading { top: 14px; width: min(520px, calc(100vw - 320px)); }
         .scraps-stage { inset: 64px 0 0; }
-        .scraps-history-error { position: absolute; top: 80px; right: 16px; z-index: 5; color: #827a72; font-size: 11px; }
+        .scraps-history-error { position: absolute; top: 80px; right: 16px; z-index: 5; color: var(--wwo-text-muted, #827a72); font-size: 11px; }
         @media (max-width: 620px) {
           .scraps-heading { top: 48px; width: calc(100vw - 32px); }
           .scraps-stage { inset: 104px 0 0; }
@@ -566,7 +639,7 @@ export function ScrapsPage() {
         <h1
           style={{
             margin: 0,
-            color: "#3d3833",
+            color: "var(--wwo-text, #3d3833)",
             fontFamily: '"Martian Mono", monospace',
             fontSize: 15,
             fontWeight: 500,
@@ -578,7 +651,7 @@ export function ScrapsPage() {
         <p
           style={{
             margin: "5px 0 0",
-            color: "#827a72",
+            color: "var(--wwo-text-muted, #827a72)",
             fontFamily: '"Martian Mono", monospace',
             fontSize: 9,
             letterSpacing: "0.02em",
@@ -617,29 +690,31 @@ export function ScrapsPage() {
             zIndex: 2,
           }}
         >
-          <ScrapCollage
-            items={items}
-            seed={seed}
-            showKindFilter={true}
-            onDeleteScraps={archiveComplete ? deleteScraps : undefined}
-            meaningScore={meaning.scoreFor}
-            onSearchChange={
-              meaning.supported ? meaning.onSearchChange : undefined
-            }
-            onExportDrift={async (arrangement) => {
-              const { exportDrift } = await import("./driftExport");
-              return exportDrift(arrangement);
-            }}
-            searchTools={
-              meaning.supported ? (
-                <MeaningSearchControl
-                  status={meaning.status}
-                  onEnable={meaning.enable}
-                  onRemove={() => void meaning.remove()}
-                />
-              ) : undefined
-            }
-          />
+          <ScrapGroundContext.Provider value={dark ? "dark" : "paper"}>
+            <ScrapCollage
+              items={items}
+              seed={seed}
+              showKindFilter={true}
+              onDeleteScraps={archiveComplete ? deleteScraps : undefined}
+              meaningScore={meaning.scoreFor}
+              onSearchChange={
+                meaning.supported ? meaning.onSearchChange : undefined
+              }
+              onExportDrift={async (arrangement) => {
+                const { exportDrift } = await import("./driftExport");
+                return exportDrift(arrangement);
+              }}
+              searchTools={
+                meaning.supported ? (
+                  <MeaningSearchControl
+                    status={meaning.status}
+                    onEnable={meaning.enable}
+                    onRemove={() => void meaning.remove()}
+                  />
+                ) : undefined
+              }
+            />
+          </ScrapGroundContext.Provider>
         </div>
       )}
 
@@ -680,6 +755,9 @@ export function ScrapsPage() {
           }}
           onLeave={closeStudio}
           onClosed={noteStudioClosing}
+          onStoredElsewhere={() =>
+            void reopenStudio(() => openCollageIdRef.current)
+          }
           onUnsaved={({ title }) => {
             unsavedNoticeShownRef.current = false;
             setUnsavedNotice(
@@ -709,6 +787,8 @@ export function ScrapsPage() {
     </main>
   );
 }
+
+followTheme();
 
 const container = document.getElementById("root");
 if (container) {

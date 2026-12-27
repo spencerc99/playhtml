@@ -29,7 +29,9 @@ export class CanMirrorDataQueue {
     this.pendingChanges = [];
   }
 
-  private flush(): void {
+  /** Writes pending changes now instead of on the next frame. */
+  flush(): void {
+    this.cancelFlush?.();
     this.cancelFlush = null;
     const changes = this.pendingChanges;
     this.pendingChanges = [];

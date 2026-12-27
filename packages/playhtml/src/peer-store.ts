@@ -11,6 +11,7 @@ import {
   isElementChannel,
   isLiveChannel,
   isPagePresenceChannel,
+  isPresenceRecord,
   CURSOR_STALE_MS,
   PRESENCE_STALE_MS,
   safeInvoke,
@@ -55,6 +56,13 @@ function namespaceOf(channel: string): PeerNamespace {
   if (isPagePresenceChannel(channel)) return "presence";
   // cursor, message, page, and anything else fold into the cursor view.
   return "cursor";
+}
+
+/** A live update is fresh the moment it arrives. Restamps the sender's `at` with
+ * our clock, so someone whose computer clock is off isn't treated as gone. */
+function withReceiveTime(value: unknown, now: number): unknown {
+  if (!isPresenceRecord(value) || !Number.isFinite(value.at)) return value;
+  return { ...value, at: now };
 }
 
 /** Remote connection ids a presence-changes message updated or removed. */
@@ -226,6 +234,7 @@ export class PeerStore {
 
   private applyChanges(message: PresenceChangesMessage): Set<PeerNamespace> {
     const touched = new Set<PeerNamespace>();
+    const now = Date.now();
     this.revision++;
 
     for (const [connectionId, channels] of Object.entries(message.updates)) {
@@ -241,7 +250,7 @@ export class PeerStore {
       // A live update proves the peer is back; it no longer awaits expiry.
       this.absentPeerDeadlines.delete(connectionId);
       for (const [channel, value] of Object.entries(channels)) {
-        peer[channel] = value;
+        peer[channel] = withReceiveTime(value, now);
         touched.add(namespaceOf(channel));
       }
     }

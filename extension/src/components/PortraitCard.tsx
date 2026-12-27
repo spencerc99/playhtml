@@ -44,6 +44,8 @@ export interface PortraitCardProps {
   /** Omit for page-level stats where the count is always 1 */
   uniquePageCount?: number;
   eventCounts?: { cursor: number; keyboard: number; viewport: number };
+  /** Draws the card for a dark page. Exports and injected UI stay on paper. */
+  dark?: boolean;
 }
 
 // ── Formatters ────────────────────────────────────────────────────────────────
@@ -122,7 +124,21 @@ export function getPortraitStrokeCount(
 
 // ── Design tokens ─────────────────────────────────────────────────────────────
 
-const ACCENT_TEAL = "#4a9a8a";
+const ACCENT_TEAL = "var(--wwo-accent-teal, #4a9a8a)";
+
+// The page's own color variables, with the paper values for everywhere else.
+const TEXT = "var(--wwo-text, #3d3833)";
+const fadedText = (percent: number) =>
+  `color-mix(in srgb, ${TEXT} ${percent}%, transparent)`;
+const TEXT_MUTED = fadedText(55);
+const TEXT_FAINT = fadedText(35);
+const BORDER = fadedText(20);
+const PAPER = "var(--wwo-surface, #f5f0e8)";
+
+// Strokes are laid on faintly by the thousand. Light on dark reads weaker than
+// ink on paper, so the dark card lifts the inks and thins the wash over them.
+const LIGHT_LOOK = { inkLift: 0, inkStrength: 1, wash: 72 };
+const DARK_LOOK = { inkLift: 12, inkStrength: 1.3, wash: 48 };
 
 // ── Component ─────────────────────────────────────────────────────────────────
 // Vertical strokes mapped to the 24h timeline fill the card as a canvas texture.
@@ -139,8 +155,10 @@ export function PortraitCard({
   dateLabel: suppliedDateLabel,
   accentColor = ACCENT_TEAL,
   uniquePageCount,
+  dark = false,
 }: PortraitCardProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const look = dark ? DARK_LOOK : LIGHT_LOOK;
 
   const isLoading = totalTimeMs === null;
   const weights = normalizeHourBuckets(hourBuckets);
@@ -160,9 +178,6 @@ export function PortraitCard({
     canvas.height = H;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
-
-    ctx.fillStyle = "#f5f0e8";
-    ctx.fillRect(0, 0, W, H);
 
     let seed = 42;
     const rand = () => {
@@ -200,23 +215,18 @@ export function PortraitCard({
     for (let i = 0; i < strokeCount; i++) {
       const hour = sampleHour();
       const w = weights[hour];
-      const color = risoInkColor(hour * 131 + i);
+      const color = risoInkColor(hour * 131 + i, look.inkLift);
       const cx = ((hour + 0.5) / 24) * W + (rand() - 0.5) * jitterW;
       const sw = 0.5 + rand() * (W / 24) * 0.4;
       const sh = H * (0.3 + rand() * 0.7);
       // Base opacity is low; scales gently with hour weight
       const opacity = 0.015 + w * 0.06 + rand() * 0.02;
-      ctx.globalAlpha = opacity;
+      ctx.globalAlpha = opacity * look.inkStrength;
       ctx.fillStyle = color;
       ctx.fillRect(cx - sw / 2, 0, sw, sh);
     }
     ctx.globalAlpha = 1;
-  }, [weights.join(","), totalTimeMs]);
-
-  const TEXT = "#3d3833";
-  const TEXT_MUTED = "rgba(61,56,51,0.55)";
-  const TEXT_FAINT = "rgba(61,56,51,0.35)";
-  const BORDER = "rgba(61,56,51,0.2)";
+  }, [weights.join(","), totalTimeMs, look]);
 
   if (isLoading) {
     return (
@@ -224,12 +234,12 @@ export function PortraitCard({
         style={{
           position: "absolute",
           inset: 0,
-          background: "#f5f0e8",
+          background: PAPER,
           display: "flex",
           alignItems: "center",
           justifyContent: "center",
           fontSize: "11px",
-          color: "rgba(61,56,51,0.4)",
+          color: fadedText(40),
           fontFamily: "'Martian Mono', monospace",
         }}
       >
@@ -244,6 +254,7 @@ export function PortraitCard({
         position: "absolute",
         inset: 0,
         overflow: "hidden",
+        background: PAPER,
         containerType: "inline-size",
       }}
     >
@@ -261,7 +272,7 @@ export function PortraitCard({
         style={{
           position: "absolute",
           inset: 0,
-          background: "rgba(250,247,242,0.72)",
+          background: `color-mix(in srgb, var(--wwo-bg, #faf7f2) ${look.wash}%, transparent)`,
         }}
       />
       <div

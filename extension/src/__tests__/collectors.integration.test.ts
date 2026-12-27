@@ -4,6 +4,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { CollectorManager } from "../collectors/CollectorManager";
 import { CursorCollector } from "../collectors/CursorCollector";
+import { KeyboardCollector } from "../collectors/KeyboardCollector";
 import { NavigationCollector } from "../collectors/NavigationCollector";
 import { ViewportCollector } from "../collectors/ViewportCollector";
 import { EventBuffer } from "../storage/EventBuffer";
@@ -117,21 +118,21 @@ describe("Collector Integration", () => {
       manager.registerCollector(cursorCollector);
       manager.registerCollector(navigationCollector);
 
-      await manager.setSiteOff(true);
+      await manager.setSiteLevel("off");
       await manager.init();
 
       expect(cursorCollector.isEnabled()).toBe(false);
       expect(navigationCollector.isEnabled()).toBe(false);
-      expect(storageData.collection_enabled_collectors).toEqual({
-        cursor: true,
-        navigation: true,
+      expect(storageData).toEqual({
+        collection_mode_cursor: "shared",
+        collection_mode_navigation: "local",
       });
 
       // A mode change made elsewhere is saved but does not start collection here.
       await manager.enableCollector("cursor");
       expect(cursorCollector.isEnabled()).toBe(false);
 
-      await manager.setSiteOff(false);
+      await manager.setSiteLevel("everyone");
       expect(cursorCollector.isEnabled()).toBe(true);
       expect(navigationCollector.isEnabled()).toBe(true);
     });
@@ -143,9 +144,100 @@ describe("Collector Integration", () => {
       await manager.init();
       expect(cursorCollector.isEnabled()).toBe(true);
 
-      await manager.setSiteOff(true);
+      await manager.setSiteLevel("off");
       expect(cursorCollector.isEnabled()).toBe(false);
-      expect(storageData.collection_enabled_collectors).toEqual({ cursor: true });
+      expect(storageData).toEqual({ collection_mode_cursor: "shared" });
+    });
+
+    it("stops everything when the site is turned off while starting", async () => {
+      storageData.collection_mode_cursor = "shared";
+      const cursorCollector = new CursorCollector();
+      manager.registerCollector(cursorCollector);
+
+      const starting = manager.init();
+      await manager.setSiteLevel("off");
+      await starting;
+
+      expect(cursorCollector.isEnabled()).toBe(false);
+    });
+  });
+
+  describe("starting", () => {
+    it("starts nothing before the person has finished setup", async () => {
+      const cursorCollector = new CursorCollector();
+      manager.registerCollector(cursorCollector);
+      await manager.init();
+      expect(cursorCollector.isEnabled()).toBe(false);
+      expect(storageData).toEqual({});
+    });
+
+    it("follows the saved mode over an old switch another tab wrote", async () => {
+      storageData.collection_mode_keyboard = "off";
+      storageData.collection_enabled_collectors = { keyboard: true };
+      const keyboardCollector = new KeyboardCollector();
+      manager.registerCollector(keyboardCollector);
+      await manager.init();
+      expect(keyboardCollector.isEnabled()).toBe(false);
+    });
+  });
+
+  describe("what stays on this device", () => {
+    const click = async () =>
+      simulateClick(100, 100, 50, 0, createTestElement("button"));
+
+    it("settles each event by the choices at the time it was collected", async () => {
+      storageData.collection_mode_cursor = "local";
+      manager.registerCollector(new CursorCollector());
+      await manager.init();
+      const addEvent = vi.spyOn(manager.getEventBuffer(), "addEvent");
+
+      await click();
+      await manager.setMode("cursor", "shared");
+      await click();
+      await manager.setSiteLevel("just-me");
+      await click();
+      await manager.setSiteLevel("everyone");
+      await click();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(
+        addEvent.mock.calls
+          .filter(([event]) => (event.data as { event: string }).event === "click")
+          .map(([, options]) => options?.keepLocal),
+      ).toEqual([true, false, true, false]);
+    });
+
+    it("keeps a word typed before sharing was turned on", async () => {
+      storageData.collection_mode_keyboard = "local";
+      manager.registerCollector(new KeyboardCollector());
+      (browser.storage as any).onChanged = {
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+      };
+      vi.spyOn(window, "getComputedStyle").mockReturnValue({
+        backgroundColor: "rgb(255, 255, 255)",
+      } as CSSStyleDeclaration);
+      await manager.init();
+      const input = createTestElement("input", { id: "note" }) as HTMLInputElement;
+      input.dispatchEvent(new FocusEvent("focus", { bubbles: true }));
+      input.value = "private";
+      input.dispatchEvent(
+        new InputEvent("input", {
+          bubbles: true,
+          inputType: "insertText",
+          data: "private",
+        }),
+      );
+      const addEvent = vi.spyOn(manager.getEventBuffer(), "addEvent");
+
+      await manager.setMode("keyboard", "shared");
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(addEvent).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "keyboard" }),
+        { keepLocal: true },
+      );
+      vi.mocked(window.getComputedStyle).mockRestore();
     });
   });
 
@@ -227,6 +319,29 @@ describe("Collector Integration", () => {
 
       createEventSpy.mockRestore();
       addEventSpy.mockRestore();
+    });
+
+    it("collects again after a pause, also when turned off and on meanwhile", async () => {
+      const cursorCollector = new CursorCollector();
+      manager.registerCollector(cursorCollector);
+      const createEvent = vi.spyOn(manager.getEventBuffer(), "createEvent");
+      await manager.setMode("cursor", "local");
+
+      manager.pauseAll();
+      await manager.setMode("cursor", "off");
+      manager.resumeAll();
+      await manager.setMode("cursor", "local");
+      simulateMouseMove(100, 100);
+      await advanceTime(250);
+      expect(createEvent).toHaveBeenCalled();
+
+      createEvent.mockClear();
+      await manager.setMode("cursor", "off");
+      manager.pauseAll();
+      await manager.setMode("cursor", "local");
+      simulateMouseMove(300, 300);
+      await advanceTime(250);
+      expect(createEvent).not.toHaveBeenCalled();
     });
 
     it("creates events with correct type and data", async () => {
@@ -331,17 +446,17 @@ describe("Collector Integration", () => {
       flushSpy.mockRestore();
     });
 
-    it("flushes queued events when collectors stop", async () => {
+    it("flushes queued events when the page unloads", async () => {
       const eventBuffer = manager.getEventBuffer();
       const flushSpy = vi.spyOn(eventBuffer, "manualFlush");
 
-      await manager.stopAll();
+      await manager.flushAll();
 
       expect(flushSpy).toHaveBeenCalled();
       flushSpy.mockRestore();
     });
 
-    it("stores cursor clicks when collectors stop", async () => {
+    it("stores cursor clicks when the page unloads", async () => {
       const cursorCollector = new CursorCollector();
       manager.registerCollector(cursorCollector);
       vi.mocked(browser.runtime.sendMessage).mockImplementation((message) => {
@@ -351,11 +466,11 @@ describe("Collector Integration", () => {
         return Promise.resolve({ success: true });
       });
 
-      await manager.enableCollector("cursor");
+      await manager.setMode("cursor", "shared");
 
       const target = createTestElement("button", { id: "stop-click-target" });
       await simulateClick(100, 100, 50, 0, target);
-      await manager.stopAll();
+      await manager.flushAll();
 
       expect(browser.runtime.sendMessage).toHaveBeenCalledWith({
         type: "STORE_EVENTS",
@@ -372,6 +487,81 @@ describe("Collector Integration", () => {
         ],
       });
     });
+  });
+
+  describe("leaving the page", () => {
+    it("keeps collecting after a flush, since the page may stay", async () => {
+      storageData.collection_mode_cursor = "shared";
+      const cursorCollector = new CursorCollector();
+      manager.registerCollector(cursorCollector);
+      await manager.init();
+
+      await manager.flushAll();
+
+      expect(cursorCollector.isEnabled()).toBe(true);
+    });
+
+    it("starts again with the settings as they are when the page comes back", async () => {
+      storageData.collection_mode_cursor = "shared";
+      storageData.collection_mode_navigation = "shared";
+      const cursorCollector = new CursorCollector();
+      const navigationCollector = new NavigationCollector();
+      manager.registerCollector(cursorCollector);
+      manager.registerCollector(navigationCollector);
+      await manager.init();
+      await manager.stopAll();
+      expect(cursorCollector.isEnabled()).toBe(false);
+
+      storageData.collection_mode_navigation = "off";
+      await manager.resume("everyone");
+      expect(cursorCollector.isEnabled()).toBe(true);
+      expect(navigationCollector.isEnabled()).toBe(false);
+
+      await manager.stopAll();
+      await manager.resume("off");
+      expect(cursorCollector.isEnabled()).toBe(false);
+    });
+  });
+
+  it("collects again after being turned off while paused", async () => {
+    const cursorCollector = new CursorCollector();
+    manager.registerCollector(cursorCollector);
+    await manager.enableCollector("cursor");
+
+    manager.pauseAll();
+    await manager.disableCollector("cursor");
+    manager.resumeAll();
+    await manager.enableCollector("cursor");
+
+    const addSpy = vi.spyOn(manager.getEventBuffer(), "addEvent");
+    const target = createTestElement("button", { id: "resumed-target" });
+    await simulateClick(100, 100, 50, 0, target);
+    await cursorCollector.waitForPendingEvents();
+
+    expect(addSpy).toHaveBeenCalled();
+  });
+
+  it("keeps collecting when the page survives beforeunload", async () => {
+    // A download link, a mail link, "Stay on page", and the back/forward
+    // cache all fire beforeunload without ending the page.
+    const cursorCollector = new CursorCollector();
+    manager.registerCollector(cursorCollector);
+    await manager.enableCollector("cursor");
+    await manager.flushAll();
+
+    const addSpy = vi.spyOn(manager.getEventBuffer(), "addEvent");
+    const target = createTestElement("button", { id: "after-unload-target" });
+    await simulateClick(100, 100, 50, 0, target);
+    await cursorCollector.waitForPendingEvents();
+
+    expect(cursorCollector.isEnabled()).toBe(true);
+    expect(addSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "cursor",
+        data: expect.objectContaining({ event: "click" }),
+      }),
+      expect.anything(),
+    );
   });
 
   describe("shutdown", () => {

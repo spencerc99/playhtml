@@ -1,0 +1,8 @@
+// ABOUTME: Page-level theme for the full-tab internet scraps collage.
+// ABOUTME: Opts the page in to the shared tokens that follow the system's light or dark setting.
+
+@use "../../styles/variables" as *;
+
+:root {
+  @include root-tokens;
+}

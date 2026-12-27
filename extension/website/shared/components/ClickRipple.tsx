@@ -1,6 +1,6 @@
 // ABOUTME: Shared ripple effect for click/hold visualization
 // ABOUTME: Used by AnimatedTrails and AnimatedClicks so ripple logic stays DRY
-import { useEffect, useRef, memo, useMemo } from "react";
+import { useEffect, useRef, memo, useMemo, type CSSProperties } from "react";
 import { ClickEffect } from "../types";
 import { subscribeRippleFrame } from "./rippleFrames";
 
@@ -22,6 +22,10 @@ export interface RippleSettings {
 }
 
 const MAX_HOLD_MULTIPLIER = 3;
+
+// Extension pages set this variable in dark mode, where multiplied ink would
+// disappear into the ground.
+const INK_BLEND = "var(--wwo-ink-blend, multiply)" as CSSProperties["mixBlendMode"];
 
 export function getRippleLifecycle(
   effect: ClickEffect,
@@ -182,7 +186,10 @@ export const RippleEffect = memo(
           stroke={effect.color}
           strokeWidth={rippleSettings.clickStrokeWidth}
           opacity={Math.max(0, geometry.lifecycle.opacity)}
-          style={{ mixBlendMode: "multiply", display: "none" }}
+          style={{
+            mixBlendMode: INK_BLEND,
+            display: "none",
+          }}
         />
       );
     });

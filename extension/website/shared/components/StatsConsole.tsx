@@ -25,10 +25,10 @@ interface StatsConsoleProps {
   error: string | null;
 }
 
-const CONSOLE_BG = "#faf9f6";
-const CONSOLE_BORDER = "rgba(61,56,51,0.14)";
+const CONSOLE_BG = "var(--wwo-bg, #faf9f6)";
+const CONSOLE_BORDER = "color-mix(in srgb, var(--wwo-ink, #3d3833) 14%, transparent)";
 const CONSOLE_FRAME =
-  "inset 1px 1px 2px rgba(255, 255, 255, 0.8), inset -1px -1px 2px rgba(0, 0, 0, 0.05), 0 1px 3px rgba(0, 0, 0, 0.08)";
+  "inset 1px 1px 2px var(--wwo-bevel, rgba(255, 255, 255, 0.8)), inset -1px -1px 2px color-mix(in srgb, var(--wwo-shade, #000) 5%, transparent), 0 1px 3px color-mix(in srgb, var(--wwo-shade, #000) 8%, transparent)";
 const VALUE_FONT = "'Martian Mono', 'Space Mono', monospace";
 const LABEL_FONT = "'Martian Mono', 'Space Mono', monospace";
 
@@ -63,7 +63,7 @@ const Tile: React.FC<{
         fontFamily: VALUE_FONT,
         fontSize: 16,
         fontWeight: 600,
-        color: accent ?? "#3d3833",
+        color: accent ?? "var(--wwo-text, #3d3833)",
         letterSpacing: "0.5px",
         lineHeight: 1,
         whiteSpace: "nowrap",
@@ -76,7 +76,7 @@ const Tile: React.FC<{
             marginLeft: 4,
             fontSize: 10,
             fontWeight: 500,
-            color: "#8a8279",
+            color: "var(--wwo-text-muted, #8a8279)",
             letterSpacing: "0.5px",
             textTransform: "uppercase",
           }}
@@ -90,7 +90,7 @@ const Tile: React.FC<{
         fontFamily: LABEL_FONT,
         fontSize: 9,
         fontWeight: 600,
-        color: "#8a8279",
+        color: "var(--wwo-text-muted, #8a8279)",
         letterSpacing: "1px",
         textTransform: "uppercase",
         lineHeight: 1,
@@ -305,9 +305,9 @@ const TYPE_LABELS: Record<string, string> = {
 };
 
 const ACCENTS = {
-  teal: "#4a9a8a",
-  rust: "#c4724e",
-  blue: "#5b8db8",
+  teal: "var(--wwo-accent-teal, #4a9a8a)",
+  rust: "var(--wwo-accent-rust, #c4724e)",
+  blue: "var(--wwo-accent-blue, #5b8db8)",
   gold: "#d4b85c",
 };
 
@@ -501,8 +501,8 @@ export const StatsConsole: React.FC<StatsConsoleProps> = ({
                 fontWeight: 600,
                 letterSpacing: "1px",
                 textTransform: "uppercase",
-                color: error ? "#c4724e" : "#8a8279",
-                background: error ? "rgba(196,114,78,0.08)" : "transparent",
+                color: error ? "var(--wwo-accent-rust, #c4724e)" : "var(--wwo-text-muted, #8a8279)",
+                background: error ? "color-mix(in srgb, var(--wwo-accent-rust, #c4724e) 8%, transparent)" : "transparent",
                 borderLeft: `1px solid ${CONSOLE_BORDER}`,
               }}
               title={error ?? undefined}

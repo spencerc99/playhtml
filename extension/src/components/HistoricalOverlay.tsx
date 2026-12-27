@@ -21,8 +21,8 @@ import type { CollectionEvent, CollectionEventType } from "../collectors/types";
 import type { CollectionEvent as MovementCollectionEvent } from "@movement/types";
 import { determineFilterScope, extractDomain } from "../utils/urlNormalization";
 import {
-  compositePagePortrait,
   pagePortraitFilename,
+  savePagePortrait,
 } from "../utils/portraitExport";
 import { PortraitCard, type PortraitCardProps } from "./PortraitCard";
 import { PaperGrainLayer } from "./PaperGrainLayer";
@@ -643,18 +643,7 @@ export function HistoricalOverlay({
         console.error("[HistoricalOverlay] Capture failed:", response.error);
         return;
       }
-      const svgEl = containerRef.current?.querySelector(
-        ".trails-svg",
-      ) as SVGSVGElement | null;
-      if (!svgEl) {
-        console.error("[HistoricalOverlay] Could not find .trails-svg element");
-        return;
-      }
-      await compositePagePortrait(
-        response.dataUrl,
-        svgEl,
-        pagePortraitFilename(domain),
-      );
+      savePagePortrait(response.dataUrl, pagePortraitFilename(domain));
     } catch (err) {
       console.error("[HistoricalOverlay] Export failed:", err);
     }
