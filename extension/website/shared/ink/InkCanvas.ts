@@ -182,7 +182,9 @@ const FLOATS_PER_SLOT = TEXELS_PER_SLOT * 4;
 const DEFAULT_MAX_POINTS = 8_000_000;
 
 const OVERVIEW_TILES = 12;
-const MIN_TILES = 64;
+/** Tiles kept for moving back to, visible ones included: twice what's visible,
+ * within these limits. Each can take 4 MB. */
+const MIN_TILES = 32;
 const MAX_TILES = 480;
 /** Fixed cost of touching a tile, in segments, for budgeting. */
 const TILE_COST = 1_000;
@@ -1415,7 +1417,7 @@ export class InkCanvas {
   }
 
   private evictTiles(visibleCount: number): void {
-    const limit = Math.min(MAX_TILES, Math.max(MIN_TILES, visibleCount * 3));
+    const limit = Math.min(MAX_TILES, Math.max(MIN_TILES, visibleCount * 2));
     if (this.tiles.size > limit) {
       const idle = [...this.tiles]
         .filter(([, tile]) => tile.usedAt < this.frameNumber)
