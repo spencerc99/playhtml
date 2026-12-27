@@ -32,6 +32,13 @@ import {
 import { NEWTAB_TAKEOVER_KEY } from "../features/newtab/takeover";
 import { MILESTONE_TOASTS_ENABLED_KEY } from "../milestones/state";
 import {
+  THEMES,
+  THEME_KEY,
+  parseTheme,
+  saveTheme,
+  type Theme,
+} from "../utils/theme";
+import {
   useExperimentAccess,
   useFeatureState,
   useInternalAccess,
@@ -179,6 +186,7 @@ export function OptionsPage() {
   const [copied, setCopied] = useState(false);
   const [newTabTakeover, setNewTabTakeover] = useState(false);
   const [milestoneToastsEnabled, setMilestoneToastsEnabled] = useState(true);
+  const [theme, setTheme] = useState<Theme>("system");
   const [setupEmail, setSetupEmail] = useState<string | null>(null);
   const [emailDraft, setEmailDraft] = useState("");
   const [editingEmail, setEditingEmail] = useState(false);
@@ -209,6 +217,7 @@ export function OptionsPage() {
       browser.storage.local.get([
         NEWTAB_TAKEOVER_KEY,
         MILESTONE_TOASTS_ENABLED_KEY,
+        THEME_KEY,
         "setup_email",
       ]),
     ])
@@ -221,6 +230,7 @@ export function OptionsPage() {
         setMilestoneToastsEnabled(
           stored[MILESTONE_TOASTS_ENABLED_KEY] !== false,
         );
+        setTheme(parseTheme(stored[THEME_KEY]));
         const savedEmail = stored.setup_email;
         if (typeof savedEmail === "string" && savedEmail.length > 0) {
           setSetupEmail(savedEmail);
@@ -235,7 +245,9 @@ export function OptionsPage() {
       changes: Record<string, browser.Storage.StorageChange>,
       areaName: string,
     ) => {
-      if (areaName !== "local" || !changes[PLAYER_IDENTITY_STORAGE_KEY]) return;
+      if (areaName !== "local") return;
+      if (changes[THEME_KEY]) setTheme(parseTheme(changes[THEME_KEY].newValue));
+      if (!changes[PLAYER_IDENTITY_STORAGE_KEY]) return;
       getPublicPlayerIdentity()
         .then((playerIdentity) => {
           setIdentity(playerIdentity);
@@ -426,6 +438,33 @@ export function OptionsPage() {
         <section id="browser" className="options-page__section">
           <h1>Browser</h1>
           <div className="options-page__card">
+            <div className="options-page__setting-row">
+              <div>
+                <h2>Appearance</h2>
+                <p>Colors for WWO's own pages.</p>
+              </div>
+              <div
+                className="options-page__choices"
+                role="radiogroup"
+                aria-label="Appearance"
+              >
+                {THEMES.map((choice) => (
+                  <label key={choice}>
+                    <input
+                      type="radio"
+                      name="theme"
+                      value={choice}
+                      checked={theme === choice}
+                      onChange={() => {
+                        setTheme(choice);
+                        void saveTheme(choice);
+                      }}
+                    />
+                    <span>{choice}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
             <div className="options-page__setting-row">
               <div>
                 <h2>New tab</h2>

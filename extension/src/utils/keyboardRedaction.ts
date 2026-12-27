@@ -12,6 +12,11 @@ const SSN_RE = /\b\d{3}-\d{2}-\d{4}\b/g;
 
 const PII_PATTERNS = [EMAIL_RE, PHONE_RE, SSN_RE];
 
+/** Whether `text` holds an email address, phone number, or SSN that redactPII would hide. */
+export function containsPII(text: string): boolean {
+  return PII_PATTERNS.some((re) => new RegExp(re.source).test(text));
+}
+
 export function redactPII(text: string): string {
   let out = text;
   for (const re of PII_PATTERNS) {

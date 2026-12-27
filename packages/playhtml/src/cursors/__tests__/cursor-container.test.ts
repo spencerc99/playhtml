@@ -407,4 +407,25 @@ describe("cursor client with container option", () => {
     expect(pagesSeen).toContain("/b");
     void client;
   });
+
+  it("puts the chat box and styles back after the head and body are swapped", () => {
+    const { client } = createTransportCursorClient({
+      enabled: true,
+      enableChat: true,
+      playerIdentity: {
+        publicKey: "local-key",
+        playerStyle: { colorPalette: ["#ff0000"] },
+      } as any,
+    });
+    clients.push(client);
+    document.head.innerHTML = "";
+    document.body.replaceWith(document.createElement("body"));
+
+    client.refreshContainer();
+
+    expect(document.querySelectorAll(".playhtml-chat-container")).toHaveLength(1);
+    expect(document.querySelectorAll("#playhtml-cursor-styles")).toHaveLength(1);
+    client.refreshContainer();
+    expect(document.querySelectorAll(".playhtml-chat-container")).toHaveLength(1);
+  });
 });

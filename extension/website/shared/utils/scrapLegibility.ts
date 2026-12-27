@@ -1,14 +1,23 @@
-// ABOUTME: Decides when a scrap's light lettering or icon ink would vanish on the collage paper.
-// ABOUTME: Picks a dark backing in the ink's own hue so the piece reads without its page behind it.
+// ABOUTME: Decides when a scrap's lettering or icon ink would vanish on the ground it lies on.
+// ABOUTME: Picks a backing in the ink's own hue so the piece reads without its page behind it.
 
 type Rgb = [number, number, number];
 
-/** The collage paper that scraps are judged against. */
-const PAPER: Rgb = [250, 247, 242];
-/** Below this contrast against the paper, ink needs a backing to read. */
+/** What scraps lie on: the collage paper, or an extension page in dark mode. */
+export type ScrapGround = "paper" | "dark";
+
+const GROUND_COLOR: Record<ScrapGround, Rgb> = {
+  paper: [250, 247, 242],
+  dark: [31, 28, 25],
+};
+/** Below this contrast against the ground, ink needs a backing to read. */
 const MIN_CONTRAST = 2.5;
-/** Near-grey ink gets the warm charcoal the rest of the page uses. */
-const NEUTRAL_BACKING = "#2a2622";
+/** Near-grey ink gets the warm charcoal, or the paper, the rest of the page uses. */
+const NEUTRAL_BACKING: Record<ScrapGround, string> = {
+  paper: "#2a2622",
+  dark: "#e6dfd3",
+};
+const BACKING_LIGHTNESS: Record<ScrapGround, number> = { paper: 15, dark: 88 };
 const NEUTRAL_SATURATION = 0.12;
 
 function parseRgb(color: string): { rgb: Rgb; alpha: number } | null {
@@ -68,23 +77,29 @@ function hslOf([r, g, b]: Rgb): { hue: number; saturation: number } {
 }
 
 /**
- * Whether ink in this color disappears on the collage paper. A color this
+ * Whether ink in this color disappears on the ground. A color this
  * reader cannot parse, or one mostly see-through, is left as the page drew it.
  */
-export function inkNeedsBacking(color: string | undefined): boolean {
+export function inkNeedsBacking(
+  color: string | undefined,
+  ground: ScrapGround = "paper",
+): boolean {
   if (!color) return false;
   const parsed = parseRgb(color);
   if (!parsed || parsed.alpha < 0.5) return false;
-  return contrastRatio(parsed.rgb, PAPER) < MIN_CONTRAST;
+  return contrastRatio(parsed.rgb, GROUND_COLOR[ground]) < MIN_CONTRAST;
 }
 
-/** A deep shade of the ink's own hue for it to sit on. */
-export function backingFor(color: string): string {
+/** A shade of the ink's own hue for it to sit on: deep on paper, pale on dark. */
+export function backingFor(
+  color: string,
+  ground: ScrapGround = "paper",
+): string {
   const parsed = parseRgb(color);
-  if (!parsed) return NEUTRAL_BACKING;
+  if (!parsed) return NEUTRAL_BACKING[ground];
   const { hue, saturation } = hslOf(parsed.rgb);
-  if (saturation < NEUTRAL_SATURATION) return NEUTRAL_BACKING;
-  return `hsl(${Math.round(hue)} ${Math.round(Math.min(saturation, 0.45) * 100)}% 15%)`;
+  if (saturation < NEUTRAL_SATURATION) return NEUTRAL_BACKING[ground];
+  return `hsl(${Math.round(hue)} ${Math.round(Math.min(saturation, 0.45) * 100)}% ${BACKING_LIGHTNESS[ground]}%)`;
 }
 
 /** Whether a solid, opaque fill of its own already carries the lettering. */
@@ -99,17 +114,21 @@ const SVG_PAINT_PATTERN =
 const UNPAINTED = /^(?:none|transparent|currentcolor|inherit|url\()/i;
 
 /**
- * The light ink an icon is drawn in, when every color it paints with is too
- * light for the paper. Unpainted shapes fall back to black, which reads fine,
- * so an icon naming no paint at all needs no backing.
+ * The ink an icon is drawn in, when every color it paints with would vanish on
+ * the ground. Unpainted shapes fall back to black, which reads on paper but not
+ * on dark.
  */
-export function lightIconInk(markup: string): string | null {
+export function fadedIconInk(
+  markup: string,
+  ground: ScrapGround = "paper",
+): string | null {
   const paints: string[] = [];
   for (const match of markup.matchAll(SVG_PAINT_PATTERN)) {
     const paint = (match[1] ?? match[2] ?? "").trim();
-    if (!paint || UNPAINTED.test(paint)) continue;
-    paints.push(paint);
+    if (paint && !UNPAINTED.test(paint)) paints.push(paint);
   }
-  if (paints.length === 0) return null;
-  return paints.every(inkNeedsBacking) ? paints[0]! : null;
+  if (paints.length === 0) return ground === "dark" ? "#000000" : null;
+  return paints.every((paint) => inkNeedsBacking(paint, ground))
+    ? paints[0]!
+    : null;
 }

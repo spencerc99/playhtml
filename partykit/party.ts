@@ -67,6 +67,7 @@ import {
   SubscribeRequest,
   ApplySubtreesImmediateRequest,
   SubscribeResponse,
+  ExportPermissionsRequest,
   ExportPermissionsResponse,
   ApplySubtreesResponse,
   isSubscribeRequest,
@@ -77,7 +78,9 @@ import {
   checkEdgeRateLimit,
   checkMessageRate,
   DEFAULT_MAX_SHARED_PERMISSION_ENTRIES,
+  getOverloadWarning,
   isDurableObjectOverloadError,
+  type OverloadLogState,
   countOtherConnections,
   isRoomAtConnectionLimit,
   ROOM_FULL_CLOSE_CODE,
@@ -107,6 +110,7 @@ import {
   getAutosaveResetEpochDecision,
   getHeldConnectionMessageDecision,
   getResetEpochNoticeMessage,
+  isDocumentChangeMessage,
   isResetEpochStale,
   parseClientResetEpoch,
   createSyncStep2Message,
@@ -260,6 +264,10 @@ export class PartyServer extends YServer {
   };
 
   private documentMaintenanceInProgress = false;
+  // Socket edits that arrived while saves were paused. y-partyserver ignores
+  // them (isReadOnly), and the sender is not told, so they are counted here
+  // and logged when the compaction that paused saves finishes.
+  private documentChangesDroppedWhileSavesPaused = 0;
   // True between a snapshot restore saving to the database and that snapshot
   // replacing the live document. Saves must stay paused for that whole span,
   // or an autosave of the stale live document would overwrite the commit.
@@ -302,6 +310,8 @@ export class PartyServer extends YServer {
   // Only peers that share one of these get an apply, so edits to elements
   // nobody shares never fan out.
   private pendingBridgeChanges = new Set<string>();
+  // The subset of pendingBridgeChanges whose whole record a client created.
+  private pendingBridgeCreations = new Set<string>();
   private static readonly BRIDGE_DEBOUNCE_MS = 500;
 
   // Per-peer circuit breaker: stops re-sending bridge applies to a peer that
@@ -1101,7 +1111,7 @@ export class PartyServer extends YServer {
     beforeCommit,
     afterReplace,
   }: CommitCompactedDocumentOptions): Promise<boolean> {
-    this.documentMaintenanceInProgress = true;
+    this.documentChangesDroppedWhileSavesPaused = 0;
     try {
       if (
         (this.documentGeneration ?? 0) !== compactedDocument.sourceGeneration
@@ -1109,11 +1119,13 @@ export class PartyServer extends YServer {
         console.warn(
           `[PartyServer] Compaction skipped for room=${this.name}: live document changed while the candidate was built`
         );
-        this.documentMaintenanceInProgress = false;
         await this.persistLiveDocumentNow({ allowCompaction: false });
         return false;
       }
 
+      // Read the saved copy while the room still takes edits. An edit that
+      // lands during the read bumps the generation and skips the commit below,
+      // so it gets saved instead of dropped.
       if (validatePersistedSource) {
         const persistedDocumentBase64 = await this.getPersistedDocumentBase64();
         const sourceContainsPersistedDocument =
@@ -1132,7 +1144,6 @@ export class PartyServer extends YServer {
           console.warn(
             `[PartyServer] Compaction skipped for room=${this.name}: persisted document no longer matches compacted source; saving live document first`
           );
-          this.documentMaintenanceInProgress = false;
           await this.persistLiveDocumentNow({ allowCompaction: false });
           return false;
         }
@@ -1151,36 +1162,56 @@ export class PartyServer extends YServer {
         console.warn(
           `[PartyServer] Compaction skipped for room=${this.name}: live document changed during validation`
         );
-        this.documentMaintenanceInProgress = false;
         await this.persistLiveDocumentNow({ allowCompaction: false });
         return false;
       }
 
-      if (beforeCommit && !(await beforeCommit())) {
-        return false;
-      }
-
-      await this.saveDocumentBase64Now(compactedDocument.base64, {
-        operation: "reset",
-      });
-      await this.setResetEpoch(compactedDocument.resetEpoch);
-
-      this.compactionAutosaveSnapshot = compactedDocument.base64;
-      replaceDocFromSnapshot(this.document, compactedDocument.base64);
+      // From here until the swap the room ignores socket edits, and the reset
+      // that follows makes every client reload, so anything sent in this
+      // window is lost. Keep it to the commit writes alone.
+      this.documentMaintenanceInProgress = true;
       try {
-        await afterReplace?.();
-      } catch (error) {
-        console.error(
-          `[PartyServer] Compaction post-commit cleanup failed for room=${this.name}:`,
-          error
-        );
+        if (beforeCommit && !(await beforeCommit())) {
+          return false;
+        }
+
+        await this.saveDocumentBase64Now(compactedDocument.base64, {
+          operation: "reset",
+        });
+        await this.setResetEpoch(compactedDocument.resetEpoch);
+
+        if (
+          (this.documentGeneration ?? 0) !== compactedDocument.sourceGeneration
+        ) {
+          console.warn(
+            `[PartyServer] Compaction replaced server-side changes made during the commit: room=${this.name}`
+          );
+        }
+        this.compactionAutosaveSnapshot = compactedDocument.base64;
+        replaceDocFromSnapshot(this.document, compactedDocument.base64);
+        try {
+          await afterReplace?.();
+        } catch (error) {
+          console.error(
+            `[PartyServer] Compaction post-commit cleanup failed for room=${this.name}:`,
+            error
+          );
+        }
+        return true;
+      } finally {
+        this.documentMaintenanceInProgress = false;
       }
-      return true;
     } catch (error) {
       this.compactionAutosaveSnapshot = null;
       throw error;
     } finally {
-      this.documentMaintenanceInProgress = false;
+      if (this.documentChangesDroppedWhileSavesPaused > 0) {
+        console.warn(
+          `[PartyServer] Dropped socket edits while compaction paused saves: room=${this.name}, ` +
+            `messages=${this.documentChangesDroppedWhileSavesPaused}`
+        );
+      }
+      this.documentChangesDroppedWhileSavesPaused = 0;
     }
   }
 
@@ -1736,7 +1767,11 @@ export class PartyServer extends YServer {
 
           if (
             subscribeResponse.subtrees &&
-            Object.keys(subscribeResponse.subtrees).length
+            Object.keys(subscribeResponse.subtrees).length &&
+            // Saves may have paused while the subscribe was in flight (a
+            // compaction commit). Writing now would be wiped by the swap; the
+            // next connection hydrates again.
+            this.canWriteSharedData()
           ) {
             this.document.transact(
               () =>
@@ -1894,6 +1929,15 @@ export class PartyServer extends YServer {
         // Handle dynamic registration of shared source element
         // TODO: this still has some data inconsistencies when a consumer renders a dynamic element and changes it and then when we register the shared element, it doesn't get the updated data
         await this.handleRegisterSharedElement(parsed.element);
+      } else if (
+        messageType === "room-reset" ||
+        messageType === "reset-epoch"
+      ) {
+        // Only the server may announce resets. Relaying one from a client
+        // would let any visitor reload or disconnect everyone else's page.
+        console.warn(
+          `[PartyServer] Ignoring ${messageType} sent by a client in room ${this.name}.`
+        );
       } else {
         // Broadcast other messages normally
         this.broadcastCustomMessage(message);
@@ -1932,6 +1976,39 @@ export class PartyServer extends YServer {
       const permission = getSharedElementPermission(perms, id);
       if (permission) filtered[id] = permission;
     }
+
+    // This room only stores permissions for its own shared elements. For
+    // elements it reads from other pages, ask the page that shares them.
+    const references = await this.getSharedReferences();
+    await Promise.all(
+      references.map(async (reference) => {
+        const requestedIds = reference.elementIds.filter((id) =>
+          elementIds.includes(id)
+        );
+        if (!requestedIds.length) return;
+        try {
+          const sourceRoom = await getServerByName(
+            env.Main,
+            reference.sourceRoomId
+          );
+          const request: ExportPermissionsRequest = {
+            action: "export-permissions",
+            elementIds: requestedIds,
+          };
+          const response = await sourceRoom.fetch(
+            internalRequest("/permissions", request)
+          );
+          if (!response.ok) return;
+          const { permissions } =
+            (await response.json()) as ExportPermissionsResponse;
+          Object.assign(filtered, permissions);
+        } catch (error) {
+          console.warn(
+            `[Bridge] Permission request failed: consumer=${this.name} source=${reference.sourceRoomId}: ${getErrorMessage(error)}`
+          );
+        }
+      })
+    );
 
     // Send permissions back to the requesting client
     this.sendCustomMessage(sender, JSON.stringify({ permissions: filtered }));
@@ -2255,6 +2332,15 @@ export class PartyServer extends YServer {
         limitResult.violation.reason
       );
       return;
+    }
+
+    // Counted before the epoch check: once the commit stores the new epoch,
+    // edits from open sockets are held instead, and are just as lost.
+    if (
+      this.documentMaintenanceInProgress &&
+      isDocumentChangeMessage(message)
+    ) {
+      this.documentChangesDroppedWhileSavesPaused += 1;
     }
 
     const serverResetEpoch = await this.getResetEpoch();
@@ -3648,6 +3734,8 @@ export class PartyServer extends YServer {
 
     const changed = this.pendingBridgeChanges;
     this.pendingBridgeChanges = new Set();
+    const created = this.pendingBridgeCreations;
+    this.pendingBridgeCreations = new Set();
     if (!changed.size) return;
 
     const subscribers = await this.pruneBridgeLeases();
@@ -3686,10 +3774,18 @@ export class PartyServer extends YServer {
 
     // Push back to sources (consumer -> source direction)
     const refs = await this.getSharedReferences();
-    for (const { sourceRoomId, elementIds, sourceResetEpoch } of refs) {
+    const refsWithCreations: SharedRefEntry[] = [];
+    for (const ref of refs) {
+      const { sourceRoomId, elementIds, sourceResetEpoch } = ref;
       if (!elementIds?.length) continue;
       if (!touchesAny(changed, elementIds)) continue;
-      const subtrees = this.extractPlaySubtrees(yDoc, new Set(elementIds));
+      // A client only creates a whole record to fill in an element's default
+      // data, never to edit it. Creating it at the same moment the source's
+      // copy arrives can discard that copy, so a created record is not pushed:
+      // it would reset the source. It takes the source's data below instead.
+      const editedIds = elementIds.filter((id) => !touchesAny(created, [id]));
+      if (editedIds.length < elementIds.length) refsWithCreations.push(ref);
+      const subtrees = this.extractPlaySubtrees(yDoc, new Set(editedIds));
       if (!Object.keys(subtrees).length) continue;
       await this.sendBridgeApply(sourceRoomId, {
         action: "apply-subtrees-immediate",
@@ -3701,6 +3797,9 @@ export class PartyServer extends YServer {
           sourceResetEpoch,
         }),
       });
+    }
+    if (refsWithCreations.length) {
+      await this.subscribeAndHydrate(refsWithCreations);
     }
   }
 
@@ -3785,7 +3884,9 @@ export class PartyServer extends YServer {
       collectChangedPlayElementIds(
         transaction,
         playMap,
-        this.pendingBridgeChanges
+        this.pendingBridgeChanges,
+        // Admin edits run locally and rewrite whole records on purpose.
+        transaction.local ? undefined : this.pendingBridgeCreations
       );
       // Nothing under play changed yet (page data, no-op transaction): skip.
       if (!this.pendingBridgeChanges.size) return;
@@ -3796,6 +3897,8 @@ export class PartyServer extends YServer {
     this.observersAttached = true;
   }
 }
+
+const overloadLogState: OverloadLogState = new Map();
 
 export default {
   // Set up your fetch handler to use configured Servers
@@ -3831,6 +3934,13 @@ export default {
       );
     } catch (error) {
       if (isDurableObjectOverloadError(error)) {
+        const warning = getOverloadWarning(
+          overloadLogState,
+          request.url,
+          error,
+          Date.now()
+        );
+        if (warning) console.warn(warning);
         return new Response("Service Busy", {
           status: 503,
           headers: {

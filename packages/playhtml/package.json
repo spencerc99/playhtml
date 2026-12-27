@@ -37,12 +37,16 @@
   "homepage": "https://playhtml.fun",
   "files": [
     "dist",
+    "init.js",
     "leafEditor.d.ts"
   ],
   "exports": {
     ".": {
       "types": "./dist/main.d.ts",
       "import": "./dist/playhtml.es.js"
+    },
+    "./init.js": {
+      "import": "./dist/init.es.js"
     },
     "./leafEditor": {
       "types": "./leafEditor.d.ts",

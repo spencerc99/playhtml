@@ -257,7 +257,7 @@
   & &__transfer-btn--active,
   & &__transfer-btn--active:disabled {
     opacity: 1;
-    color: #22433c;
+    color: $teal-ink;
     background: $active-bg;
     border-color: $accent-teal;
     box-shadow: inset 0 0 0 1px $accent-teal;
@@ -308,11 +308,11 @@
     margin-top: 12px;
     padding: 5px 10px;
     background: none;
-    border: 1px solid rgba(196, 74, 54, 0.35);
+    border: 1px solid alpha($danger, 0.35);
     border-radius: 5px;
     font-family: $font-body;
     font-size: 10px;
-    color: #b34a38;
+    color: $danger-text;
     cursor: pointer;
     transition:
       background 0.15s,
@@ -320,9 +320,9 @@
       border-color 0.15s;
 
     &:hover {
-      background: rgba(196, 74, 54, 0.08);
-      color: #8f3629;
-      border-color: rgba(196, 74, 54, 0.55);
+      background: alpha($danger, 0.08);
+      color: $danger-strong;
+      border-color: alpha($danger, 0.55);
     }
   }
 
@@ -380,8 +380,8 @@
   // Mirrors shared's left-bar treatment so "active" has a shared visual
   // grammar; color carries the meaning (rust = inward, teal = outward).
   &--local {
-    background: rgba(196, 114, 78, 0.06);
-    border-color: rgba(196, 114, 78, 0.22);
+    background: alpha($accent-rust, 0.06);
+    border-color: alpha($accent-rust, 0.22);
 
     &::before {
       content: "";
@@ -536,7 +536,7 @@
 
     &--active {
       background: $accent-teal;
-      color: white;
+      color: $on-fill;
       border-color: $accent-teal;
     }
 

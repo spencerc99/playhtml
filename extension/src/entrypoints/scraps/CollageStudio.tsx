@@ -9,7 +9,10 @@ import React, {
   useRef,
   useState,
 } from "react";
-import type { ScrapItem } from "@movement/components/ScrapCollage";
+import {
+  ScrapGroundContext,
+  type ScrapItem,
+} from "@movement/components/ScrapCollage";
 import {
   FULL_CROP,
   isFullCrop,
@@ -133,6 +136,7 @@ import {
   publishPieceMaterial,
 } from "./publishPieceImages";
 import { WORKER_URL } from "@movement/config";
+import { useDarkMode } from "../../utils/useDarkMode";
 import { naturalScrapSize } from "./pieceLettering";
 import { CropSession } from "./CropSession";
 import { KeysPopover } from "./KeysPopover";
@@ -554,6 +558,7 @@ export function CollageStudio({
     createHistory(initial),
   );
   const pieces = history.present;
+  const dark = useDarkMode();
   const [title, setTitle] = useState(editing?.title ?? "");
   /** The pieces in hand, which is studio state only and never stored. */
   const [heldSelection, setSelection] = useState<Selection>(EMPTY_SELECTION);
@@ -2836,44 +2841,47 @@ export function CollageStudio({
         phone && !drawer.collapsed ? " collage-studio--picking" : ""
       }${sheet ? " collage-studio--sheet" : ""}`}
     >
-      <ScrapTray
-        items={scraps}
-        dock={phone ? "bottom" : "side"}
-        width={drawer.width}
-        collapsed={drawer.collapsed}
-        onWidth={(width) => updateDrawer({ width })}
-        onCollapsed={(collapsed) => {
-          if (collapsed) setRaised(false);
-          updateDrawer({ collapsed });
-        }}
-        raised={raised}
-        onRaised={setRaised}
-        onPlace={(item) => {
-          // Placing a scrap is an edit, so the collage turns face up for it.
-          if (over) turnOver();
-          releaseTypingFocus(document.activeElement);
-          // Clicked scraps fan out from the middle so each one stays grabbable.
-          const shorter = Math.min(frame.width, frame.height);
-          addPiece(
-            item,
-            fanOutPlacement(
-              pieces.length,
-              frame,
-              phone
-                ? {
-                    step: shorter * PHONE_FAN_STEP_SHARE,
-                    inset: (shorter * PHONE_PLACED_FRAME_SHARE) / 2,
-                  }
-                : undefined,
-            ),
-          );
-        }}
-        onDragStart={(item, event) => {
-          draggingScrapRef.current = item;
-          event.dataTransfer.effectAllowed = "copy";
-          event.dataTransfer.setData("text/plain", item.id);
-        }}
-      />
+      {/* The drawer follows the page theme; the sheet keeps its own paper. */}
+      <ScrapGroundContext.Provider value={dark ? "dark" : "paper"}>
+        <ScrapTray
+          items={scraps}
+          dock={phone ? "bottom" : "side"}
+          width={drawer.width}
+          collapsed={drawer.collapsed}
+          onWidth={(width) => updateDrawer({ width })}
+          onCollapsed={(collapsed) => {
+            if (collapsed) setRaised(false);
+            updateDrawer({ collapsed });
+          }}
+          raised={raised}
+          onRaised={setRaised}
+          onPlace={(item) => {
+            // Placing a scrap is an edit, so the collage turns face up for it.
+            if (over) turnOver();
+            releaseTypingFocus(document.activeElement);
+            // Clicked scraps fan out from the middle so each one stays grabbable.
+            const shorter = Math.min(frame.width, frame.height);
+            addPiece(
+              item,
+              fanOutPlacement(
+                pieces.length,
+                frame,
+                phone
+                  ? {
+                      step: shorter * PHONE_FAN_STEP_SHARE,
+                      inset: (shorter * PHONE_PLACED_FRAME_SHARE) / 2,
+                    }
+                  : undefined,
+              ),
+            );
+          }}
+          onDragStart={(item, event) => {
+            draggingScrapRef.current = item;
+            event.dataTransfer.effectAllowed = "copy";
+            event.dataTransfer.setData("text/plain", item.id);
+          }}
+        />
+      </ScrapGroundContext.Provider>
 
       <div className="collage-frame-area">
         <div

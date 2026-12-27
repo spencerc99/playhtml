@@ -2,6 +2,8 @@
 // ABOUTME: Shows source provenance on hover and links each surviving image to its page.
 
 import React, {
+  createContext,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -15,7 +17,8 @@ import {
   backingFor,
   hasOwnFill,
   inkNeedsBacking,
-  lightIconInk,
+  fadedIconInk,
+  type ScrapGround,
 } from "../utils/scrapLegibility";
 import {
   ANY_TIME,
@@ -1475,10 +1478,10 @@ export const COLLAGE_STYLES = `
     width: 620px;
     max-width: calc(100% - 24px);
     padding: 8px;
-    border: 1px solid rgba(61, 56, 51, 0.2);
+    border: 1px solid color-mix(in srgb, var(--wwo-ink, #3d3833) 20%, transparent);
     border-radius: 8px;
-    background: #f5f0e8;
-    box-shadow: 0 8px 24px rgba(61, 56, 51, 0.2);
+    background: var(--wwo-surface, #f5f0e8);
+    box-shadow: 0 8px 24px color-mix(in srgb, var(--wwo-shade, #3d3833) 20%, transparent);
     pointer-events: auto;
     transform: translateX(-50%);
   }
@@ -1510,10 +1513,10 @@ export const COLLAGE_STYLES = `
     display: flex;
     align-items: center;
     padding: 3px;
-    border: 1px solid rgba(61, 56, 51, 0.2);
+    border: 1px solid color-mix(in srgb, var(--wwo-ink, #3d3833) 20%, transparent);
     border-radius: 8px;
-    background: #f5f0e8;
-    box-shadow: 0 4px 14px rgba(61, 56, 51, 0.18);
+    background: var(--wwo-surface, #f5f0e8);
+    box-shadow: 0 4px 14px color-mix(in srgb, var(--wwo-shade, #3d3833) 18%, transparent);
     pointer-events: auto;
   }
 
@@ -1522,8 +1525,8 @@ export const COLLAGE_STYLES = `
     box-sizing: border-box;
     height: 34px;
     padding: 2px;
-    border-color: rgba(61, 56, 51, 0.18);
-    background: rgba(61, 56, 51, 0.05);
+    border-color: color-mix(in srgb, var(--wwo-ink, #3d3833) 18%, transparent);
+    background: color-mix(in srgb, var(--wwo-ink, #3d3833) 5%, transparent);
     box-shadow: none;
   }
 
@@ -1536,7 +1539,7 @@ export const COLLAGE_STYLES = `
     align-self: stretch;
     width: 1px;
     margin: 6px 3px;
-    background: rgba(61, 56, 51, 0.14);
+    background: color-mix(in srgb, var(--wwo-ink, #3d3833) 14%, transparent);
   }
 
   .scrap-collage__tool {
@@ -1551,7 +1554,7 @@ export const COLLAGE_STYLES = `
     border: 0;
     border-radius: 5px;
     background: transparent;
-    color: #827a72;
+    color: var(--wwo-text-muted, #827a72);
     cursor: pointer;
     transition:
       background-color 120ms ease,
@@ -1560,8 +1563,8 @@ export const COLLAGE_STYLES = `
 
   .scrap-collage__tool:hover,
   .scrap-collage__tool:focus-visible {
-    background: rgba(61, 56, 51, 0.08);
-    color: #3d3833;
+    background: color-mix(in srgb, var(--wwo-ink, #3d3833) 8%, transparent);
+    color: var(--wwo-text, #3d3833);
     outline: none;
   }
 
@@ -1576,8 +1579,8 @@ export const COLLAGE_STYLES = `
     left: 50%;
     padding: 5px 7px;
     border-radius: 4px;
-    background: #3d3833;
-    color: #faf9f6;
+    background: var(--wwo-text, #3d3833);
+    color: var(--wwo-bg, #faf9f6);
     font-family: "Martian Mono", monospace;
     font-size: 9px;
     line-height: 1;
@@ -1600,7 +1603,7 @@ export const COLLAGE_STYLES = `
 
   .scrap-collage__controls-filters {
     padding-top: 8px;
-    border-top: 1px solid rgba(61, 56, 51, 0.12);
+    border-top: 1px solid color-mix(in srgb, var(--wwo-ink, #3d3833) 12%, transparent);
   }
 
   .scrap-collage__view-switch {
@@ -1609,9 +1612,9 @@ export const COLLAGE_STYLES = `
     box-sizing: border-box;
     height: 34px;
     padding: 2px;
-    border: 1px solid rgba(61, 56, 51, 0.18);
+    border: 1px solid color-mix(in srgb, var(--wwo-ink, #3d3833) 18%, transparent);
     border-radius: 999px;
-    background: rgba(61, 56, 51, 0.05);
+    background: color-mix(in srgb, var(--wwo-ink, #3d3833) 5%, transparent);
   }
 
   .scrap-collage__view-option {
@@ -1622,7 +1625,7 @@ export const COLLAGE_STYLES = `
     border: 0;
     border-radius: 999px;
     background: transparent;
-    color: #827a72;
+    color: var(--wwo-text-muted, #827a72);
     cursor: pointer;
     font-family: "Martian Mono", monospace;
     font-size: 11px;
@@ -1630,9 +1633,9 @@ export const COLLAGE_STYLES = `
   }
 
   .scrap-collage__view-option[aria-pressed="true"] {
-    background: #faf9f6;
-    box-shadow: 0 1px 4px rgba(61, 56, 51, 0.18);
-    color: #3d3833;
+    background: var(--wwo-bg, #faf9f6);
+    box-shadow: 0 1px 4px color-mix(in srgb, var(--wwo-shade, #3d3833) 18%, transparent);
+    color: var(--wwo-text, #3d3833);
   }
 
   /* The group pick: a pill that wears the switch's edge and moves through
@@ -1647,10 +1650,10 @@ export const COLLAGE_STYLES = `
     height: 28px;
     margin: 0;
     padding: 0 10px;
-    border: 1px solid rgba(61, 56, 51, 0.18);
+    border: 1px solid color-mix(in srgb, var(--wwo-ink, #3d3833) 18%, transparent);
     border-radius: 999px;
-    background: rgba(61, 56, 51, 0.05);
-    color: #5c554e;
+    background: color-mix(in srgb, var(--wwo-ink, #3d3833) 5%, transparent);
+    color: var(--wwo-text-secondary, #5c554e);
     font-family: "Martian Mono", monospace;
     font-size: 9px;
     line-height: 1;
@@ -1658,23 +1661,23 @@ export const COLLAGE_STYLES = `
   }
 
   .scrap-collage__order-pick:focus-visible {
-    outline: 2px solid rgba(74, 154, 138, 0.45);
+    outline: 2px solid color-mix(in srgb, var(--wwo-accent-teal, #4a9a8a) 45%, transparent);
     outline-offset: 1px;
   }
 
   .scrap-collage__order-pick--on {
-    border-color: rgba(74, 154, 138, 0.7);
-    background: rgba(74, 154, 138, 0.12);
-    color: #2f6b60;
+    border-color: color-mix(in srgb, var(--wwo-accent-teal, #4a9a8a) 70%, transparent);
+    background: color-mix(in srgb, var(--wwo-accent-teal, #4a9a8a) 12%, transparent);
+    color: var(--wwo-teal-text, #2f6b60);
   }
 
   .scrap-collage__view-option:focus-visible {
-    outline: 2px solid rgba(74, 154, 138, 0.45);
+    outline: 2px solid color-mix(in srgb, var(--wwo-accent-teal, #4a9a8a) 45%, transparent);
     outline-offset: 1px;
   }
 
   .scrap-collage__archive-summary {
-    color: #827a72;
+    color: var(--wwo-text-muted, #827a72);
     font-family: "Martian Mono", monospace;
     font-size: 9px;
     white-space: nowrap;
@@ -1689,10 +1692,10 @@ export const COLLAGE_STYLES = `
     box-sizing: border-box;
     height: 28px;
     padding: 0 11px;
-    border: 1px solid rgba(61, 56, 51, 0.18);
+    border: 1px solid color-mix(in srgb, var(--wwo-ink, #3d3833) 18%, transparent);
     border-radius: 999px;
     background: transparent;
-    color: #3d3833;
+    color: var(--wwo-text, #3d3833);
     cursor: pointer;
     font-family: "Martian Mono", monospace;
     font-size: 9px;
@@ -1705,13 +1708,13 @@ export const COLLAGE_STYLES = `
   }
 
   .scrap-collage__filter:hover {
-    border-color: rgba(61, 56, 51, 0.38);
+    border-color: color-mix(in srgb, var(--wwo-ink, #3d3833) 38%, transparent);
   }
 
   .scrap-collage__filter:focus-visible {
     outline: none;
-    border-color: #4a9a8a;
-    box-shadow: 0 0 0 3px rgba(74, 154, 138, 0.16);
+    border-color: var(--wwo-accent-teal, #4a9a8a);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--wwo-accent-teal, #4a9a8a) 16%, transparent);
   }
 
   .scrap-collage__bulk-delete {
@@ -1721,7 +1724,7 @@ export const COLLAGE_STYLES = `
     justify-content: flex-end;
     gap: 8px;
     margin-top: -4px;
-    color: #a39b92;
+    color: var(--wwo-text-faint, #a39b92);
     font-family: "Martian Mono", monospace;
     font-size: 9px;
   }
@@ -1731,25 +1734,25 @@ export const COLLAGE_STYLES = `
     padding: 0;
     border: 0;
     background: none;
-    color: #a39b92;
+    color: var(--wwo-text-faint, #a39b92);
     font: inherit;
     cursor: pointer;
   }
 
   .scrap-collage__text-action:hover,
   .scrap-collage__text-action:focus-visible {
-    color: #3d3833;
+    color: var(--wwo-text, #3d3833);
     text-decoration: underline;
     outline: none;
   }
 
   .scrap-collage__text-action--danger {
-    color: #a8553f;
+    color: var(--wwo-error-text, #a8553f);
   }
 
   .scrap-collage__text-action--danger:hover,
   .scrap-collage__text-action--danger:focus-visible {
-    color: #91462f;
+    color: var(--wwo-error-text, #91462f);
   }
 
   .scrap-collage__text-action:disabled {
@@ -1842,8 +1845,8 @@ export const COLLAGE_STYLES = `
     align-items: center;
     gap: 3px;
     padding: 0 3px;
-    background: #faf9f6;
-    color: #827a72;
+    background: var(--wwo-bg, #faf9f6);
+    color: var(--wwo-text-muted, #827a72);
     font-family: "Martian Mono", monospace;
     font-size: 8px;
     line-height: 11px;
@@ -1866,9 +1869,9 @@ export const COLLAGE_STYLES = `
     padding: 4px 9px;
     border: 1px dashed var(--source-tint);
     border-radius: 999px;
-    background: rgba(250, 249, 246, 0.94);
-    box-shadow: 0 1px 4px rgba(61, 56, 51, 0.12);
-    color: #827a72;
+    background: color-mix(in srgb, var(--wwo-bg, #faf9f6) 94%, transparent);
+    box-shadow: 0 1px 4px color-mix(in srgb, var(--wwo-shade, #3d3833) 12%, transparent);
+    color: var(--wwo-text-muted, #827a72);
     font-family: "Martian Mono", monospace;
     font-size: 10px;
     line-height: 1.2;
@@ -1936,14 +1939,14 @@ export const COLLAGE_STYLES = `
   .scrap-collage__tile:focus-visible {
     z-index: 200 !important;
     transform: rotate(var(--scrap-rotation)) scale(1.06) translateY(-4px);
-    filter: drop-shadow(0 12px 12px rgba(61, 56, 51, 0.2));
+    filter: drop-shadow(0 12px 12px color-mix(in srgb, var(--wwo-shade, #3d3833) 20%, transparent));
     outline: none;
   }
 
   .scrap-collage__tile--selected,
   .scrap-collage__tile--selected:hover,
   .scrap-collage__tile--selected:focus-visible {
-    outline: 2px solid #4a9a8a;
+    outline: 2px solid var(--wwo-accent-teal, #4a9a8a);
     outline-offset: 3px;
     border-radius: 2px;
   }
@@ -1965,9 +1968,9 @@ export const COLLAGE_STYLES = `
     position: absolute;
     z-index: 250;
     box-sizing: border-box;
-    border: 1px dashed #4a9a8a;
+    border: 1px dashed var(--wwo-accent-teal, #4a9a8a);
     border-radius: 2px;
-    background: rgba(74, 154, 138, 0.1);
+    background: color-mix(in srgb, var(--wwo-accent-teal, #4a9a8a) 10%, transparent);
     pointer-events: none;
   }
 
@@ -2147,11 +2150,11 @@ export const COLLAGE_STYLES = `
     width: max-content;
     max-width: 240px;
     padding: 9px 10px;
-    border: 1px solid rgba(61, 56, 51, 0.18);
+    border: 1px solid color-mix(in srgb, var(--wwo-ink, #3d3833) 18%, transparent);
     border-radius: 3px;
-    background: rgba(250, 249, 246, 0.96);
-    box-shadow: 0 6px 18px rgba(61, 56, 51, 0.14);
-    color: #3d3833;
+    background: color-mix(in srgb, var(--wwo-bg, #faf9f6) 96%, transparent);
+    box-shadow: 0 6px 18px color-mix(in srgb, var(--wwo-shade, #3d3833) 14%, transparent);
+    color: var(--wwo-text, #3d3833);
     font-family: "Martian Mono", monospace;
     font-size: 9px;
     line-height: 1.45;
@@ -2184,7 +2187,7 @@ export const COLLAGE_STYLES = `
     display: block;
     max-width: 196px;
     overflow: hidden;
-    color: #3d3833;
+    color: var(--wwo-text, #3d3833);
     font-weight: 600;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -2193,7 +2196,7 @@ export const COLLAGE_STYLES = `
   .scrap-collage__metadata {
     display: block;
     margin-top: 2px;
-    color: #827a72;
+    color: var(--wwo-text-muted, #827a72);
   }
 `;
 
@@ -2234,6 +2237,9 @@ function isRenderableScrap(item: ScrapItem): boolean {
       return item.url.trim().length > 0;
   }
 }
+
+/** What the scraps below lie on, so ink that would vanish there gets a backing. */
+export const ScrapGroundContext = createContext<ScrapGround>("paper");
 
 export interface ScrapContentProps {
   item: ScrapItem;
@@ -2371,14 +2377,19 @@ function buttonStylesAtWidth(
 }
 
 /**
- * A dark backing for lettering too light to read on the collage paper, when
+ * A backing for lettering that would not read on the ground, when
  * the scrap has no fill of its own to carry it.
  */
-function inkBackingFor(styles: Record<string, string>): string | undefined {
+function inkBackingFor(
+  styles: Record<string, string>,
+  ground: ScrapGround,
+): string | undefined {
   if (hasOwnFill(styles.backgroundColor)) return undefined;
   // A gradient is a fill of its own, painted under the lettering.
   if (/gradient\(/i.test(styles.backgroundImage ?? "")) return undefined;
-  return inkNeedsBacking(styles.color) ? backingFor(styles.color!) : undefined;
+  return inkNeedsBacking(styles.color, ground)
+    ? backingFor(styles.color!, ground)
+    : undefined;
 }
 
 export function ScrapContent({
@@ -2390,6 +2401,7 @@ export function ScrapContent({
   imagePreview = false,
   letteringBacking = true,
 }: ScrapContentProps) {
+  const ground = useContext(ScrapGroundContext);
   const imageSrc = useScrapImageSrc(
     item.kind === "image" ? item.src : undefined,
     imagePreview,
@@ -2417,7 +2429,7 @@ export function ScrapContent({
         <ScrapBackdrop
           color={
             item.backdropColor ??
-            (letteringBacking ? inkBackingFor(item.styles) : undefined)
+            (letteringBacking ? inkBackingFor(item.styles, ground) : undefined)
           }
           ink={!item.backdropColor}
         >
@@ -2456,7 +2468,7 @@ export function ScrapContent({
         </ScrapBackdrop>
       );
     case "svg-icon": {
-      const lightInk = lightIconInk(item.markup);
+      const fadedInk = fadedIconInk(item.markup, ground);
       const icon = (
         <div
           className="scrap-collage__svg"
@@ -2464,8 +2476,8 @@ export function ScrapContent({
           dangerouslySetInnerHTML={{ __html: item.markup }}
         />
       );
-      return lightInk ? (
-        <ScrapBackdrop color={backingFor(lightInk)} ink>
+      return fadedInk ? (
+        <ScrapBackdrop color={backingFor(fadedInk, ground)} ink>
           {icon}
         </ScrapBackdrop>
       ) : (
@@ -2475,7 +2487,7 @@ export function ScrapContent({
     case "heading":
       return (
         <ScrapBackdrop
-          color={letteringBacking ? inkBackingFor(item.styles) : undefined}
+          color={letteringBacking ? inkBackingFor(item.styles, ground) : undefined}
           ink
           checker={letteringBacking && !hasOwnFill(item.styles.backgroundColor)}
         >
@@ -4060,7 +4072,7 @@ export function ScrapCollage({
             top: "40%",
             width: "100%",
             textAlign: "center",
-            color: "#827a72",
+            color: "var(--wwo-text-muted, #827a72)",
             fontFamily: "monospace",
           }}
         >

@@ -188,6 +188,18 @@ export interface NewImageCopy {
   preview?: Blob;
 }
 
+function newCopyRecord(copy: Omit<NewImageCopy, "src">): ImageCopy {
+  return {
+    hash: copy.hash,
+    byteLength: copy.blob.size,
+    storedAt: Date.now(),
+    form: copy.form,
+    mimeType: copy.mimeType,
+    ...(copy.width !== undefined ? { width: copy.width } : {}),
+    ...(copy.height !== undefined ? { height: copy.height } : {}),
+  };
+}
+
 /**
  * Stores a copy and points its URL at it. When the same image is already held,
  * only the URL is recorded, so identical images from different URLs share one
@@ -201,16 +213,7 @@ export async function storeImageCopy(copy: NewImageCopy): Promise<boolean> {
       const copies = transaction.objectStore(COPIES);
       const held = await requestResult(copies.getKey(copy.hash));
       if (held === undefined) {
-        const record: ImageCopy = {
-          hash: copy.hash,
-          byteLength: copy.blob.size,
-          storedAt: Date.now(),
-          form: copy.form,
-          mimeType: copy.mimeType,
-          ...(copy.width !== undefined ? { width: copy.width } : {}),
-          ...(copy.height !== undefined ? { height: copy.height } : {}),
-        };
-        copies.put(record);
+        copies.put(newCopyRecord(copy));
         transaction
           .objectStore(BLOBS)
           .put({ hash: copy.hash, blob: copy.blob } satisfies BlobRow);
@@ -228,6 +231,47 @@ export async function storeImageCopy(copy: NewImageCopy): Promise<boolean> {
         copies.put({ ...metadata, previewByteLength: copy.preview.size });
       }
       return held === undefined;
+    },
+  );
+}
+
+/** One image under every URL it was saved from. */
+export type ImageCopyWithSources = Omit<NewImageCopy, "src" | "preview"> & {
+  srcs: readonly string[];
+};
+
+/**
+ * Stores many copies in one transaction, for an import, by the same rules as
+ * `storeImageCopy`. Returns how many wrote new bytes.
+ */
+export async function storeImageCopies(
+  images: readonly ImageCopyWithSources[],
+): Promise<number> {
+  return transact(
+    [COPIES, BLOBS, SOURCES],
+    "readwrite",
+    async (transaction) => {
+      const copies = transaction.objectStore(COPIES);
+      const blobs = transaction.objectStore(BLOBS);
+      const sources = transaction.objectStore(SOURCES);
+      const written = new Set<string>();
+      await Promise.all(
+        images.map(async (image) => {
+          if (image.srcs.length === 0) return;
+          const held = await requestResult(copies.getKey(image.hash));
+          if (held === undefined && !written.has(image.hash)) {
+            written.add(image.hash);
+            copies.put(newCopyRecord(image));
+            blobs.put({
+              hash: image.hash,
+              blob: image.blob,
+            } satisfies BlobRow);
+          }
+          for (const src of image.srcs)
+            sources.put({ src, hash: image.hash } satisfies SourceRow);
+        }),
+      );
+      return written.size;
     },
   );
 }

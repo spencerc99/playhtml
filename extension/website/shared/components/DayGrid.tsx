@@ -33,11 +33,11 @@ const COLS = 3;
 /** Width of the grid's cells and gaps, without the scroll area's padding. */
 export const DAY_GRID_WIDTH = COLS * CELL_W + (COLS - 1) * GRID_GAP;
 
-const SURFACE = "#f5f0e8";
-const ACCENT_TEAL = "#4a9a8a";
-const ACCENT_TEAL_TEXT = "#2f6f62";
-const TEXT = "#3d3833";
-const TEXT_FAINT = "rgba(61,56,51,0.6)";
+const SURFACE = "var(--wwo-surface-hover, #f5f0e8)";
+const ACCENT_TEAL = "var(--wwo-accent-teal, #4a9a8a)";
+const ACCENT_TEAL_TEXT = "var(--wwo-teal-text, #2f6f62)";
+const TEXT = "var(--wwo-text, #3d3833)";
+const TEXT_FAINT = "var(--wwo-text-muted, rgba(61,56,51,0.6))";
 const RANGE_WASH = "rgba(74,154,138,0.16)";
 const RANGE_BORDER = "1px solid rgba(74,154,138,0.5)";
 
@@ -56,7 +56,7 @@ function hashDate(dateStr: string): number {
   return h;
 }
 
-/** Draw vertical-stroke texture into a cell canvas */
+/** Draw vertical-stroke texture into a cell canvas, over the cell's own background */
 function drawDayTexture(
   ctx: CanvasRenderingContext2D,
   w: number,
@@ -66,8 +66,6 @@ function drawDayTexture(
   dateStr: string,
 ) {
   ctx.clearRect(0, 0, w, h);
-  ctx.fillStyle = SURFACE;
-  ctx.fillRect(0, 0, w, h);
 
   if (eventCount === 0 || maxCount === 0) return;
 
@@ -276,7 +274,7 @@ export const DayGrid: React.FC<DayGridProps> = ({
                   textTransform: "uppercase",
                   position: "sticky",
                   top: 0,
-                  background: "rgba(250,249,246,0.98)",
+                  background: "var(--wwo-bg, rgba(250,249,246,0.98))",
                   zIndex: 2,
                   cursor: "pointer",
                   textAlign: "left",
@@ -287,7 +285,7 @@ export const DayGrid: React.FC<DayGridProps> = ({
                     textDecoration: "underline",
                     textDecorationColor: on
                       ? ACCENT_TEAL
-                      : "rgba(61,56,51,0.25)",
+                      : "var(--wwo-border-strong, rgba(61,56,51,0.25))",
                     textUnderlineOffset: 2,
                   }}
                 >
@@ -338,11 +336,12 @@ export const DayGrid: React.FC<DayGridProps> = ({
                     cursor: "pointer",
                     borderRadius: 3,
                     overflow: "hidden",
+                    background: SURFACE,
                     border: isEdge
                       ? `2px solid ${ACCENT_TEAL}`
                       : inShown
                         ? RANGE_BORDER
-                        : "1px solid rgba(61,56,51,0.08)",
+                        : "1px solid var(--wwo-border, rgba(61,56,51,0.08))",
                     boxSizing: "border-box",
                   }}
                 >

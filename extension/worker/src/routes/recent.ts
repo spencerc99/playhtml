@@ -7,7 +7,10 @@ import { createSupabaseClient, type Env } from '../lib/supabase';
 import { loadParticipantColors } from '../lib/participantColors';
 import { getEarlierEventFilter } from '../lib/eventCursorFilter';
 import { parseOptionalIsoDate, parseOptionalPositiveInt } from '../lib/requestInput';
+import { cleanPageTitle } from '../lib/pageTitle';
+import { hideSecretTyping } from '../lib/secretTyping';
 import { parseUrlHashes } from '../../../src/utils/pageEventUrls';
+import { sanitizePublicFaviconUrl, sanitizePublicUrl } from '../lib/publicUrl';
 import {
   buildPageRef,
   canonicalizeUrl,
@@ -157,6 +160,8 @@ async function fetchMetaByPageRef(
 /**
  * Turns collection_events rows into extension events: re-attaches navigation
  * titles and favicons from page_metadata_history and each participant's cursor color.
+ * A page's history is shared by everyone who visited it, so its title is cleaned
+ * even for a participant's own restore.
  */
 export async function toCollectionEvents(
   supabase: ReturnType<typeof createSupabaseClient>,
@@ -208,7 +213,8 @@ export async function toCollectionEvents(
     const data = (row.data ?? {}) as Record<string, unknown>;
     const pageRef = rowRefMap.get(row.id as string);
     const pageMeta = pageRef ? metaByRef.get(pageRef) : undefined;
-    const title = pageMeta?.title;
+    const storedTitle = pageMeta?.title ?? data.title;
+    const title = typeof storedTitle === 'string' ? cleanPageTitle(storedTitle) : undefined;
     const faviconUrl = pageMeta?.favicon_url;
 
     return {
@@ -310,7 +316,10 @@ export async function loadRecentEvents(
 
   if (error) return { events: null, error };
 
-  const allEvents = await toCollectionEvents(supabase, rows);
+  const allEvents = (await toCollectionEvents(supabase, rows)).map((event) => ({
+    ...event,
+    data: hideSecretTyping(event.type, event.data, event.meta.url),
+  }));
 
   // Applied after the page_metadata_history join: drops events with no
   // metadata row (e.g. older events ingested before page_metadata_history existed).
@@ -320,10 +329,53 @@ export async function loadRecentEvents(
   return { events, error: null };
 }
 
+/** Event data fields that hold a page URL. */
+const PUBLIC_URL_DATA_KEYS = ['url', 'from_url', 'canonical_url', 'favicon_url'];
+
+/**
+ * An event as GET /events/recent may show it to anyone: every page URL cleaned
+ * with sanitizePublicUrl (no query string, fragment, or credentials), favicon
+ * links with sanitizePublicFaviconUrl (query kept so icons load), and the
+ * page-controlled popstate `state` dropped. Stored rows keep the full URLs,
+ * which only the participant's own signed restore returns.
+ */
+export function toPublicEvent(event: CollectionEvent): CollectionEvent {
+  // Ingest only requires `data` to be truthy, so a stored row can hold a
+  // string or number; such data carries nothing a reader can use and is
+  // dropped rather than letting `in` throw on it.
+  const raw: unknown = event.data;
+  const source: Record<string, unknown> =
+    typeof raw === 'object' && raw !== null && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+  let data = source;
+  if (PUBLIC_URL_DATA_KEYS.some((key) => key in source) || 'state' in source) {
+    const { state, ...rest } = source;
+    void state;
+    data = rest;
+    for (const key of PUBLIC_URL_DATA_KEYS) {
+      if (!(key in rest)) continue;
+      const cleaned =
+        key === 'favicon_url'
+          ? sanitizePublicFaviconUrl(rest[key])
+          : sanitizePublicUrl(rest[key]);
+      if (cleaned) rest[key] = cleaned;
+      else delete rest[key];
+    }
+  }
+
+  return {
+    ...event,
+    data: data as CollectionEvent['data'],
+    meta: { ...event.meta, url: sanitizePublicUrl(event.meta.url) ?? '' },
+  };
+}
+
 /**
  * GET /events/recent
  * Get recent events for live artwork rendering
- * Public endpoint (no auth required)
+ * Public endpoint (no auth required). URLs in the response are cleaned with
+ * toPublicEvent: query strings, fragments, and credentials never leave.
  *
  * Query parameters:
  * - type: Event type filter (default: 'cursor'; 'all' disables the filter)
@@ -409,7 +461,10 @@ export async function handleRecent(
       );
     }
 
-    return new Response(JSON.stringify(events), { status: 200, headers });
+    return new Response(JSON.stringify(events.map(toPublicEvent)), {
+      status: 200,
+      headers,
+    });
   } catch (error) {
     console.error('Recent events error:', error);
     return new Response(

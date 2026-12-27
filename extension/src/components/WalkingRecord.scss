@@ -19,12 +19,12 @@ html {
   background-image:
     repeating-linear-gradient(
       0deg,
-      rgba(90, 78, 65, 0.025) 0 1px,
+      alpha($ink, 0.025) 0 1px,
       transparent 1px 3px
     ),
     repeating-linear-gradient(
       90deg,
-      rgba(90, 78, 65, 0.025) 0 1px,
+      alpha($ink, 0.025) 0 1px,
       transparent 1px 3px
     );
 }
@@ -55,7 +55,7 @@ a {
 
 a:focus-visible,
 button:focus-visible {
-  outline: 2px solid rgba($accent-teal, 0.65);
+  outline: 2px solid alpha($accent-teal, 0.65);
   outline-offset: 3px;
 }
 
@@ -103,7 +103,7 @@ button:focus-visible {
 
 .walking-record__loading-route {
   fill: none;
-  stroke: rgba(90, 78, 65, 0.16);
+  stroke: alpha($ink, 0.16);
   stroke-dasharray: 2 5;
   stroke-linecap: round;
   stroke-width: 1;
@@ -121,7 +121,7 @@ button:focus-visible {
   );
   offset-rotate: 0deg;
   opacity: 0;
-  filter: drop-shadow(0 1px 1px rgba(90, 78, 65, 0.12));
+  filter: drop-shadow(0 1px 1px alpha($shade, 0.12));
   animation: walking-record-cursor-walk 5.4s linear infinite;
 }
 
@@ -168,7 +168,7 @@ button:focus-visible {
   height: 3px;
   overflow: hidden;
   border-radius: 99px;
-  background: rgba(90, 78, 65, 0.12);
+  background: alpha($ink, 0.12);
 
   > span {
     display: block;
@@ -197,10 +197,10 @@ button:focus-visible {
 
 .walking-record__portrait {
   overflow: hidden;
-  border: 1px solid rgba(90, 78, 65, 0.14);
+  border: 1px solid alpha($ink, 0.14);
   border-radius: 10px;
   background: $surface;
-  box-shadow: 0 2px 10px rgba(90, 78, 65, 0.1);
+  box-shadow: 0 2px 10px alpha($shade, 0.1);
 }
 
 .walking-record__period-rail {
@@ -231,12 +231,12 @@ button:focus-visible {
   }
 
   &:disabled {
-    color: rgba(138, 130, 121, 0.34);
+    color: alpha($text-muted, 0.34);
     cursor: default;
   }
 
   &:focus-visible {
-    outline: 1px solid rgba($accent-teal, 0.55);
+    outline: 1px solid alpha($accent-teal, 0.55);
     outline-offset: 3px;
   }
 }
@@ -272,7 +272,7 @@ button:focus-visible {
   > span {
     display: block;
     border-radius: 50%;
-    background: #5a4e41;
+    background: $ink;
     transition:
       width 0.12s,
       height 0.12s,
@@ -285,7 +285,7 @@ button:focus-visible {
     background: $accent-teal;
     box-shadow:
       0 0 0 2px $bg,
-      0 0 0 3.5px rgba($accent-teal, 0.4);
+      0 0 0 3.5px alpha($accent-teal, 0.4);
   }
 
   &:hover > span {
@@ -295,7 +295,7 @@ button:focus-visible {
 
   &:focus-visible {
     border-radius: 50%;
-    outline: 1px solid rgba($accent-teal, 0.55);
+    outline: 1px solid alpha($accent-teal, 0.55);
     outline-offset: 1px;
   }
 }
@@ -311,8 +311,8 @@ button:focus-visible {
   justify-content: space-between;
   min-height: 34px;
   padding: 0 20px;
-  border-top: 1px solid rgba(90, 78, 65, 0.12);
-  background: rgba($bg, 0.72);
+  border-top: 1px solid alpha($ink, 0.12);
+  background: alpha($bg, 0.72);
 
   > div {
     display: flex;
@@ -359,7 +359,7 @@ button:focus-visible {
     }
 
     &:disabled {
-      color: rgba($text-faint, 0.35);
+      color: alpha($text-faint, 0.35);
       cursor: default;
     }
   }
@@ -412,11 +412,11 @@ button:focus-visible {
   gap: 10px;
   align-items: start;
   padding: 10px 8px 10px 4px;
-  border-bottom: 1px solid rgba(90, 78, 65, 0.1);
+  border-bottom: 1px solid alpha($ink, 0.1);
   transition: background 0.12s;
 
   &:hover {
-    background: rgba($surface, 0.55);
+    background: alpha($surface, 0.55);
   }
 }
 
@@ -470,7 +470,7 @@ button:focus-visible {
   margin: 10px 4px 0 auto;
   padding: 2px 0;
   border: 0;
-  border-bottom: 1px solid rgba($accent-teal, 0.35);
+  border-bottom: 1px solid alpha($accent-teal, 0.35);
   background: transparent;
   color: $accent-teal;
   cursor: pointer;
@@ -525,7 +525,7 @@ button:focus-visible {
     gap: 12px;
     align-items: center;
     padding: 8px 0;
-    border-bottom: 1px solid rgba(90, 78, 65, 0.08);
+    border-bottom: 1px solid alpha($ink, 0.08);
 
     &:last-child {
       border-bottom: 0;
@@ -586,12 +586,13 @@ button:focus-visible {
 }
 
 .walking-record__trace {
-  mix-blend-mode: multiply;
+  mix-blend-mode: $ink-blend;
+  filter: $ink-lift;
 }
 
 .walking-record__future-trace {
   fill: none;
-  stroke: rgba(90, 78, 65, 0.12);
+  stroke: alpha($ink, 0.12);
   stroke-dasharray: 2 4;
   stroke-linecap: round;
   stroke-width: 1;
@@ -614,8 +615,8 @@ button:focus-visible {
 
   &[href]:hover,
   &[href]:focus-visible {
-    border-color: rgba($accent-teal, 0.45);
-    box-shadow: 0 3px 10px rgba(90, 78, 65, 0.12);
+    border-color: alpha($accent-teal, 0.45);
+    box-shadow: 0 3px 10px alpha($shade, 0.12);
     transform: translateY(-1px);
   }
 
@@ -660,7 +661,7 @@ button:focus-visible {
 .walking-record__movement-skeleton {
   position: relative;
   overflow: hidden;
-  background: rgba(90, 78, 65, 0.055);
+  background: alpha($ink, 0.055);
 
   &::after {
     position: absolute;
@@ -670,7 +671,7 @@ button:focus-visible {
     background: linear-gradient(
       90deg,
       transparent,
-      rgba($surface, 0.8),
+      alpha($surface, 0.8),
       transparent
     );
     content: "";
@@ -681,7 +682,7 @@ button:focus-visible {
     z-index: 1;
     display: block;
     border-radius: 999px;
-    background: rgba(90, 78, 65, 0.1);
+    background: alpha($ink, 0.1);
   }
 }
 
@@ -717,14 +718,14 @@ button:focus-visible {
 }
 
 .walking-record__day-plate--future {
-  border-color: rgba(90, 78, 65, 0.18);
+  border-color: alpha($ink, 0.18);
   border-style: dashed;
-  background: rgba($surface, 0.2);
+  background: alpha($surface, 0.2);
   box-shadow: none;
 
   strong,
   > span {
-    color: rgba(90, 78, 65, 0.45);
+    color: alpha($ink, 0.45);
   }
 }
 
@@ -751,7 +752,7 @@ button:focus-visible {
     opacity: 0.82;
 
     &:not(:last-child) {
-      border-right: 1px solid rgba($bg, 0.7);
+      border-right: 1px solid alpha($bg, 0.7);
     }
   }
 }
@@ -813,7 +814,7 @@ button:focus-visible {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border: 1px solid rgba(90, 78, 65, 0.2);
+  border: 1px solid alpha($ink, 0.2);
   border-radius: 50%;
   color: $text-faint;
   font-family: $font-mono;
@@ -880,9 +881,9 @@ button:focus-visible {
   position: absolute;
   z-index: 1;
   inset: 0;
-  opacity: 0.42;
+  opacity: $grain-opacity;
   pointer-events: none;
-  mix-blend-mode: multiply;
+  mix-blend-mode: $ink-blend;
 }
 
 @media (max-width: 650px) {
@@ -922,7 +923,7 @@ button:focus-visible {
     }
 
     .walking-record__period-navigation {
-      border-top: 1px solid rgba(90, 78, 65, 0.08);
+      border-top: 1px solid alpha($ink, 0.08);
     }
   }
 

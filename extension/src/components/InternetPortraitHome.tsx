@@ -23,6 +23,7 @@ import { PopupNav, WALKING_RECORD_PAGE } from "./PopupNav";
 import { SlowModeSettings } from "./SlowModeSettings";
 import { DebugModesSettings } from "./DebugModesSettings";
 import { usePhoneLayout } from "../entrypoints/scraps/phoneLayout";
+import { useDarkMode } from "../utils/useDarkMode";
 import { SitePrivacyControl, useSiteLevel } from "./SitePrivacyControl";
 import { normalizeSiteHost } from "../storage/siteSettings";
 
@@ -75,6 +76,7 @@ export function InternetPortraitHome({
   const [portraitStatsLoaded, setPortraitStatsLoaded] = useState(false);
   const [siteHost, setSiteHost] = useState<string | null>(null);
   const site = useSiteLevel(siteHost);
+  const dark = useDarkMode();
   const copresenceEnabled = useFeatureState("COPRESENCE").enabled;
   const phone = usePhoneLayout();
 
@@ -213,6 +215,7 @@ export function InternetPortraitHome({
               cursorDistancePx={portraitStats.cursorDistancePx ?? 0}
               dateRange={portraitStats.dateRange}
               uniquePageCount={portraitStats.uniquePageCount}
+              dark={dark}
             />
           ) : (
             <p className="preview-card__empty">

@@ -7,7 +7,7 @@ body {
   margin: 0;
   padding: 0;
   overflow: hidden;
-  background: #faf9f6; // Off-white RISO-like background
+  background: var(--wwo-bg, #faf9f6); // Off-white RISO-like background
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen,
     Ubuntu, Cantarell, sans-serif;
 }
@@ -25,7 +25,7 @@ body {
   top: 20px;
   left: 20px;
   z-index: 10;
-  background: rgba(255, 255, 255, 0.9);
+  background: color-mix(in srgb, var(--wwo-surface, #ffffff) 90%, transparent);
   backdrop-filter: blur(8px);
   padding: 16px;
   border-radius: 8px;
@@ -44,7 +44,7 @@ body {
     label {
       font-size: 12px;
       font-weight: 500;
-      color: #333;
+      color: var(--wwo-text, #333);
       text-transform: uppercase;
       letter-spacing: 0.5px;
     }
@@ -53,7 +53,7 @@ body {
       width: 100%;
       height: 4px;
       border-radius: 2px;
-      background: #e0e0e0;
+      background: var(--wwo-border-strong, #e0e0e0);
       outline: none;
       -webkit-appearance: none;
       appearance: none;
@@ -64,7 +64,7 @@ body {
         width: 16px;
         height: 16px;
         border-radius: 50%;
-        background: #333;
+        background: var(--wwo-text, #333);
         cursor: pointer;
         transition: background 0.2s;
       }
@@ -73,7 +73,7 @@ body {
         width: 16px;
         height: 16px;
         border-radius: 50%;
-        background: #333;
+        background: var(--wwo-text, #333);
         cursor: pointer;
         border: none;
         transition: background 0.2s;
@@ -81,46 +81,46 @@ body {
 
       &:hover {
         &::-webkit-slider-thumb {
-          background: #000;
+          background: var(--wwo-ink, #000);
         }
         &::-moz-range-thumb {
-          background: #000;
+          background: var(--wwo-ink, #000);
         }
       }
     }
 
     span {
       font-size: 11px;
-      color: #666;
+      color: var(--wwo-text-secondary, #666);
       font-weight: 500;
     }
 
     select {
       width: 100%;
       padding: 6px 8px;
-      border: 1px solid #e0e0e0;
+      border: 1px solid var(--wwo-border-strong, #e0e0e0);
       border-radius: 4px;
-      background: white;
+      background: var(--wwo-raised, white);
       font-size: 12px;
-      color: #333;
+      color: var(--wwo-text, #333);
       cursor: pointer;
       outline: none;
       transition: border-color 0.2s;
 
       &:hover {
-        border-color: #333;
+        border-color: var(--wwo-text, #333);
       }
 
       &:focus {
-        border-color: #333;
+        border-color: var(--wwo-text, #333);
       }
     }
   }
 
   button {
     padding: 8px 16px;
-    background: #333;
-    color: white;
+    background: var(--wwo-text, #333);
+    color: var(--wwo-on-fill, white);
     border: none;
     border-radius: 4px;
     font-size: 12px;
@@ -131,7 +131,7 @@ body {
     letter-spacing: 0.5px;
 
     &:hover:not(:disabled) {
-      background: #000;
+      background: var(--wwo-ink, #000);
     }
 
     &:disabled {
@@ -141,7 +141,7 @@ body {
   }
 
   .error {
-    color: #d32f2f;
+    color: var(--wwo-danger-text, #d32f2f);
     font-size: 11px;
     padding: 8px;
     background: rgba(211, 47, 47, 0.1);
@@ -149,10 +149,10 @@ body {
   }
 
   .info {
-    color: #666;
+    color: var(--wwo-text-secondary, #666);
     font-size: 11px;
     padding: 8px;
-    background: rgba(0, 0, 0, 0.05);
+    background: color-mix(in srgb, var(--wwo-ink, #000) 5%, transparent);
     border-radius: 4px;
   }
 }
@@ -163,7 +163,7 @@ body {
   width: 100%;
   height: 100%;
   overflow: hidden;
-  background: #faf9f6;
+  background: var(--wwo-bg, #faf9f6);
 }
 
 .riso-pattern {
