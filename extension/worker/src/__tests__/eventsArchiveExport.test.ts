@@ -34,9 +34,10 @@ const MIGRATIONS = [
   "20261108220000_extension_delete_participant_site_events.sql",
   "20261118010000_extension_events_urlhash_type_ts_index.sql",
   "20261118010100_extension_page_events.sql",
-  "20261221070000_extension_collection_events_rpcs.sql",
-  "20261221080000_extension_collection_events_v2.sql",
-  "20261224090000_extension_archive_site_deletions.sql",
+  "20261226200000_extension_delete_site_events_underscore.sql",
+  "20261227090000_extension_collection_events_rpcs.sql",
+  "20261227090100_extension_collection_events_v2.sql",
+  "20261227090200_extension_archive_site_deletions.sql",
 ];
 const MONTH = "2026-07";
 const ROWS = 30_000;
@@ -312,6 +313,17 @@ describe.skipIf(!PG)("events archive export from Postgres", () => {
         .map((row) => row.id),
     );
   }, 300_000);
+
+  it("records a pending archive delete for a site with an underscore in its name", async () => {
+    const [{ n }] = await pgRows(
+      `select public.delete_participant_site_events('pk_underscore', 'my_app.example.com') as n`,
+    );
+    expect(Number(n)).toBe(0);
+    const pending = await pgRows(
+      `select host from public.archive_site_deletions where participant_id = 'pk_underscore' and applied_at is null`,
+    );
+    expect(pending.map((row) => row.host)).toEqual(["my_app.example.com"]);
+  });
 
   it("finds late rows by id, even when a count hides them, and copies them into the archive", async () => {
     // Three rows arrive after their hours were exported; in one of those hours another

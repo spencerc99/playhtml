@@ -8,7 +8,7 @@ type HerePresence = { online: true };
 
 const SnippetText = `<div id="note" can-move>drag me</div>
 <script type="module"
-  src="https://unpkg.com/playhtml/dist/init.es.js"></script>`;
+  src="https://cdn.jsdelivr.net/npm/playhtml/init.js"></script>`;
 
 // Most dots shown around the here-now pill; past that the pill still counts.
 const MaxPresenceDots = 18;

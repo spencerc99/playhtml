@@ -632,7 +632,7 @@ DECLARE
   deleted_v2 integer := 0;
   wanted integer;
 BEGIN
-  IF p_host IS NULL OR p_host !~ '^[a-z0-9-]+(\.[a-z0-9-]+)+$' THEN
+  IF p_host IS NULL OR p_host !~ '^[a-z0-9_-]+(\.[a-z0-9_-]+)+$' THEN
     RAISE EXCEPTION 'invalid host';
   END IF;
 
@@ -643,7 +643,7 @@ BEGIN
       WHERE ('x' || substr(md5(e.participant_id), 1, 8))::bit(32)::integer
           = ('x' || substr(md5(p_participant_id), 1, 8))::bit(32)::integer
         AND e.participant_id = p_participant_id
-        AND (lower(e.domain) = p_host OR lower(e.domain) LIKE '%.' || p_host)
+        AND (lower(e.domain) = p_host OR right(lower(e.domain), length(p_host) + 1) = '.' || p_host)
       LIMIT batch
     )
     DELETE FROM public.collection_events e USING doomed WHERE e.ctid = doomed.ctid;
@@ -658,7 +658,7 @@ BEGIN
         FROM public.collection_events_v2 e
         JOIN public.event_domains d ON d.domain_no = e.domain_no
         WHERE e.participant_no = wanted
-          AND (lower(d.domain) = p_host OR lower(d.domain) LIKE '%.' || p_host)
+          AND (lower(d.domain) = p_host OR right(lower(d.domain), length(p_host) + 1) = '.' || p_host)
         LIMIT batch
       )
       DELETE FROM public.collection_events_v2 e USING doomed

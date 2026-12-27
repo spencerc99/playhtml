@@ -5,8 +5,10 @@ import { describe, it, expect } from "vitest";
 import {
   DEFAULT_LEGIBILITY,
   REDACTION_CHAR,
+  containsPII,
   parseLegibility,
   redactPII,
+  redactSequencePII,
   redactNonWhitespace,
   redactWithLegibility,
 } from "../utils/keyboardRedaction";
@@ -69,6 +71,20 @@ describe("redactPII", () => {
 
   it("leaves non-PII text intact", () => {
     expect(redactPII("hello world")).toBe("hello world");
+  });
+});
+
+describe("containsPII", () => {
+  it("finds what redactPII would hide", () => {
+    expect(containsPII("mail me at a.b@example.com")).toBe(true);
+    expect(containsPII("call 415-555-0123")).toBe(true);
+    expect(containsPII("ssn 123-45-6789")).toBe(true);
+    expect(containsPII("cats in hats")).toBe(false);
+  });
+
+  it("gives the same answer on repeated calls", () => {
+    expect(containsPII("a.b@example.com")).toBe(true);
+    expect(containsPII("a.b@example.com")).toBe(true);
   });
 });
 
@@ -161,5 +177,52 @@ describe("redactWithLegibility", () => {
         expect(out.length).toBe(text.length);
       }
     }
+  });
+});
+
+describe("redactSequencePII", () => {
+  const type = (text: string) => ({ action: "type" as const, text });
+  const backspace = (deletedCount: number) => ({
+    action: "backspace" as const,
+    deletedCount,
+  });
+  const bar = (count: number) => REDACTION_CHAR.repeat(count);
+
+  it("leaves ordinary typing alone", () => {
+    expect(
+      redactSequencePII([type("helo"), backspace(1), type("lo there")], ["hush"]),
+    ).toEqual(["helo", undefined, "lo there"]);
+  });
+
+  it("hides an email that was corrected midway", () => {
+    expect(
+      redactSequencePII(
+        [type("to me@gma"), backspace(1), type("mail.com ok")],
+        [],
+      ),
+    ).toEqual([`to ${bar(5)}a`, undefined, `${bar(8)} ok`]);
+  });
+
+  it("hides a phone number corrected midway", () => {
+    expect(
+      redactSequencePII([type("555-123-456"), backspace(1), type("67")], []),
+    ).toEqual([`${bar(10)}6`, undefined, bar(2)]);
+  });
+
+  it("hides everything when a filtered word was typed and deleted again", () => {
+    expect(
+      redactSequencePII([type("my Hunter2"), backspace(7), type("ok")], ["hunter2"]),
+    ).toBeNull();
+  });
+
+  it("recognizes matches that start in what the field already held", () => {
+    expect(redactSequencePII([type("ter2")], ["hunter2"], "my hun")).toBeNull();
+    expect(redactSequencePII([type("gmail.com")], [], "me@")).toEqual([bar(9)]);
+  });
+
+  it("ignores a filtered word that was already there", () => {
+    expect(redactSequencePII([type(" hello")], ["hunter2"], "hunter2")).toEqual([
+      " hello",
+    ]);
   });
 });

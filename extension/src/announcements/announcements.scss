@@ -16,18 +16,18 @@
 .announcement-postcard {
   position: relative;
   background: $surface;
-  border: 1px solid rgba(90, 78, 65, 0.22);
+  border: 1px solid alpha($ink, 0.22);
   border-radius: 3px;
   padding: 8px 10px 9px;
   cursor: pointer;
   font-family: "Atkinson Hyperlegible", system-ui, sans-serif;
   color: $text;
   box-shadow:
-    0 1px 0 rgba(90, 78, 65, 0.06),
+    0 1px 0 alpha($shade, 0.06),
     0 3px 8px rgba(0, 0, 0, 0.05);
   background-image: linear-gradient(
     180deg,
-    rgba(255, 253, 247, 0.6) 0%,
+    var(--wwo-sheen, rgba(255, 253, 247, 0.6)) 0%,
     rgba(245, 240, 232, 0) 25%
   );
   transition:
@@ -36,7 +36,7 @@
     opacity 200ms ease;
 
   &:hover {
-    background-color: #f0eadb;
+    background-color: var(--wwo-surface-hover, #f0eadb);
   }
 
   &.is-exiting {
@@ -59,7 +59,7 @@
     line-height: 1;
     transform: rotate(-5deg);
     transform-origin: center;
-    color: rgba(90, 78, 65, 0.3);
+    color: alpha($ink, 0.3);
   }
 
   &__cancel-mark {
@@ -76,7 +76,7 @@
     margin: 2px auto 0;
     width: 36px;
     height: 4px;
-    border-top: 1px solid rgba(90, 78, 65, 0.22);
+    border-top: 1px solid alpha($ink, 0.22);
     border-radius: 50%;
     transform: scaleY(0.6);
   }
@@ -87,7 +87,7 @@
     font-family: "Martian Mono", ui-monospace, monospace;
     font-size: 7px;
     letter-spacing: 0.12em;
-    color: rgba(90, 78, 65, 0.32);
+    color: alpha($ink, 0.32);
     white-space: nowrap;
   }
 
@@ -135,7 +135,7 @@
     background: none;
     border: none;
     cursor: pointer;
-    color: #b8b0a6;
+    color: var(--wwo-text-faint, #b8b0a6);
     font-size: 14px;
     line-height: 1;
     padding: 0 2px;
@@ -164,7 +164,7 @@
     font-size: 11.5px;
     font-weight: 600;
     text-decoration: underline;
-    text-decoration-color: rgba(196, 114, 78, 0.4);
+    text-decoration-color: alpha($accent-rust, 0.4);
     text-underline-offset: 2px;
     &:hover {
       text-decoration-color: $accent-rust;

@@ -17,7 +17,7 @@ import {
 } from "../../../src/utils/siteDeleteRequest";
 
 /** A normalized host as the extension stores it: lowercase labels, at least one dot. */
-const HOST_PATTERN = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/;
+const HOST_PATTERN = /^[a-z0-9_-]+(\.[a-z0-9_-]+)+$/;
 
 const rateLimiter = createIpRateLimiter(120, 60_000);
 

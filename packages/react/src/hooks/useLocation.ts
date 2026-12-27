@@ -4,6 +4,7 @@
 import { useState, useEffect } from "react";
 
 function getCurrentLocation() {
+  if (typeof window === "undefined") return { pathname: "", search: "" };
   return {
     pathname: window.location.pathname,
     search: window.location.search,

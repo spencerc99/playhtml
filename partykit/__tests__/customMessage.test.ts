@@ -28,6 +28,7 @@ async function createHarness() {
       value: async () => ({ shared: "read-only" }),
       writable: true,
     },
+    getSharedReferences: { value: async () => [], writable: true },
     broadcastCustomMessage: {
       value: (message: string) => broadcasts.push(message),
     },
@@ -66,6 +67,19 @@ describe("PartyServer custom messages", () => {
     await server.onCustomMessage(sender, "42");
 
     expect(broadcasts).toEqual([app, "null", "42"]);
+  });
+
+  it("does not relay reset notices sent by a client", async () => {
+    const { server, broadcasts } = await createHarness();
+    warnSpy = spyOn(console, "warn").mockImplementation(() => {});
+
+    await server.onCustomMessage(sender, JSON.stringify({ type: "room-reset" }));
+    await server.onCustomMessage(
+      sender,
+      JSON.stringify({ type: "reset-epoch", resetEpoch: 9e15 })
+    );
+
+    expect(broadcasts).toEqual([]);
   });
 
   it("answers a well-formed export-permissions request only to the sender", async () => {

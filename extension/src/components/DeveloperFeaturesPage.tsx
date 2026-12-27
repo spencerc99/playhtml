@@ -2,6 +2,7 @@
 // ABOUTME: Shows every catalog feature with its effective source and reload requirements.
 
 import { useCallback, useEffect, useState } from "react";
+import browser from "webextension-polyfill";
 import {
   FEATURE_CATALOG,
   FEATURE_IDS,
@@ -11,6 +12,8 @@ import {
   type FeatureState,
 } from "../flags";
 import {
+  FEATURE_ACCESS_STORAGE_KEY,
+  FEATURE_OVERRIDES_STORAGE_KEY,
   clearFeatureOverrides,
   getAllFeatureStates,
   getFeatureOverrides,
@@ -46,6 +49,20 @@ export function DeveloperFeaturesPage({ onBack, embedded = false }: Props) {
 
   useEffect(() => {
     load().catch(() => {});
+    // An import further down this page can bring choices and access with it.
+    const onChanged = (
+      changes: Record<string, browser.Storage.StorageChange>,
+      areaName: string,
+    ) => {
+      if (
+        areaName === "local" &&
+        (changes[FEATURE_ACCESS_STORAGE_KEY] ||
+          changes[FEATURE_OVERRIDES_STORAGE_KEY])
+      )
+        load().catch(() => {});
+    };
+    browser.storage.onChanged.addListener(onChanged);
+    return () => browser.storage.onChanged.removeListener(onChanged);
   }, [load]);
 
   // Choices persist across access changes, so only count the ones for

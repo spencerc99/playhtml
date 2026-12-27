@@ -19,13 +19,14 @@ extension/website/public/changelog/media/ and reference them here:
 ![video: Demo title](/changelog/media/file.mp4)
 -->
 
-- Trails on pages and sites you have visited a lot now open right away instead of sitting on "loading..." for minutes. The first time after updating, the extension spends a few minutes in the background getting your history ready.
-- Cursor trails on a page now play smoothly in Safari instead of stuttering.
-- Group your scraps by site (each visit, in the order you browsed) or by day, in both the archive and the packed view, and see how many times you came across each button, heading and icon.
-- In Safari, exporting a collage picture now saves both the front and the back, and dragging a piece no longer highlights the others.
-- Cursor trails on a page now keep earlier trails on screen, faded underneath the newest ones, and quick movements draw in smoothly instead of flashing on and off.
-- Scraps now only save buttons that look like buttons, and keep their icons on the side they were on.
-- Save the drifting scraps on the scraps page as a picture. Shuffle and save are now icons in the controls, and stay at hand when the controls are hidden.
-- A new packed view lays every scrap side by side at its own size, newest first, and scrolls back through your history.
-- Collage studio behavior nits. You can now rotate each item individually when rotating within a group by holding down `Alt`.
-- In Firefox, the history page is now your actual new tab, so the address bar starts empty and ready to type. Switch it back anytime in Firefox Settings → Home → New tabs.
+- Following someone on Wikipedia now scrolls all the way to where they are, keeps up with them when they click ahead, search, go back, or open an article in a new tab, and no longer drops them while their page is loading. Pressing F next to someone now works every time.
+- The new tab history page, popup, settings, portrait, scraps, and collage studio now have a dark mode. It follows your system setting, or you can choose light or dark in settings
+- Pages keep collecting your trails after you go back to them, download a file, or click an email link.
+- The paper texture behind the trails shows in Firefox again.
+- On Wikipedia, people who have gone to another page no longer stay in the count of who is here.
+- The people count and chat on Wikipedia no longer disappear after you click an email link.
+- A new cursor color now shows right away on Wikipedia articles you already have open.
+- Wikipedia chat no longer loses messages when you send two quickly or your connection drops for a moment.
+- Wikipedia chat keeps what you were typing when you minimize it, and works with Japanese, Chinese, and Korean keyboards.
+- More automatic exclusions of sensitive text input for text collecting
+- Bug fixes and performance

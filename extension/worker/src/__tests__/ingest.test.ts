@@ -2,6 +2,7 @@
 // ABOUTME: Verifies event validation, the ingest_collection_events write, and deferred metadata history writes.
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildMetadataHash } from '@playhtml/extension-types';
 import type { Env } from '../lib/supabase';
 
 /** Receives each batch passed to ingest_collection_events. */
@@ -212,6 +213,24 @@ describe('handleIngest', () => {
       'record_page_metadata_snapshot',
       expect.objectContaining({ p_metadata_hash: 'hash-newest' }),
     );
+  });
+
+  it('stores a title without the email address in it', async () => {
+    const event = makeNavigationEvent('inbox', { title: 'Inbox - ada@example.com - Gmail' });
+
+    const res = await handleIngest(makeRequest([event]), ENV, CTX);
+
+    expect(res.status).toBe(200);
+    await flushBackgroundWork();
+    const title = 'Inbox - ████████ - Gmail';
+    expect(metadataHistoryRpc).toHaveBeenCalledWith(
+      'record_page_metadata_snapshot',
+      expect.objectContaining({
+        p_title: title,
+        p_metadata_hash: buildMetadataHash(title, 'https://example.com/favicon.ico'),
+      }),
+    );
+    expect(JSON.stringify(ingestRpc.mock.calls)).not.toContain('ada@');
   });
 
   it('does not duplicate history when a navigation event id is retried', async () => {
@@ -427,6 +446,25 @@ describe('handleIngest', () => {
     expect(rows[0].data).toEqual({
       sequence: [{ action: 'type', text: 'hi \u2588\uFFFD there', timestamp: 0 }],
     });
+  });
+
+  it('stores typing from a password field with its text hidden', async () => {
+    const typed = (id: string, t: string) => ({
+      ...makeNavigationEvent(id),
+      type: 'keyboard',
+      data: { t, event: 'type', sequence: [{ action: 'type', text: 'abc123', timestamp: 0 }] },
+    });
+
+    const res = await handleIngest(
+      makeRequest([typed('keyboard-1', '#password'), typed('keyboard-2', '#notes')]),
+      ENV,
+      CTX,
+    );
+
+    expect(res.status).toBe(200);
+    const [rows] = ingestRpc.mock.calls[0];
+    expect(rows.map((row: { data: { sequence: { text: string }[] } }) => row.data.sequence[0].text))
+      .toEqual(['\u2588'.repeat(6), 'abc123']);
   });
 
   it('answers 400, not 500, for an event nested too deeply to clean safely', async () => {

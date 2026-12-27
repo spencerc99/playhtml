@@ -2,7 +2,7 @@
   "name": "playhtml",
   "title": "playhtml",
   "description": "Create interactive, collaborative html elements with a single attribute",
-  "version": "2.17.0",
+  "version": "2.17.1",
   "license": "MIT",
   "type": "module",
   "keywords": [
@@ -37,12 +37,16 @@
   "homepage": "https://playhtml.fun",
   "files": [
     "dist",
+    "init.js",
     "leafEditor.d.ts"
   ],
   "exports": {
     ".": {
       "types": "./dist/main.d.ts",
       "import": "./dist/playhtml.es.js"
+    },
+    "./init.js": {
+      "import": "./dist/init.es.js"
     },
     "./leafEditor": {
       "types": "./leafEditor.d.ts",
