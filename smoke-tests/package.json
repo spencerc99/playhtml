@@ -15,6 +15,7 @@
     "test:partykit:stale-admission": "node partykit/stale-client-admission-smoke.mjs",
     "test:partykit:emergency": "node partykit/emergency-compaction-smoke.mjs",
     "test:partykit:transient": "node partykit/supabase-transient-smoke.mjs",
+    "test:partykit:deploy-check": "node partykit/deploy-check.mjs",
     "test:partykit:soak": "node partykit/multi-client-soak-smoke.mjs",
     "test:partykit:presence-cursor": "node partykit/presence-cursor-soak-smoke.mjs",
     "install-browsers": "playwright install chromium --with-deps"

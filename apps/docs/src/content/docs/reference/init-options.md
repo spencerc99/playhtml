@@ -126,7 +126,7 @@ playhtml.init({ defaultRoomOptions: { includeSearch: true } });
 
 **Type:** `() => void` &nbsp; **Default:** `undefined`
 
-Callback for connection failures. Handy for showing an error UI or logging to your own monitoring system.
+Runs when playhtml can't connect, or loses its connection and can't get it back on the first try. playhtml keeps retrying on its own, and `onError` runs once per outage, not once per retry. Use it to show an error message or log to your own monitoring system.
 
 ```js
 playhtml.init({

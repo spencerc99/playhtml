@@ -3,8 +3,10 @@
 
 import { createSupabaseClient, type Env } from '../lib/supabase';
 import { readBodyTextCapped } from '../lib/requestInput';
+import { cleanPageTitle } from '../lib/pageTitle';
 import { hideSecretTyping } from '../lib/secretTyping';
 import {
+  buildMetadataHash,
   getValidEventTypes,
   type CollectionEventType,
   type CollectionEvent,
@@ -104,12 +106,17 @@ function extractPageMetadataSnapshot(event: IngestEvent): PageMetadataSnapshot |
     return null;
   }
 
+  const title = cleanPageTitle(data.title);
   return {
     page_ref: data.page_ref,
     canonical_url: data.canonical_url,
-    title: data.title,
+    title,
     favicon_url: data.favicon_url,
-    metadata_hash: data.metadata_hash,
+    // The sent hash is of the title with the address in it, so it can't be kept.
+    metadata_hash:
+      title === data.title
+        ? data.metadata_hash
+        : buildMetadataHash(title, data.favicon_url),
     observed_at_ts: event.ts,
   };
 }

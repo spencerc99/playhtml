@@ -2341,7 +2341,8 @@ export function PartyPage() {
           }}
         />
       )}
-      <div inert={arrived ? undefined : true} aria-hidden={!arrived}>
+      {/* React 18 drops `inert={true}`, so set it as a plain attribute. */}
+      <div {...(arrived ? {} : { inert: "" })} aria-hidden={!arrived}>
         <PartyRoom
           cameraEnabled={arrived}
           identity={identity}

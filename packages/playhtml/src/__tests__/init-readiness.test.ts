@@ -27,6 +27,14 @@ describe("playhtml init readiness", () => {
     await expect(playhtml.ready).resolves.toBeUndefined();
   });
 
+  it("initializes when the page already put playhtml on window", async () => {
+    (window as any).playhtml = playhtml;
+
+    await playhtml.init({});
+
+    expect(playhtml.isLoading).toBe(false);
+  });
+
   it.each(["element", "id"] as const)(
     "clears loading state for an attribute-free %s registration after sync",
     async (registration) => {

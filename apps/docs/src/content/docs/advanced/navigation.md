@@ -162,4 +162,4 @@ Navigating within the same room changes neither.
 
 ## Handles held across navigation
 
-A `createPageData` handle you keep across a room-changing navigation stays usable: it reads the new room's data (its default until re-seeded), its `setData` still writes, and its `onUpdate` keeps firing. You don't have to re-create channels on navigation, though doing so is also fine: a re-created channel and a surviving handle for the same name share one live channel in the new room.
+A `createPageData` handle you keep across a room-changing navigation stays usable: it reads the new room's data (its default until re-seeded), its `setData` still writes, and its `onUpdate` keeps firing. A `setData` call made while the new room is still loading is applied once that room's data is in. You don't have to re-create channels on navigation, though doing so is also fine: a re-created channel and a surviving handle for the same name share one live channel in the new room.
