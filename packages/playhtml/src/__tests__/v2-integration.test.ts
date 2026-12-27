@@ -185,6 +185,30 @@ describe("playhtml version 2 integration", () => {
     });
   });
 
+  it("switches rooms when the page navigates while the first room is loading", async () => {
+    window.history.replaceState(null, "", "/early-a");
+    document.body.innerHTML = `<div id="el" can-move></div>`;
+    const server = new InProcessServer();
+    const initialized = playhtml.init({ v2: true, host: "localhost:1999" });
+    const firstSocket = await waitForV2Socket();
+
+    window.history.replaceState(null, "", "/early-b");
+    firstSocket.receive(server.snapshotMessage());
+    await initialized;
+
+    const v2Sockets = () =>
+      ((globalThis as any).PLAYHTML_TEST_PRESENCE_SOCKETS as TestSocket[]).filter(
+        (candidate) => candidate.options.party === "v2",
+      );
+    await vi.waitFor(() => expect(v2Sockets()).toHaveLength(2));
+    v2Sockets()[1].receive(new InProcessServer().snapshotMessage());
+
+    await vi.waitFor(() => expect(playhtml.roomId).toContain("early-b"));
+    await vi.waitFor(() => expect(playhtml.isLoading).toBe(false));
+    expect(document.getElementById("el")!.hasAttribute("aria-busy")).toBe(false);
+    expect(elementHandlers.get("can-move")?.has("el")).toBe(true);
+  });
+
   it("persists page data through the operation socket", async () => {
     const server = new InProcessServer();
     server.snapshot.state.__page__ = { visits: 3, board: { notes: ["a"] } };

@@ -2181,10 +2181,9 @@ async function initPlayHTMLOnce() {
   // Mark all discovered playhtml elements as loading before sync
   markAllElementsAsLoading();
 
-  // Before the first sync, so navigating while the page loads switches rooms.
-  startNavigationTracking();
-
   if (!configuredOptions?.v2) {
+    // Before the first sync, so navigating while the page loads switches rooms.
+    startNavigationTracking();
     await waitForMainProviderSync();
   }
   console.log("[PLAYHTML]: Setting up elements... Time to have some fun");
@@ -2196,6 +2195,11 @@ async function initPlayHTMLOnce() {
   // Mark all elements as ready after sync completes and elements are set up
   markAllElementsAsReady();
   transition({ type: "elementsReady" });
+
+  // A version 2 room is already loaded here, so there is no sync to wait on.
+  // Tracking starts once elements are set up: a room switch replaces the
+  // store they are being set up against.
+  if (configuredOptions?.v2) startNavigationTracking();
 
   return configuredOptions?.v2 ? undefined : yprovider;
 }
