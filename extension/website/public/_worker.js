@@ -88,7 +88,7 @@ async function collagePage(request, env, page) {
   const response = new HTMLRewriter()
     .on("title", {
       element(element) {
-        element.setInnerContent(`${name} · a collage on we were online`);
+        element.setInnerContent(`${name} · we were online`);
       },
     })
     .on("head", {
