@@ -851,7 +851,7 @@ function PublishedCollagePage() {
 
   useEffect(() => {
     if (load?.kind === "ok" && load.collage.title) {
-      document.title = `${load.collage.title} · we were online`;
+      document.title = `${load.collage.title} · a collage on we were online`;
     }
   }, [load]);
 
