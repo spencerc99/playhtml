@@ -13,6 +13,7 @@ import {
 } from "../storage/playerIdentity";
 import { gzipExport } from "../utils/dataTransfer";
 import type { ExportedSetup } from "../utils/exportedSetup";
+import type { FeatureOverrides } from "../flags";
 
 vi.mock("./Collections.scss", () => ({}));
 vi.mock("./TransferPanels.scss", () => ({}));
@@ -71,6 +72,7 @@ const carriedSetup: ExportedSetup = {
 
 async function exportFile(
   setup?: ExportedSetup,
+  experiments?: FeatureOverrides,
   person = importedPerson,
 ): Promise<File> {
   const pages = [
@@ -93,6 +95,7 @@ async function exportFile(
     identity: person.public,
     you: person,
     setup,
+    experiments,
   });
   return new File([await blob.arrayBuffer()], "we-were-online.json.gz");
 }
@@ -298,7 +301,7 @@ describe("SetupPage", () => {
       await pickFile(
         container,
         await exportFile(),
-        await exportFile(undefined, {
+        await exportFile(undefined, undefined, {
           ...importedPerson,
           public: { ...importedPerson.public, publicKey: "pk_someone_else" },
         }),
@@ -376,6 +379,21 @@ describe("SetupPage", () => {
     }
   });
 
+  it("lets the macOS file picker select an export", async () => {
+    const { container, root } = await renderSetup();
+    try {
+      const accept = container
+        .querySelector('input[type="file"]')
+        ?.getAttribute("accept");
+      const file = await exportFile();
+      // macOS matches only what follows the last dot. With ".json.gz", Firefox grays out every export.
+      const lastExtension = file.name.slice(file.name.lastIndexOf("."));
+      expect(accept?.split(",")).toContain(lastExtension);
+    } finally {
+      cleanup(root, container);
+    }
+  });
+
   it("finishes setup from a file that carries sharing choices", async () => {
     vi.mocked(browser.runtime.sendMessage).mockResolvedValue({
       success: true,
@@ -415,6 +433,111 @@ describe("SetupPage", () => {
       await vi.waitFor(() =>
         expect(browser.tabs.remove).toHaveBeenCalledWith(1),
       );
+    } finally {
+      cleanup(root, container);
+    }
+  });
+
+  it.each([
+    ["Keep being you", { wwoFeatureOverrides: { COMMUTE: false } }],
+    ["Start fresh", undefined],
+  ])("%s decides whether experiment choices come along", async (who, saved) => {
+    vi.mocked(browser.runtime.sendMessage).mockResolvedValue({
+      success: true,
+      imported: 2,
+      alreadyHeld: 0,
+      scrapsAdded: false,
+    });
+    const { container, root } = await renderSetup();
+
+    try {
+      await pickFile(
+        container,
+        await exportFile(carriedSetup, { COMMUTE: false }),
+      );
+      await eventually(() => button(container, "Import"));
+      const option = [
+        ...container.querySelectorAll<HTMLInputElement>('input[type="radio"]'),
+      ].find((input) => input.closest("label")?.textContent?.includes(who));
+      await act(async () => option!.click());
+      await click(container, "Import");
+      await eventually(() => button(container, "Close setup"));
+
+      const written = vi
+        .mocked(browser.storage.local.set)
+        .mock.calls.map(([items]) => items)
+        .find((items) => "wwoFeatureOverrides" in items);
+      expect(written).toEqual(saved);
+    } finally {
+      cleanup(root, container);
+    }
+  });
+
+  /** Experiment choices kept in storage, starting from the ones given. */
+  function keepExperiments(initial?: FeatureOverrides) {
+    const kept = { wwoFeatureOverrides: initial };
+    vi.mocked(browser.storage.local.get).mockImplementation(async (keys) =>
+      keys === "wwoFeatureOverrides" ? { ...kept } : {},
+    );
+    vi.mocked(browser.storage.local.set).mockImplementation(async (items) => {
+      if ("wwoFeatureOverrides" in items) Object.assign(kept, items);
+    });
+    vi.mocked(browser.runtime.sendMessage).mockResolvedValue({
+      success: true,
+      imported: 2,
+      alreadyHeld: 0,
+      scrapsAdded: false,
+    });
+    return kept;
+  }
+
+  it("keeps newer experiment choices when the same person is imported again", async () => {
+    const kept = keepExperiments({ COMMUTE: true });
+    vi.mocked(getPublicPlayerIdentity).mockResolvedValue(
+      importedPerson.public as never,
+    );
+    const { container, root } = await renderSetup();
+
+    try {
+      await pickFile(
+        container,
+        await exportFile(carriedSetup, { COMMUTE: false, EMOTES: false }),
+      );
+      await eventually(() => button(container, "Import"));
+      await click(container, "Import");
+      await eventually(() => button(container, "Close setup"));
+      expect(kept.wwoFeatureOverrides).toEqual({
+        COMMUTE: true,
+        EMOTES: false,
+      });
+    } finally {
+      cleanup(root, container);
+    }
+  });
+
+  it("takes one person and only their experiment choices from several files", async () => {
+    const kept = keepExperiments();
+    const other = {
+      ...importedPerson,
+      public: { ...importedPerson.public, publicKey: "pk_someone_else" },
+    };
+    const { container, root } = await renderSetup();
+
+    try {
+      await pickFile(
+        container,
+        await exportFile(undefined, { COMMUTE: false }),
+        await exportFile(undefined, { BOTTLES: false }, other),
+      );
+      await eventually(() => button(container, "Import"));
+      await click(container, "Import");
+      await eventually(() =>
+        expect(container.textContent).toContain("Imported 4 events"),
+      );
+      expect(vi.mocked(saveStoredPlayerIdentity).mock.calls).toEqual([
+        [importedPerson],
+      ]);
+      expect(kept.wwoFeatureOverrides).toEqual({ COMMUTE: false });
     } finally {
       cleanup(root, container);
     }
