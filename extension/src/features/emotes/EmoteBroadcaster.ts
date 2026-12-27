@@ -82,7 +82,7 @@ export class EmoteBroadcaster {
       if (!isEmoteBroadcast(raw)) return;
       if (this.seenIds.has(raw.id)) return;
       this.seenIds.add(raw.id);
-      if (!this.arrivals.wasHere(pid)) return;
+      if (!this.arrivals.isLive(pid, raw.ts)) return;
       if (raw.emoteId === "highfive") this.lastHighFiveTs.set(pid, raw.ts);
       this.onEmote(pid, raw, false);
     });

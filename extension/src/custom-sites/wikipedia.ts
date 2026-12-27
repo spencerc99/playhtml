@@ -301,7 +301,7 @@ export function isPlainPrimaryClick(
  * only recorded, and later batches skip messages already echoed.
  */
 export function createChatEchoTracker(
-  wasHere: (pid: string) => boolean,
+  isLive: (pid: string, sentAt: number) => boolean,
 ): (
   presences: Map<string, unknown>,
 ) => Array<{ pid: string; text: string; view: unknown }> {
@@ -321,7 +321,7 @@ export function createChatEchoTracker(
       }
       if (echoedIds.has(message.id)) return;
       echoedIds.add(message.id);
-      if (!wasHere(pid)) return;
+      if (!isLive(pid, message.ts)) return;
       echoes.push({ pid, text: message.text, view });
     });
     return echoes;
@@ -581,7 +581,7 @@ export async function initWikipedia(deps: CustomSiteDeps): Promise<() => void> {
   if (deps.cursorClient) {
     const echoRenderer = new ChatEchoRenderer(deps.cursorClient);
     const arrivals = watchArrivals(deps.presence);
-    const takeNewEchoes = createChatEchoTracker(arrivals.wasHere);
+    const takeNewEchoes = createChatEchoTracker(arrivals.isLive);
     const unsubEcho = deps.presence.onPresenceChange("chat", (presences) => {
       for (const { pid, text, view } of takeNewEchoes(presences)) {
         const color =

@@ -450,6 +450,23 @@ describe("ChatManager", () => {
     mgr.destroy();
   });
 
+  it("shows what someone says right after we meet", async () => {
+    const fake = makeFakePresence();
+    const mgr = new ChatManager(fake.api, "Octopus");
+    await mgr.init();
+    const holds = (id: string, ts: number) =>
+      new Map([
+        ["p", peerView("p", "#4a9a8a", { id, text: id, ts, name: "P" })],
+      ]);
+
+    fake.meet(holds("before I came", Date.now() - 5_000));
+    vi.advanceTimersByTime(300);
+    fake.meet(holds("hello", Date.now()));
+    expect(mgr.getState().messages.map((m) => m.text)).toEqual(["hello"]);
+    expect(mgr.getState().unread).toBe(true);
+    mgr.destroy();
+  });
+
   it("sets unread when a peer message arrives and panel is closed", async () => {
     const fake = makeFakePresence();
     const mgr = new ChatManager(fake.api, "Octopus");

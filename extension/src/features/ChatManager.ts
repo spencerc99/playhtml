@@ -291,7 +291,7 @@ export class ChatManager {
         (view as Record<string, unknown>)[CHAT_CHANNEL],
       )) {
         if (this.seenIds.has(message.id)) continue;
-        if (!this.arrivals?.wasHere(pid)) {
+        if (!this.arrivals?.isLive(pid, message.ts)) {
           this.seenIds.add(message.id);
           continue;
         }
