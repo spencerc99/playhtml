@@ -6,6 +6,7 @@ import { createIpRateLimiter } from '../lib/ipRateLimit';
 import { isParticipantKey } from '../lib/participantKey';
 import { getValidEventTypes } from '@playhtml/extension-types';
 import { toCollectionEvents } from './recent';
+import { archiveSplit, withArchive } from '../lib/archiveReads';
 import {
   ECDSA_SIGN_ALGORITHM,
   RESTORE_PAGE_SIZE,
@@ -93,13 +94,34 @@ export async function handleRestore(request: Request, env: Env): Promise<Respons
   if (!verified) return jsonResponse({ error: 'Invalid signature' }, 401);
 
   const supabase = createSupabaseClient(env);
-  const { data, error } = await supabase.rpc('participant_events_page', {
-    p_participant_id: restoreRequest.pid,
-    p_type: restoreRequest.type,
-    p_before_ts: restoreRequest.before?.ts ?? 'infinity',
-    p_before_id: restoreRequest.before?.id ?? '',
-    p_limit: RESTORE_PAGE_SIZE,
-  });
+  const loadPostgres = async (cursor: { ts: string; id: string } | null, pageSize: number) => {
+    const { data, error } = await supabase.rpc('participant_events_page', {
+      p_participant_id: restoreRequest.pid,
+      p_type: restoreRequest.type,
+      p_before_ts: cursor?.ts ?? 'infinity',
+      p_before_id: cursor?.id ?? '',
+      p_limit: pageSize,
+    });
+    return { data: data as Record<string, unknown>[] | null, error };
+  };
+  // Restore reads a person's whole history: days before the archive cutoff come from R2.
+  const split = await archiveSplit(env.EVENTS_ARCHIVE);
+  const loadPage = split
+    ? withArchive(
+        split,
+        supabase,
+        {
+          type: restoreRequest.type,
+          domain: null,
+          pid: restoreRequest.pid,
+          urlHashes: null,
+          fromMs: null,
+          toMs: null,
+        },
+        loadPostgres,
+      )
+    : loadPostgres;
+  const { data, error } = await loadPage(restoreRequest.before ?? null, RESTORE_PAGE_SIZE);
   if (error) {
     console.error('Restore query error:', error);
     return jsonResponse({ error: 'Failed to fetch events', details: error.message }, 500);
