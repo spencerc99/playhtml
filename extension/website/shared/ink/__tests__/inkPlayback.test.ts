@@ -1,7 +1,7 @@
 // ABOUTME: Checks that looping trails never leave the page: across restarts, refreshes and chapters.
 // ABOUTME: Runs playback against a fake canvas that keeps the order of the ink without drawing it.
 
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { TrailState } from "../../types";
 import { DEFAULT_SETTINGS } from "../../components/settingsDefaults";
 import { getTrailRenderer } from "../../styles/trailRenderers";
@@ -173,6 +173,45 @@ describe("InkPlayback", () => {
     expect(firstPoints().lastIndexOf(long.variedPoints)).toBeGreaterThan(
       firstPoints().lastIndexOf(trails[5].variedPoints),
     );
+  });
+
+  it("puts only the end of the loop on the page when asked for a share", () => {
+    playback.setTrails(trails, PLAYLIST);
+    playback.showAll(false, 0.5);
+    play(0, 0);
+    fillPage();
+    const late = trails.filter(
+      ({ startOffsetMs }) => startOffsetMs >= LOOP_MS / 2,
+    );
+    expect(late.length).toBeLessThan(trails.length);
+    expect(ink.settledSlots()).toHaveLength(late.length);
+    // The rest come in when the loop draws them.
+    play(0, LOOP_MS - 100);
+    expect(ink.settledSlots()).toHaveLength(trails.length);
+  });
+
+  it("puts trails that load late under a page still filling up", () => {
+    // Each look at the clock takes long enough to end a frame's share of work.
+    let now = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => {
+      now += 4;
+      return now;
+    });
+    playback.setTrails(trails, PLAYLIST);
+    playback.showAll();
+    play(0, 0);
+    const more = [
+      ...trails,
+      ...Array.from({ length: 12 }, (_, i) => makeTrail(i + 12, "b")),
+    ];
+    playback.setTrails(more, PLAYLIST);
+    playback.showAll(true);
+    for (let i = 0; i < 40; i++) fillPage();
+    play(0, 8000);
+    clock.mockRestore();
+    const times = ink.page().map(({ at }) => at);
+    expect(ink.settledSlots().length).toBeGreaterThan(20);
+    expect(times).toEqual([...times].sort((a, b) => a - b));
   });
 
   it("goes straight to ink for what was drawn before joining the loop", () => {

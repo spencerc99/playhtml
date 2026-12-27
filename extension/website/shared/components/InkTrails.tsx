@@ -18,8 +18,9 @@ import { startPlaybackLoop, type PlaybackFrame } from "../utils/playbackLoop";
 import { AnimatedTrails, type AnimatedTrailsProps } from "./AnimatedTrails";
 
 export interface InkTrailsProps extends AnimatedTrailsProps, InkProps {
-  /** Every trail is on the page from the start, and the loop plays over them. */
-  startDrawn?: boolean;
+  /** How much of the loop is on the page from the start, as if it had already
+   * played: 1 for every trail. The loop plays over them. */
+  startDrawn?: number;
 }
 
 export const InkTrails: React.FC<InkTrailsProps> = memo((props) => {
@@ -97,7 +98,8 @@ function GpuTrails(props: InkTrailsProps & { onUnavailable: () => void }) {
       latest.current.trailPositions?.clear();
     }
 
-    if (latest.current.startDrawn) playback.showAll(carriesOn);
+    const { startDrawn = 0 } = latest.current;
+    if (startDrawn > 0) playback.showAll(carriesOn, startDrawn);
     let played = carriesOn;
     let frozenAt = 0;
     const soundFrames: TrailSoundFrame[] = [];

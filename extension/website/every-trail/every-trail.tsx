@@ -33,9 +33,12 @@ const CHOICES = {
   source: ["made up", "real", "live"],
   style: ["color", "monochrome"],
   drawnBy: ["gpu", "svg"],
-  start: ["full", "empty"],
+  start: ["empty", "half", "full"],
   inspect: ["off", "labels", "stages"],
 } as const;
+
+/** How much of the loop is on the page when it opens. */
+const START_DRAWN = { empty: 0, half: 0.5, full: 1 } as const;
 
 interface Controls {
   source: (typeof CHOICES.source)[number];
@@ -137,7 +140,7 @@ function useRealTrails(
   wanted: boolean,
   world: { width: number; height: number },
   moving: number,
-): Playlist & { status: string | null } {
+): Playlist & { status: string | null; loading: boolean } {
   const pool = useCursorEventPool("", MAX_REAL_EVENTS, wanted);
   const settings = useMemo(
     () => ({
@@ -169,7 +172,7 @@ function useRealTrails(
   );
   const { trailStates } = useCursorTrails(loaded, world, settings);
   useEffect(() => {
-    if (trailStates.length === 0) return;
+    if (alreadyPlaced === pool.events.length) return;
     setPlaced((before) => ({
       layout,
       events: pool.events.length,
@@ -178,10 +181,13 @@ function useRealTrails(
         trailStates,
       ),
     }));
-  }, [trailStates]);
+  }, [trailStates, pool.events.length]);
+  const loading =
+    pool.loading || pool.deepening || alreadyPlaced < pool.events.length;
   return {
     ...placed.playlist,
-    status: pool.loading ? "loading..." : pool.error,
+    status: loading ? "loading..." : pool.error,
+    loading,
   };
 }
 
@@ -301,7 +307,13 @@ function EveryTrail() {
         : { trails: [], loopMs: 1000 },
     [source, count, world, moving],
   );
-  const real = useRealTrails(source === "real", world, moving);
+  const loadedReal = useRealTrails(source === "real", world, moving);
+  // A page that starts with trails on it waits for all of them, or the ones
+  // that load later would come in long faded.
+  const real =
+    controls.start !== "empty" && loadedReal.loading
+      ? { ...loadedReal, ...EMPTY_PLAYLIST }
+      : loadedReal;
   const live = useLiveCrowd(source === "live", world, moving);
   const playlist = source === "real" ? real : madeUp;
 
@@ -347,7 +359,7 @@ function EveryTrail() {
     cinematic: follow ? DEFAULT_CINEMATIC_CONFIG : null,
     showClickRipples: true,
   };
-  const startDrawn = controls.start === "full";
+  const startDrawn = START_DRAWN[controls.start];
   const ink = {
     handleRef,
     getView,
