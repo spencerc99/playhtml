@@ -437,7 +437,13 @@ export enum TagType {
 export function getIdForElement(ele: HTMLElement): string | undefined {
   const dataSource = ele.getAttribute("data-source");
   if (dataSource) {
-    return getSharedElementId(ele);
+    // A malformed value means no usable id, so callers skip this one element
+    // instead of failing setup for the rest of the page.
+    try {
+      return getSharedElementId(ele);
+    } catch {
+      return undefined;
+    }
   }
 
   return ele.id;

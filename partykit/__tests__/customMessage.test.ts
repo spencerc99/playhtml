@@ -28,6 +28,7 @@ async function createHarness() {
       value: async () => ({ shared: "read-only" }),
       writable: true,
     },
+    getSharedReferences: { value: async () => [], writable: true },
     broadcastCustomMessage: {
       value: (message: string) => broadcasts.push(message),
     },
