@@ -8,6 +8,7 @@
     "dev:firefox": "wxt -b firefox",
     "build": "wxt build",
     "build:firefox": "wxt build -b firefox",
+    "install:zen": "wxt build -b firefox && (cd dist/firefox-mv2 && zip -qrFS ../we-were-online-dev.xpi .) && open -a Zen dist/we-were-online-dev.xpi",
     "build:safari": "wxt build -b safari --mv3",
     "preview": "wxt preview",
     "zip": "wxt zip",

@@ -8,6 +8,7 @@ Browser extension that collects anonymous browsing behavior (cursor movements, n
 - `bun run dev:firefox`: WXT dev server (Firefox)
 - `bun run build`: Production build (Chrome)
 - `bun run build:firefox`: Production build (Firefox)
+- `bun run install:zen`: Build and open the install prompt in Zen (macOS), for daily use of an unreleased build. See "Using a dev build in Zen".
 - `bun run build:safari`: Production Manifest V3 build (Safari)
 - `bun run test`: Run Vitest tests
 - `bun run zip`: Package for Chrome Web Store
@@ -19,6 +20,24 @@ Browser extension that collects anonymous browsing behavior (cursor movements, n
 Worker backend (in `worker/`):
 - `cd worker && wrangler dev`: Local API server (localhost:8787)
 - `cd worker && wrangler deploy`: Deploy to Cloudflare
+
+### Using a dev build in Zen
+
+Zen is compiled with Mozilla's signing requirement optional, so a dev build
+needs no signing and stays installed across restarts.
+
+1. Once per profile: open `about:config` and set
+   `xpinstall.signatures.required` to `false`.
+2. Run `bun run install:zen` and click **Add** in Zen. Run it again after
+   changes.
+
+The build has the same extension ID as the store version, so it replaces that
+version and keeps its identity and history. It also uses the production Worker
+like any other build. Zen updates it to the store version once a higher version
+number is released; to stay on the dev build, turn off automatic updates for the
+extension in `about:addons`.
+
+Regular Firefox ignores this setting and still needs a signed build.
 
 ## Releases
 
