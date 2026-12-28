@@ -742,20 +742,18 @@ export default defineBackground(() => {
     } catch {}
   }
 
-  async function updateExperimentBadge() {
+  async function updateActionTitle() {
     if (!browser.action) return
     const states = await getAllFeatureStates()
     const experimentsActive = FEATURE_IDS.some(
       (feature) =>
         states[feature].source !== 'released' && states[feature].enabled,
     )
-    await browser.action.setBadgeText({ text: experimentsActive ? 'LAB' : '' })
-    if (experimentsActive) {
-      await browser.action.setBadgeBackgroundColor({ color: '#b85c38' })
-      await browser.action.setTitle({ title: 'we were online · experiments active' })
-    } else {
-      await browser.action.setTitle({ title: 'we were online' })
-    }
+    await browser.action.setTitle({
+      title: experimentsActive
+        ? 'we were online · experiments active'
+        : 'we were online',
+    })
   }
 
   async function refreshExperimentAccess() {
@@ -763,13 +761,13 @@ export default defineBackground(() => {
     if (import.meta.env.MODE !== 'development' && identity?.publicKey) {
       await refreshFeatureAccess(identity.publicKey)
     }
-    await updateExperimentBadge()
+    await updateActionTitle()
   }
 
   async function initializeIdentityServices() {
     await Promise.all([
       syncIdentityToServer(),
-      refreshExperimentAccess().catch(() => updateExperimentBadge()),
+      refreshExperimentAccess().catch(() => updateActionTitle()),
     ])
   }
 
@@ -797,7 +795,7 @@ export default defineBackground(() => {
     }
   }
 
-  updateExperimentBadge().catch(() => {})
+  updateActionTitle().catch(() => {})
 
   browser.storage.onChanged?.addListener((changes, areaName) => {
     if (
@@ -805,7 +803,7 @@ export default defineBackground(() => {
       (changes[FEATURE_ACCESS_STORAGE_KEY] ||
         changes[FEATURE_OVERRIDES_STORAGE_KEY])
     ) {
-      updateExperimentBadge().catch(() => {})
+      updateActionTitle().catch(() => {})
     }
     // Finishing setup here is what the other copy of the extension on this
     // iPhone waits for, so it hears now rather than on the next alarm.
