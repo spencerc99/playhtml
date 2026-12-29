@@ -201,6 +201,27 @@ $phone: 760px;
       color: $page;
     }
   }
+
+  a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 0 16px;
+    background: $paper;
+    color: $ink;
+    font-family: $mono;
+    font-size: 14px;
+    text-decoration: none;
+
+    &[aria-current] {
+      background: $ink;
+      color: $page;
+    }
+  }
+}
+
+.ph-gallery__kinds {
+  align-self: flex-start;
 }
 
 .ph-gallery__count {
