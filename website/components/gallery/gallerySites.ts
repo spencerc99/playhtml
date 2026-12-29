@@ -1,11 +1,9 @@
-// ABOUTME: Loads the gallery's sites from the Are.na channel and mixes in Spencer's experiments.
+// ABOUTME: Loads the gallery's sites (Are.na channel plus submissions) and mixes in Spencer's experiments.
 // ABOUTME: Also knows which sites came from the Building Benches for the Web class.
 
 import { useEffect, useState } from "react";
-import {
-  ARENA_CONTENTS_URL,
-  mapArenaSites,
-} from "../../../apps/docs/src/components/examples/catalogue";
+import { ARENA_CONTENTS_URL } from "../../../apps/docs/src/components/examples/catalogue";
+import { loadGallerySites } from "../../../apps/docs/src/components/examples/submittedSites";
 import { experiments } from "../../utils/experimentsCatalog";
 
 export interface GalleryItem {
@@ -111,7 +109,7 @@ function loadCommunitySites(): Promise<GalleryItem[]> {
       return response.json();
     })
     .then((body) =>
-      mapArenaSites(body)
+      loadGallerySites(body)
         .filter((site) => !site.hostname.endsWith("playhtml.fun"))
         .map((site) => ({
           id: site.id,

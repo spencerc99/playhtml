@@ -1,14 +1,14 @@
 // ABOUTME: Renders the searchable catalogue of canonical examples, plus the newest community
-// ABOUTME: sites from the Are.na channel. The full sites list lives in the playhtml.fun gallery.
+// ABOUTME: sites from the gallery. The full sites list lives in the playhtml.fun gallery.
 
 import { useEffect, useMemo, useState } from "react";
 import {
   ARENA_CONTENTS_URL,
   filterExamples,
   isArenaContentsResponse,
-  mapArenaSites,
   type SiteSummary,
 } from "./catalogue";
+import { loadGallerySites } from "./submittedSites";
 import type { CatalogueExampleSummary } from "./examples";
 import styles from "./examples.module.css";
 
@@ -148,7 +148,7 @@ export function ExampleCatalogue({ examples }: ExampleCatalogueProps) {
           throw new Error("Are.na returned an unexpected response");
         }
         if (!abortController.signal.aborted) {
-          setSites(mapArenaSites(payload));
+          setSites(loadGallerySites(payload));
           setSitesState("loaded");
         }
       } catch {
