@@ -89,7 +89,7 @@ describe("InkPlayback", () => {
       expect(page[i].opacity).toBeGreaterThan(page[i - 1].opacity);
     }
     expect(page[0].opacity).toBeGreaterThan(FAINTEST);
-    expect(page.at(-1)!.opacity).toBeLessThan(FAINTEST * 4);
+    expect(page.at(-1)!.opacity).toBeLessThan(SETTINGS.trailOpacity / 2);
   });
 
   it("draws a trail again at full strength on top of the page", () => {
