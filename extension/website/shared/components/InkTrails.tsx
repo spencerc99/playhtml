@@ -18,7 +18,7 @@ import { startPlaybackLoop, type PlaybackFrame } from "../utils/playbackLoop";
 import { AnimatedTrails, type AnimatedTrailsProps } from "./AnimatedTrails";
 
 export interface InkTrailsProps extends AnimatedTrailsProps, InkProps {
-  /** How much of the loop is on the page from the start, as if it had already
+  /** Share of the trails on the page from the start, as if the loop had already
    * played: 1 for every trail. The loop plays over them. */
   startDrawn?: number;
 }

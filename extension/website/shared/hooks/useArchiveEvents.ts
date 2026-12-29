@@ -186,6 +186,8 @@ export interface ArchiveEventsState {
   batchKey: string;
   /** Stable identity for batches fetched from the same archive query. */
   batchContextKey: string;
+  /** Whether this is the first batch of its query, not one that followed on. */
+  isOpeningBatch: boolean;
 }
 
 /** Owns browsing-event fetches for archive surfaces. Fixed mode keeps missing
@@ -220,6 +222,7 @@ export function useArchiveEvents(params: {
     prefetched: null,
   });
   const [batchKey, setBatchKey] = useState("fixed");
+  const [isOpeningBatch, setIsOpeningBatch] = useState(true);
   const [batchRefreshVersion, setBatchRefreshVersion] = useState(0);
   const [prefetchRetryVersion, setPrefetchRetryVersion] = useState(0);
   const [missingTypesRetryVersion, setMissingTypesRetryVersion] = useState(0);
@@ -513,6 +516,7 @@ export function useArchiveEvents(params: {
         setBatchQueue(queue);
         setEvents(batch.events);
         setBatchKey(`${generation}:0:${batch.key}`);
+        setIsOpeningBatch(true);
       })
       .catch((err) => {
         if (generation !== batchGenerationRef.current) return;
@@ -610,6 +614,7 @@ export function useArchiveEvents(params: {
     setBatchKey(
       `${advanced.generation}:${batchSequenceRef.current}:${advanced.current.key}`,
     );
+    setIsOpeningBatch(false);
     return true;
   }, []);
 
@@ -639,5 +644,6 @@ export function useArchiveEvents(params: {
     advanceBatch,
     batchKey,
     batchContextKey: String(batchQueue.generation),
+    isOpeningBatch,
   };
 }

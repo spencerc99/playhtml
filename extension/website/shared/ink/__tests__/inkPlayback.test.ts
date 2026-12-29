@@ -175,16 +175,17 @@ describe("InkPlayback", () => {
     );
   });
 
-  it("puts only the end of the loop on the page when asked for a share", () => {
-    playback.setTrails(trails, PLAYLIST);
+  it("puts only the last trails on the page when asked for a share", () => {
+    // The loop goes on long after the last of them starts.
+    playback.setTrails(trails, { ...PLAYLIST, loopMs: LOOP_MS * 4 });
     playback.showAll(false, 0.5);
     play(0, 0);
     fillPage();
-    const late = trails.filter(
-      ({ startOffsetMs }) => startOffsetMs >= LOOP_MS / 2,
-    );
-    expect(late.length).toBeLessThan(trails.length);
-    expect(ink.settledSlots()).toHaveLength(late.length);
+    expect(ink.settledSlots()).toHaveLength(6);
+    const shown = new Set(firstPoints());
+    for (const { variedPoints } of trails.slice(6)) {
+      expect(shown).toContain(variedPoints);
+    }
     // The rest come in when the loop draws them.
     play(0, LOOP_MS - 100);
     expect(ink.settledSlots()).toHaveLength(trails.length);

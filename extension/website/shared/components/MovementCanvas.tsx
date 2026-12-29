@@ -486,6 +486,8 @@ interface MovementCanvasProps {
   playbackSource?: "archive" | "live";
   /** Identifies playback batches that belong to the same archive query. */
   playbackContextKey?: string;
+  /** Share of the trails on the page from the start, 0 to 1. */
+  startDrawn?: number;
   /** Called when finite archive playback reaches the end of its batch. */
   onPlaybackCycleComplete?: () => boolean;
   /** Archived cursor footage shown behind a continuous live cursor field while
@@ -532,6 +534,7 @@ export const MovementCanvas: React.FC<MovementCanvasProps> = ({
   playbackKey = "fixed",
   playbackSource,
   playbackContextKey = playbackKey,
+  startDrawn,
   onPlaybackCycleComplete,
   archiveFallback,
 }) => {
@@ -2079,6 +2082,7 @@ export const MovementCanvas: React.FC<MovementCanvasProps> = ({
             <InkTrails
               key={`trails-${filtersKey((settings.filters as FilterChip[] | undefined) ?? [])}`}
               trailStates={renderedTrailStates}
+              startDrawn={startDrawn}
               timeRange={timeRange}
               showClickRipples={!showClicks}
               windowSize={settings.maxConcurrentTrails * 2}

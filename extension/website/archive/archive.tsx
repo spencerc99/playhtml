@@ -15,6 +15,10 @@ import { useArchiveEvents } from "../shared/hooks/useArchiveEvents";
 import type { FilterChip } from "../shared/utils/eventUtils";
 import type { DayRange } from "../shared/utils/dayRange";
 
+/** Set here rather than in the shared defaults, which other pages use too. */
+const ARCHIVE_SETTINGS = { maxConcurrentTrails: 29 };
+const START_DRAWN = 0.5;
+
 const InternetMovement = () => {
   const [selectedDays, setSelectedDays] = useState<DayRange | null>(
     () => parseDaysFromUrl() ?? null,
@@ -75,6 +79,7 @@ const InternetMovement = () => {
     advanceBatch,
     batchKey,
     batchContextKey,
+    isOpeningBatch,
   } = useArchiveEvents({
     selectedDays,
     timeOfDay,
@@ -118,6 +123,8 @@ const InternetMovement = () => {
         onSetActiveVisualizations={setActiveVisualizations}
         playbackKey={batchKey}
         playbackContextKey={batchContextKey}
+        startDrawn={isOpeningBatch ? START_DRAWN : 0}
+        defaultSettings={ARCHIVE_SETTINGS}
         onPlaybackCycleComplete={advanceBatch}
       />
     </>

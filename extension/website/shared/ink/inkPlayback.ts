@@ -331,15 +331,14 @@ export class InkPlayback {
   }
 
   /** Puts every trail on the page, as if the loop had already played: at once,
-   * or `gently`, a few at a time and as old ink. With a `share`, only those
-   * from that much of the end of the loop. */
+   * or `gently`, a few at a time and as old ink. With a `share`, only that
+   * much of them, the last to start. */
   showAll(gently = false, share = 1): void {
-    const from = this.ledger.loopMs * (1 - share);
-    const missing = this.trails.flatMap(({ startOffsetMs }, index) =>
-      this.ledger.isLaid(index) || (share < 1 && startOffsetMs < from)
-        ? []
-        : [index],
-    );
+    const missing = this.trails
+      .map((_, index) => index)
+      .sort((a, b) => this.latestStartOf(a) - this.latestStartOf(b))
+      .slice(Math.round(this.trails.length * (1 - share)))
+      .filter((index) => !this.ledger.isLaid(index));
     for (const index of missing) this.ledger.lay(index);
     const backlog = gently ? this.arriving : this.past;
     const agoMs = gently ? LONG_AGO_MS : 0;
