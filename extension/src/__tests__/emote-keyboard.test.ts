@@ -9,6 +9,7 @@ function createDeps(peers: Map<string, { cursor: { x: number; y: number } | null
   const sent: Array<{ channel: string; value: unknown }> = [];
   const presence = {
     getMyIdentity: () => ({ publicKey: "pk_me" }),
+    getPresences: () => new Map(),
     setMyPresence: (channel: string, value: unknown) => {
       sent.push({ channel, value });
     },
@@ -56,6 +57,18 @@ describe("initEmotes keyboard", () => {
     );
     expect(sent).toHaveLength(0);
   });
+
+  it("does not fire an emote for a number key something else already used", () => {
+    const { deps, sent } = createDeps(new Map());
+    cleanup = initEmotes(deps, { showProximityHint: false });
+    const pickSatchelItem = (e: Event) => e.preventDefault();
+    window.addEventListener("keydown", pickSatchelItem, true);
+    document.body.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "1", bubbles: true, cancelable: true }),
+    );
+    window.removeEventListener("keydown", pickSatchelItem, true);
+    expect(sent).toHaveLength(0);
+  });
 });
 
 describe("initEmotes proximity hint", () => {
@@ -88,5 +101,16 @@ describe("initEmotes proximity hint", () => {
     vi.advanceTimersByTime(60_000);
     expect(vi.getTimerCount()).toBe(0);
     cleanup();
+  });
+
+  it("does not teach a keyboard shortcut on a touch screen", () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === "(pointer: coarse)",
+    }));
+    const { deps } = createDeps(new Map([["pk_peer", { cursor: { x: 0, y: 0 } }]]));
+    const cleanup = initEmotes(deps);
+    expect(vi.getTimerCount()).toBe(0);
+    cleanup();
+    vi.unstubAllGlobals();
   });
 });

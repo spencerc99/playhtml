@@ -21,8 +21,8 @@ import type { CollectionEvent, CollectionEventType } from "../collectors/types";
 import type { CollectionEvent as MovementCollectionEvent } from "@movement/types";
 import { determineFilterScope, extractDomain } from "../utils/urlNormalization";
 import {
-  compositePagePortrait,
   pagePortraitFilename,
+  savePagePortrait,
 } from "../utils/portraitExport";
 import { PortraitCard, type PortraitCardProps } from "./PortraitCard";
 import { PaperGrainLayer } from "./PaperGrainLayer";
@@ -30,7 +30,6 @@ import { usePhoneLayout } from "../entrypoints/scraps/phoneLayout";
 
 // Import visualization components from movement
 import { InkTrails } from "@movement/components/InkTrails";
-import type { InkTrailsHandle } from "@movement/hooks/useInkCanvas";
 import {
   AnimatedClicks,
   type ScheduledClick,
@@ -134,7 +133,6 @@ export function HistoricalOverlay({
     height: window.innerHeight,
   });
   const containerRef = useRef<HTMLDivElement>(null);
-  const inkRef = useRef<InkTrailsHandle | null>(null);
 
   const [filterMode, setFilterMode] = useState<FilterMode>("auto");
   const [forceServerBackfill, setForceServerBackfill] = useState(false);
@@ -645,18 +643,7 @@ export function HistoricalOverlay({
         console.error("[HistoricalOverlay] Capture failed:", response.error);
         return;
       }
-      const trails =
-        inkRef.current?.snapshot(window.innerWidth, window.innerHeight) ??
-        containerRef.current?.querySelector<SVGSVGElement>(".trails-svg");
-      if (!trails) {
-        console.error("[HistoricalOverlay] No trails to export");
-        return;
-      }
-      await compositePagePortrait(
-        response.dataUrl,
-        trails,
-        pagePortraitFilename(domain),
-      );
+      savePagePortrait(response.dataUrl, pagePortraitFilename(domain));
     } catch (err) {
       console.error("[HistoricalOverlay] Export failed:", err);
     }
@@ -1162,36 +1149,31 @@ export function HistoricalOverlay({
       {!loading && events.length > 0 && (
         <>
           {settings.showCursorTrails && (
-            // Out of the page screenshot: the saved image draws them itself.
-            <div style={{ visibility: capturing ? "hidden" : undefined }}>
-              <InkTrails
-                handleRef={inkRef}
-                trailStates={trailStates}
-                timeRange={timeRange}
-                showClickRipples={!settings.showCursorClicks}
-                windowSize={settings.maxConcurrentTrails * 3}
-                keepFinishedTrails
-                // Faint, so the page underneath stays readable.
-                documentSpace={settings.documentSpace}
-                soundEngine={soundEnabled ? soundEngine : null}
-                settings={{
-                  strokeWidth: settings.strokeWidth,
-                  trailOpacity: settings.trailOpacity,
-                  animationSpeed: settings.animationSpeed,
-                  clickMinRadius: 10,
-                  clickMaxRadius: 80,
-                  clickCoreRadius: 3,
-                  clickMinDuration: 500,
-                  clickMaxDuration: 2500,
-                  clickExpansionDuration: 12300,
-                  clickStrokeWidth: 4,
-                  clickOpacity: 0.3,
-                  clickNumRings: 6,
-                  clickRingDelayMs: 360,
-                  clickAnimationStopPoint: 0.45,
-                }}
-              />
-            </div>
+            <InkTrails
+              trailStates={trailStates}
+              timeRange={timeRange}
+              showClickRipples={!settings.showCursorClicks}
+              windowSize={settings.maxConcurrentTrails * 3}
+              keepFinishedTrails
+              documentSpace={settings.documentSpace}
+              soundEngine={soundEnabled ? soundEngine : null}
+              settings={{
+                strokeWidth: settings.strokeWidth,
+                trailOpacity: settings.trailOpacity,
+                animationSpeed: settings.animationSpeed,
+                clickMinRadius: 10,
+                clickMaxRadius: 80,
+                clickCoreRadius: 3,
+                clickMinDuration: 500,
+                clickMaxDuration: 2500,
+                clickExpansionDuration: 12300,
+                clickStrokeWidth: 4,
+                clickOpacity: 0.3,
+                clickNumRings: 6,
+                clickRingDelayMs: 360,
+                clickAnimationStopPoint: 0.45,
+              }}
+            />
           )}
 
           {settings.showCursorClicks && (

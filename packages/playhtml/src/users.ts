@@ -3,8 +3,10 @@
 
 import {
   generatePersistentPlayerIdentity,
+  PLAYER_IDENTITY_STORAGE_KEY,
   savePlayerIdentityToStorage,
   toHexColor,
+  toPublicPlayerIdentity,
   isValidPersonColor,
   normalizePersonName,
   User,
@@ -193,6 +195,23 @@ export function createUsersAPI(
     notifyUsersChange(true);
   }
 
+  // Another tab of this site saved a new name or color. Take it, so every tab
+  // shows the same person and a later change here doesn't save the old one back.
+  function onStorage(event: StorageEvent): void {
+    if (event.key !== PLAYER_IDENTITY_STORAGE_KEY || !event.newValue) return;
+    let stored: PlayerIdentity | null = null;
+    try {
+      stored = toPublicPlayerIdentity(JSON.parse(event.newValue));
+    } catch {}
+    if (stored?.publicKey !== identity.publicKey) return;
+    if (!isValidPersonColor(stored.playerStyle.colorPalette[0])) return;
+    identity.name = stored.name;
+    identity.playerStyle = stored.playerStyle;
+    notifySelfChange();
+    notifyUsersChange(true);
+  }
+  window.addEventListener("storage", onStorage);
+
   const me: UsersSelfIdentity = {
     get pid() {
       return identity.publicKey;
@@ -265,6 +284,7 @@ export function createUsersAPI(
       return identity;
     },
     destroy(): void {
+      window.removeEventListener("storage", onStorage);
       selfChangeListeners.clear();
       usersChangeListeners.clear();
       cursorPresencesUnsubscribe?.();

@@ -30,6 +30,9 @@ function createPageDataTestDeps(
     yObserverByKey,
     channelRefCounts: new Map<string, number>(),
     channelListeners: new Map<string, Set<(data: unknown) => void>>(),
+    channelDefaults: new Map<string, unknown>(),
+    hasRoomSynced: () => true,
+    pendingWrites: [],
   };
 }
 

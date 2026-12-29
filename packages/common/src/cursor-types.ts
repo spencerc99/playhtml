@@ -23,6 +23,7 @@ export const MAX_PLAYER_IDENTITY_STRING_LENGTH = 512;
 export const MAX_PERSON_NAME_LENGTH = 32;
 
 const PLAYER_IDENTITY_CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
+const CONTROL_CHARACTER_RUNS = /[\u0000-\u001f\u007f]+/g;
 
 export type CursorZonePosition = {
   zoneId: string; // matches element.id of the zone element
@@ -94,12 +95,13 @@ export function playerIdentityToUser(
 
 /**
  * Trims a person name and cuts it to MAX_PERSON_NAME_LENGTH characters
- * (whole characters, so emoji aren't split). Blank or non-string names
- * become undefined.
+ * (whole characters, so emoji aren't split). Tabs, newlines, and other control
+ * characters become a space, since identities can't carry them. Blank or
+ * non-string names become undefined.
  */
 export function normalizePersonName(name: unknown): string | undefined {
   if (typeof name !== "string") return undefined;
-  const trimmed = name.trim();
+  const trimmed = name.replace(CONTROL_CHARACTER_RUNS, " ").trim();
   if (!trimmed) return undefined;
   const chars = Array.from(trimmed);
   return chars.length > MAX_PERSON_NAME_LENGTH

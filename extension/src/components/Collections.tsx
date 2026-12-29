@@ -11,6 +11,7 @@ import {
   collectionModeStorageKey,
   collectionModesFor,
   normalizeCollectionMode,
+  settleCollectionModes,
   type CollectionMode,
 } from "../collectors/modes";
 import { triggerDownload } from "../utils/portraitExport";
@@ -20,6 +21,7 @@ import {
   getStoredPlayerIdentity,
 } from "../storage/playerIdentity";
 import type { ExportContents } from "../utils/importStream";
+import { getFeatureOverrides } from "../features/featureAccess";
 import { readSetupForExport } from "../utils/exportedSetup";
 import {
   browserName,
@@ -354,9 +356,16 @@ export function Collections({
       changes: Record<string, browser.Storage.StorageChange>,
       areaName: string,
     ) => {
-      if (areaName === "local" && changes[DEV_MODE_KEY]) {
+      if (areaName !== "local") return;
+      if (changes[DEV_MODE_KEY]) {
         setDevMode(Boolean(changes[DEV_MODE_KEY].newValue));
       }
+      // Changed in another tab: saving from an old list of filters here would
+      // drop the ones added there.
+      if (changes[FILTER_SUBSTRINGS_KEY]) loadFilterSubstrings();
+      if (changes[PRIVACY_LEVEL_KEY]) loadPrivacyLevel();
+      const modeKeys = getValidEventTypes().map(collectionModeStorageKey);
+      if (modeKeys.some((key) => changes[key])) loadModes();
     };
     browser.storage.onChanged.addListener(handleStorageChange);
     return () => browser.storage.onChanged.removeListener(handleStorageChange);
@@ -421,25 +430,11 @@ export function Collections({
 
   const loadModes = async () => {
     try {
-      const types = getValidEventTypes();
       // Every valid type is read so a dev-enabled collector keeps its saved
-      // mode, but only the visible ones are rendered.
-      const keys = types.map((t) => collectionModeStorageKey(t));
-      const result = await browser.storage.local.get(keys);
-      const next: Record<string, CollectionMode> = {};
-      for (const t of types) {
-        next[t] = normalizeCollectionMode(
-          t,
-          result[collectionModeStorageKey(t)],
-        );
-      }
-      setModes(next);
-      const toSet: Record<string, string> = {};
-      for (const t of types) {
-        if (result[collectionModeStorageKey(t)] !== next[t])
-          toSet[collectionModeStorageKey(t)] = next[t];
-      }
-      if (Object.keys(toSet).length > 0) await browser.storage.local.set(toSet);
+      // mode, but only the visible ones are rendered. Before
+      // setup is done nothing is saved, or opening Settings would start
+      // collecting.
+      setModes(await settleCollectionModes(getValidEventTypes()));
     } catch (e) {
       // ignore
     }
@@ -615,6 +610,7 @@ export function Collections({
       const pictures = await picturesToExport(choices.scraps, choices.collages);
       const you = choices.you ? await getStoredPlayerIdentity() : null;
       const setup = choices.you ? await readSetupForExport() : null;
+      const experiments = choices.you ? await getFeatureOverrides() : undefined;
       const contents: ExportContents = {
         ...(choices.history ? { history: counts.history } : {}),
         ...(choices.scraps ? { scraps: counts.scraps } : {}),
@@ -705,6 +701,7 @@ export function Collections({
         identity: await getPublicPlayerIdentity(),
         you,
         setup,
+        experiments,
         onProgress: (section, count) => {
           written[section] = count;
           advanceTo(section);

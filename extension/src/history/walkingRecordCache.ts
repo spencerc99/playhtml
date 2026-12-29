@@ -114,3 +114,11 @@ export async function writeWalkingRecordCache(
   };
   await browser.storage.local.set({ [STORAGE_KEY]: cache });
 }
+
+/**
+ * Forgets every snapshot. Called when stored history is deleted or added to,
+ * so a deleted site never shows from a snapshot taken while it was there.
+ */
+export async function clearWalkingRecordCache(): Promise<void> {
+  await browser.storage.local.remove(STORAGE_KEY);
+}

@@ -14,11 +14,26 @@ import {
   extractDomain as extractDomainUtil,
 } from "../utils/urlNormalization";
 import {
+  getCanonicalScrapKey,
   getScrapEncounterKey,
   scrapIdentityOfEncounterKey,
 } from "../collectors/scrapUtils";
 
-import { isImageContentHash } from "@movement/utils/scrapIdentity";
+import { MAX_EVENTS_MESSAGE_LENGTH } from "../utils/importStream";
+
+import {
+  canonicalImageKey,
+  isImageContentHash,
+} from "@movement/utils/scrapIdentity";
+import { keepAwake } from "./keepAwake";
+
+import {
+  MAX_SESSION_MS,
+  ScreenTimeSessions,
+  beginVisit,
+  endVisit,
+  type ScreenTimeSession,
+} from "./screenTimeSessions";
 
 const DB_NAME = "collection_events_db";
 const DB_VERSION = 16;
@@ -34,7 +49,9 @@ const DOMAIN_TYPE_TS_INDEX = "domainTypeTsId";
 const URL_TYPE_TS_INDEX = "normalizedUrlTypeTsId";
 // Not an event id: where the background fill of event_keys has reached.
 const EVENT_KEYS_BACKFILL_ID = "__event_keys_backfill__";
-const EVENT_KEYS_BACKFILL_BATCH = 1_000;
+const EVENT_KEYS_BACKFILL_BATCH = 250;
+// How long a large import can go quiet before it counts as abandoned.
+export const IMPORT_SILENCE_MS = 20_000;
 const AGGREGATE_URLS_STORE_NAME = "aggregate_urls";
 const AGGREGATE_DAYS_STORE_NAME = "aggregate_days";
 const STATS_BACKFILL_STATE_KEY = "__stats_backfill_state__";
@@ -99,16 +116,19 @@ interface AggregateUrl {
 }
 
 /**
- * Where a full stats rebuild is: adding every event up per site and page,
- * saving the totals, then counting active days.
+ * Where a full stats rebuild is: adding every event up per site, page and day,
+ * then saving the totals.
  */
 export interface StatsRebuildProgress {
-  step: "adding" | "saving" | "days";
+  step: "adding" | "saving";
   done: number;
   total: number;
 }
 
 type StatsRebuildListener = (progress: StatsRebuildProgress) => void;
+
+/** Events read at a time while rebuilding stats. */
+const STATS_WALK_PAGE = 1_000;
 
 /** Events between progress reports during a rebuild. */
 const REBUILD_PROGRESS_EVERY = 25_000;
@@ -122,6 +142,19 @@ export interface AggregateDay {
 
 // Aggregate key for cross-domain totals (all browsing activity combined)
 const GLOBAL_STATS_KEY = "__global__";
+
+/** What a scrap deletion removed: the event ids, and the pictures they pointed at. */
+export interface DeletedScraps {
+  ids: string[];
+  imageSrcs: string[];
+}
+
+/** What deleting a site's history removed. */
+export interface DeletedSiteEvents {
+  deleted: number;
+  scrapIds: string[];
+  imageSrcs: string[];
+}
 
 export interface QueryOptions {
   type?: CollectionEventType;
@@ -158,12 +191,7 @@ export interface StorageStats {
   countsByType: Record<string, number>;
 }
 
-export interface ScreenTimeSession {
-  url: string;
-  focusTs: number;
-  blurTs: number;
-  durationMs: number;
-}
+export type { ScreenTimeSession };
 
 /**
  * Pre-computed aggregates, updated incrementally on each event.
@@ -179,6 +207,8 @@ export interface DomainStatsAggregate {
   sessionCount: number;
   /** Pending (unmatched) focus event — set on focus, cleared on blur/beforeunload */
   pendingFocusTs: number | null;
+  /** The visit a newer focus replaced, until its own blur arrives */
+  coveredFocusTs?: number;
   pendingFocusUrl: string;
   /** Running event counts by type */
   eventsByType: Record<string, number>;
@@ -206,6 +236,7 @@ export interface MilestoneActivityAggregate {
   lastCursorPosition: { x: number; y: number } | null;
   screenTimeMs: number;
   pendingFocusTs: number | null;
+  coveredFocusTs?: number;
 }
 
 function domainStatsKey(domain: string): string {
@@ -218,9 +249,27 @@ function pageStatsKey(domain: string, normalizedUrl: string): string {
 
 // Events usually share a timezone. Keep just the last formatter so a backfill
 // can cross timezones without retaining one formatter per historical zone.
-let dayFormatter: { timezone: string; formatter: Intl.DateTimeFormat } | undefined;
+let dayFormatter:
+  | { timezone: string; formatter: Intl.DateTimeFormat }
+  | undefined;
+
+// Local midnight always falls on a quarter hour of UTC, so every timestamp in
+// one quarter hour shares its day. Events arrive close together in time, and
+// formatting a date costs far more than this comparison.
+const QUARTER_HOUR_MS = 15 * 60 * 1000;
+let lastDay: { timezone: string; quarter: number; key: string } | undefined;
 
 function localDayKey(timestamp: number, timezone: string): string {
+  const quarter = Math.floor(timestamp / QUARTER_HOUR_MS);
+  if (lastDay?.quarter === quarter && lastDay.timezone === timezone) {
+    return lastDay.key;
+  }
+  const key = formatLocalDayKey(timestamp, timezone);
+  lastDay = { timezone, quarter, key };
+  return key;
+}
+
+function formatLocalDayKey(timestamp: number, timezone: string): string {
   try {
     if (!dayFormatter || dayFormatter.timezone !== timezone) {
       dayFormatter = {
@@ -255,15 +304,43 @@ function getUploadState(event: StoredCollectionEvent): UploadState {
 function prepareStoredEvent(event: CollectionEvent): StoredCollectionEvent {
   const storedEvent: StoredCollectionEvent = { ...event };
   delete storedEvent.canonicalScrapKey;
-  storedEvent.uploadState = getUploadState(storedEvent);
-  storedEvent.uploaded = storedEvent.uploadState === UPLOAD_STATE_UPLOADED;
+  storedEvent.uploaded = getUploadState(storedEvent) === UPLOAD_STATE_UPLOADED;
+  // Only waiting events are ever looked up by this, so uploaded ones stay out
+  // of its index.
+  if (storedEvent.uploaded) delete storedEvent.uploadState;
+  else storedEvent.uploadState = UPLOAD_STATE_PENDING;
   return storedEvent;
+}
+
+/** The image address a stored scrap was saved from, or undefined for anything else. */
+function scrapImageSrc(event: CollectionEvent): string | undefined {
+  if (event.type !== "element") return undefined;
+  const data = event.data as Partial<ImageScrapData> | null;
+  return data?.kind === "image" && typeof data.src === "string"
+    ? data.src
+    : undefined;
+}
+
+/** The content hash of a stored photo scrap, once its image has been read. */
+function scrapFingerprint(event: CollectionEvent): string | undefined {
+  const hash = (event.data as Partial<ImageScrapData> | null)?.contentHash;
+  return isImageContentHash(hash) ? hash : undefined;
+}
+
+/** Every encounter key of one scrap: a JSON array that leads with its identity. */
+function encounterKeyRange(identity: string): IDBKeyRange {
+  const prefix = `${JSON.stringify([identity]).slice(0, -1)},`;
+  return IDBKeyRange.bound(prefix, `${prefix}\uffff`);
 }
 
 function toCollectionEvent(event: StoredCollectionEvent): CollectionEvent {
   const { canonicalScrapKey, uploaded, uploadState, ...collectionEvent } =
     event;
   return collectionEvent;
+}
+
+function serializedSize(event: CollectionEvent): number {
+  return JSON.stringify(event).length;
 }
 
 export interface ScreenTimeResult {
@@ -450,6 +527,12 @@ export class LocalEventStore {
   private statsBackfillPromise: Promise<void> | null = null;
   private eventKeysBackfillPromise: Promise<void> | null = null;
   private eventKeysComplete = false;
+  // A large import leaves event_keys to the background fill, which waits for
+  // the import to end.
+  private eventKeysFillPaused = false;
+  private importKeysChoice: Promise<boolean> | null = null;
+  private importBatchesStoring = 0;
+  private importExpiry: ReturnType<typeof setTimeout> | null = null;
   private statsBackfillComplete = false;
   private daysBackfillPromise: Promise<void> | null = null;
   private daysBackfillComplete = false;
@@ -476,7 +559,7 @@ export class LocalEventStore {
     if (this.isInitialized) return;
     if (this.initPromise) return this.initPromise;
 
-    this.initPromise = new Promise((resolve, reject) => {
+    const opened = new Promise<void>((resolve, reject) => {
       const request = indexedDB.open(DB_NAME, DB_VERSION);
       let upgradeBlocked = false;
 
@@ -501,14 +584,19 @@ export class LocalEventStore {
           return;
         }
 
+        const forget = () => {
+          if (this.db !== db) return;
+          this.db = null;
+          this.isInitialized = false;
+          this.initPromise = null;
+        };
         db.onversionchange = () => {
           db.close();
-          if (this.db === db) {
-            this.db = null;
-            this.isInitialized = false;
-            this.initPromise = null;
-          }
+          forget();
         };
+        // The browser closes the database itself after a storage failure such
+        // as a full disk. The next use opens it again.
+        db.onclose = forget;
         this.db = db;
         this.isInitialized = true;
         if (VERBOSE) {
@@ -775,6 +863,8 @@ export class LocalEventStore {
       };
     });
 
+    // An upgrade that rewrites a long history starts over when it is cut off.
+    this.initPromise = keepAwake(opened);
     return this.initPromise;
   }
 
@@ -791,23 +881,18 @@ export class LocalEventStore {
     if (this.statsBackfillComplete) return;
 
     if (!this.statsBackfillPromise) {
-      this.statsBackfillPromise = this.backfillSessionStats()
-        .then(async (rebuilt) => {
-          // Rebuilding session stats resets every domain's active-day count.
-          if (rebuilt) {
-            await this.rebuildAggregateDays();
-            await this.writeDaysBackfillState("complete");
-            this.daysBackfillComplete = true;
-          }
-          await this.flushEventsPendingStatsAfterBackfill();
-          // Mark complete in the same tick the queue empties, so a live event
-          // stored after this updates stats itself instead of joining the queue.
-          this.statsBackfillComplete = true;
-        })
-        .then(() => this.writeStatsBackfillState("complete"))
-        .finally(() => {
-          this.statsBackfillPromise = null;
-        });
+      this.statsBackfillPromise = keepAwake(
+        this.backfillSessionStats()
+          .then(async () => {
+            await this.flushEventsPendingStatsAfterBackfill();
+            // Mark complete in the same tick the queue empties, so a live event
+            // stored after this updates stats itself instead of joining the queue.
+            this.statsBackfillComplete = true;
+          })
+          .then(() => this.writeStatsBackfillState("complete")),
+      ).finally(() => {
+        this.statsBackfillPromise = null;
+      });
     }
 
     return this.statsBackfillPromise;
@@ -869,6 +954,7 @@ export class LocalEventStore {
       });
       transaction.oncomplete = () => resolve();
       transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
     });
   }
 
@@ -876,31 +962,34 @@ export class LocalEventStore {
     events: CollectionEvent[],
   ): AggregateDay[] {
     const days = new Map<string, AggregateDay>();
-
-    for (const event of events) {
-      if (event.type !== "navigation") continue;
-      const data = event.data as NavigationEventData;
-      if (data.event !== "focus") continue;
-
-      const domain = event.domain || extractDomain(event.meta?.url);
-      if (!domain) continue;
-      const dayKey = localDayKey(event.ts, event.meta.tz);
-      const key = `${domain}\n${dayKey}`;
-      const existing = days.get(key);
-      if (existing) {
-        existing.firstVisitTs = Math.min(existing.firstVisitTs, event.ts);
-        existing.lastVisitTs = Math.max(existing.lastVisitTs, event.ts);
-      } else {
-        days.set(key, {
-          domain,
-          localDayKey: dayKey,
-          firstVisitTs: event.ts,
-          lastVisitTs: event.ts,
-        });
-      }
-    }
-
+    for (const event of events) LocalEventStore.addAggregateDay(days, event);
     return [...days.values()];
+  }
+
+  private static addAggregateDay(
+    days: Map<string, AggregateDay>,
+    event: CollectionEvent,
+  ): void {
+    if (event.type !== "navigation") return;
+    const data = event.data as NavigationEventData;
+    if (data.event !== "focus") return;
+
+    const domain = event.domain || extractDomain(event.meta?.url);
+    if (!domain) return;
+    const dayKey = localDayKey(event.ts, event.meta.tz);
+    const key = `${domain}\n${dayKey}`;
+    const existing = days.get(key);
+    if (existing) {
+      existing.firstVisitTs = Math.min(existing.firstVisitTs, event.ts);
+      existing.lastVisitTs = Math.max(existing.lastVisitTs, event.ts);
+    } else {
+      days.set(key, {
+        domain,
+        localDayKey: dayKey,
+        firstVisitTs: event.ts,
+        lastVisitTs: event.ts,
+      });
+    }
   }
 
   private async upsertAggregateDays(events: CollectionEvent[]): Promise<void> {
@@ -956,12 +1045,12 @@ export class LocalEventStore {
 
       transaction.oncomplete = () => resolve();
       transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
     });
   }
 
-  private async rebuildAggregateDays(
-    onProgress?: StatsRebuildListener,
-  ): Promise<void> {
+  /** Counts active days on their own, for totals saved before days existed. */
+  private async rebuildAggregateDays(): Promise<void> {
     if (!this.db) return;
     await this.writeDaysBackfillState("running");
 
@@ -971,15 +1060,6 @@ export class LocalEventStore {
       const range = IDBKeyRange.only("navigation");
       const request = index.openCursor(range);
       const aggregated = new Map<string, AggregateDay>();
-      let total = 0;
-      let done = 0;
-      if (onProgress) {
-        const countRequest = index.count(range);
-        countRequest.onsuccess = () => {
-          total = countRequest.result;
-          onProgress({ step: "days", done, total });
-        };
-      }
 
       request.onsuccess = () => {
         const cursor = request.result;
@@ -987,28 +1067,8 @@ export class LocalEventStore {
           resolve([...aggregated.values()]);
           return;
         }
-        done++;
-        if (onProgress && done % REBUILD_PROGRESS_EVERY === 0) {
-          onProgress({ step: "days", done, total });
-        }
-
         const event = toCollectionEvent(cursor.value as StoredCollectionEvent);
-        for (const day of LocalEventStore.aggregateDaysForEvents([event])) {
-          const key = `${day.domain}\n${day.localDayKey}`;
-          const existing = aggregated.get(key);
-          if (existing) {
-            existing.firstVisitTs = Math.min(
-              existing.firstVisitTs,
-              day.firstVisitTs,
-            );
-            existing.lastVisitTs = Math.max(
-              existing.lastVisitTs,
-              day.lastVisitTs,
-            );
-          } else {
-            aggregated.set(key, day);
-          }
-        }
+        LocalEventStore.addAggregateDay(aggregated, event);
         cursor.continue();
       };
       request.onerror = () => reject(request.error);
@@ -1038,6 +1098,7 @@ export class LocalEventStore {
       };
       transaction.oncomplete = () => resolve();
       transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
     });
 
     for (let index = 0; index < days.length; index += 1_000) {
@@ -1051,6 +1112,7 @@ export class LocalEventStore {
         for (const day of batch) store.put(day);
         transaction.oncomplete = () => resolve();
         transaction.onerror = () => reject(transaction.error);
+        transaction.onabort = () => reject(transaction.error);
       });
     }
   }
@@ -1119,6 +1181,7 @@ export class LocalEventStore {
       statsCursorRequest.onerror = () => reject(statsCursorRequest.error);
       stateRequest.onerror = () => reject(stateRequest.error);
       transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
     });
   }
 
@@ -1197,6 +1260,7 @@ export class LocalEventStore {
       }
       transaction.oncomplete = () => resolve();
       transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
     });
   }
 
@@ -1214,6 +1278,7 @@ export class LocalEventStore {
       });
       transaction.oncomplete = () => resolve();
       transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
     });
   }
 
@@ -1221,9 +1286,8 @@ export class LocalEventStore {
    * One-time backfill: compute session aggregates from existing navigation events.
    * Skips if domain_stats already has data (idempotent).
    */
-  /** Rebuild session stats unless they are already complete. Returns whether it rebuilt. */
-  private async backfillSessionStats(): Promise<boolean> {
-    if (!this.db) return false;
+  private async backfillSessionStats(): Promise<void> {
+    if (!this.db) return;
 
     const backfillState = await new Promise<{
       state: StatsBackfillState | null;
@@ -1271,13 +1335,74 @@ export class LocalEventStore {
       backfillState.state === "complete" ||
       (backfillState.state === null && backfillState.statsCount > 0)
     ) {
-      return false;
+      return;
     }
 
     await this.rebuildSessionStats();
-    return true;
   }
 
+  /**
+   * Hands every stored event to `visit` in time order, ties by id. It reads a
+   * page at a time because a cursor costs a round trip per event, and stays in
+   * one transaction so an event stored meanwhile waits until the walk is done.
+   */
+  private walkEventsInTimeOrder(
+    visit: (event: CollectionEvent) => void,
+    onProgress?: StatsRebuildListener,
+  ): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const tx = this.db!.transaction([STORE_NAME], "readonly");
+      const store = tx.objectStore(STORE_NAME);
+      const index = store.index("ts");
+      let total = 0;
+      let added = 0;
+      let reportedAt = 0;
+      if (onProgress) {
+        const countReq = store.count();
+        countReq.onsuccess = () => {
+          total = countReq.result;
+          onProgress({ step: "adding", done: added, total });
+        };
+      }
+
+      // Events of the page boundary's timestamp that were already visited.
+      let seenAtBoundary = new Set<string>();
+      const readPage = (from: number | null, count: number) => {
+        const request = index.getAll(
+          from === null ? null : IDBKeyRange.lowerBound(from),
+          count,
+        );
+        request.onsuccess = () => {
+          const page = request.result as StoredCollectionEvent[];
+          const skip = seenAtBoundary;
+          const lastTs = page.at(-1)?.ts;
+          if (page.length === count && lastTs !== undefined) {
+            seenAtBoundary = new Set();
+            for (let i = page.length - 1; i >= 0 && page[i].ts === lastTs; i--)
+              seenAtBoundary.add(page[i].id);
+            // The next page is fetched while this one is added up. It starts
+            // with the boundary's events again, so it has to hold more.
+            readPage(lastTs, STATS_WALK_PAGE + seenAtBoundary.size);
+          }
+          for (const stored of page) {
+            if (stored.ts === from && skip.has(stored.id)) continue;
+            visit(toCollectionEvent(stored));
+            added++;
+          }
+          if (onProgress && added - reportedAt >= REBUILD_PROGRESS_EVERY) {
+            reportedAt = added;
+            onProgress({ step: "adding", done: added, total });
+          }
+        };
+      };
+      readPage(null, STATS_WALK_PAGE);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+  }
+
+  /** Rebuild the site and page totals and the active days from every event. */
   private async rebuildSessionStats(
     onProgress?: StatsRebuildListener,
   ): Promise<void> {
@@ -1301,6 +1426,8 @@ export class LocalEventStore {
         hasNavigation: boolean;
       }
     >();
+    // Global, domain and page totals all count the same event.
+    let size = 0;
     const addTo = (key: string, domain: string, evt: CollectionEvent) => {
       let group = groups.get(key);
       if (!group) {
@@ -1313,54 +1440,33 @@ export class LocalEventStore {
       }
       if (evt.type === "navigation") group.hasNavigation = true;
       if (evt.meta?.url) group.urls.add(evt.meta.url);
-      LocalEventStore.applyEventsToAggregate(group.agg, [evt]);
+      LocalEventStore.applyEventsToAggregate(group.agg, [evt], () => size);
     };
 
-    await new Promise<void>((resolve, reject) => {
-      const tx = this.db!.transaction([STORE_NAME], "readonly");
-      const store = tx.objectStore(STORE_NAME);
-      const req = store.index("ts").openCursor();
-      let total = 0;
-      let added = 0;
-      if (onProgress) {
-        const countReq = store.count();
-        countReq.onsuccess = () => {
-          total = countReq.result;
-          onProgress({ step: "adding", done: added, total });
-        };
+    const days = new Map<string, AggregateDay>();
+    await this.walkEventsInTimeOrder((evt) => {
+      if (this.eventIdsPendingStatsAfterBackfill.has(evt.id)) return;
+      size = serializedSize(evt);
+      addTo(GLOBAL_STATS_KEY, "", evt);
+      const dom = evt.domain || extractDomain(evt.meta?.url);
+      if (dom) {
+        addTo(domainStatsKey(dom), dom, evt);
+        const nUrl = evt.normalizedUrl || normalizeUrl(evt.meta?.url ?? "");
+        if (nUrl) addTo(pageStatsKey(dom, nUrl), dom, evt);
       }
-
-      req.onsuccess = () => {
-        const cursor = req.result;
-        if (!cursor) {
-          resolve();
-          return;
-        }
-        const evt = toCollectionEvent(cursor.value as StoredCollectionEvent);
-        if (!this.eventIdsPendingStatsAfterBackfill.has(evt.id)) {
-          addTo(GLOBAL_STATS_KEY, "", evt);
-          const dom = (evt as any).domain || extractDomain(evt.meta?.url);
-          if (dom) {
-            addTo(domainStatsKey(dom), dom, evt);
-            const nUrl =
-              (evt as any).normalizedUrl || normalizeUrl(evt.meta?.url ?? "");
-            if (nUrl) addTo(pageStatsKey(dom, nUrl), dom, evt);
-          }
-        }
-        added++;
-        if (onProgress && added % REBUILD_PROGRESS_EVERY === 0) {
-          onProgress({ step: "adding", done: added, total });
-        }
-        cursor.continue();
-      };
-      req.onerror = () => reject(req.error);
-    });
+      LocalEventStore.addAggregateDay(days, evt);
+    }, onProgress);
     if (!groups.has(GLOBAL_STATS_KEY)) {
       groups.set(GLOBAL_STATS_KEY, {
         agg: LocalEventStore.emptyAggregate(GLOBAL_STATS_KEY, ""),
         urls: new Set(),
         hasNavigation: false,
       });
+    }
+
+    for (const { domain } of days.values()) {
+      const group = groups.get(domainStatsKey(domain));
+      if (group) group.agg.activeDayCount++;
     }
 
     const computed: { agg: DomainStatsAggregate; uniqueUrls: string[] }[] = [];
@@ -1372,9 +1478,12 @@ export class LocalEventStore {
 
     onProgress?.({ step: "saving", done: 0, total: computed.length });
     const tx = this.db!.transaction(
-      [STATS_STORE_NAME, AGGREGATE_URLS_STORE_NAME],
+      [STATS_STORE_NAME, AGGREGATE_URLS_STORE_NAME, AGGREGATE_DAYS_STORE_NAME],
       "readwrite",
     );
+    const daysStore = tx.objectStore(AGGREGATE_DAYS_STORE_NAME);
+    daysStore.clear();
+    for (const day of days.values()) daysStore.put(day);
     const statsStore = tx.objectStore(STATS_STORE_NAME);
     const aggregateUrlsStore = tx.objectStore(AGGREGATE_URLS_STORE_NAME);
     statsStore.clear();
@@ -1393,11 +1502,17 @@ export class LocalEventStore {
       key: STATS_BACKFILL_STATE_KEY,
       state: "running",
     });
+    statsStore.put({
+      key: DAYS_BACKFILL_STATE_KEY,
+      state: "complete",
+    });
 
     await new Promise<void>((resolve, reject) => {
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
     });
+    this.daysBackfillComplete = true;
 
     if (VERBOSE) {
       console.log(
@@ -1851,6 +1966,8 @@ export class LocalEventStore {
   private async backfillEventKeys(): Promise<void> {
     let state = await this.readEventKeysBackfillState();
     while (state?.state !== "complete") {
+      if (this.eventKeysFillPaused) return;
+      const batchStartedAt = Date.now();
       const afterId = state?.afterId;
       const batch = await new Promise<StoredCollectionEvent[]>(
         (resolve, reject) => {
@@ -1897,8 +2014,10 @@ export class LocalEventStore {
         transaction.onabort = () => reject(transaction.error);
       });
       state = next;
-      // Let other reads and writes in between batches.
-      await new Promise((done) => setTimeout(done, 0));
+      // Rest as long as the batch took, so whatever the person is doing gets
+      // at least half of the database's time.
+      const restMs = Date.now() - batchStartedAt;
+      await new Promise((done) => setTimeout(done, restMs));
     }
     this.eventKeysComplete = true;
   }
@@ -2243,21 +2362,19 @@ export class LocalEventStore {
         };
         typeCountRequest.onerror = () => fail(typeCountRequest.error);
 
-        const typeSampleRequest = typeIndex.openCursor(
+        // One read, not a cursor: each cursor step would wait its turn behind
+        // whatever else is using the database.
+        const typeSampleRequest = typeIndex.getAll(
           IDBKeyRange.only(eventType),
+          STORAGE_SIZE_SAMPLE_LIMIT,
         );
         typeSampleRequest.onsuccess = () => {
-          const cursor = typeSampleRequest.result;
-          const typeSampleCount = sampleCountsByType[eventType] ?? 0;
-          if (cursor && typeSampleCount < STORAGE_SIZE_SAMPLE_LIMIT) {
-            sampleCountsByType[eventType] = typeSampleCount + 1;
-            sampleSizesByType[eventType] =
-              (sampleSizesByType[eventType] ?? 0) +
-              JSON.stringify(cursor.value).length;
-            cursor.continue();
-            return;
-          }
-
+          const sample = typeSampleRequest.result;
+          sampleCountsByType[eventType] = sample.length;
+          sampleSizesByType[eventType] = sample.reduce(
+            (sum, event) => sum + JSON.stringify(event).length,
+            0,
+          );
           complete();
         };
         typeSampleRequest.onerror = () => fail(typeSampleRequest.error);
@@ -2335,7 +2452,7 @@ export class LocalEventStore {
   /**
    * Read one page of events in id order, starting after `afterId`. Export
    * walks the whole store this way so no single read or message holds every
-   * event. `nextAfterId` is null once the last page has been read.
+   * event. A page of heavy events ends before `limit`. `nextAfterId` is null once the last page has been read.
    */
   async getEventPage(
     afterId: string | null,
@@ -2354,6 +2471,7 @@ export class LocalEventStore {
         afterId === null ? null : IDBKeyRange.lowerBound(afterId, true);
       const request = store.openCursor(range);
       const events: CollectionEvent[] = [];
+      let pageLength = 0;
 
       request.onsuccess = () => {
         const cursor = request.result;
@@ -2361,11 +2479,16 @@ export class LocalEventStore {
           resolve({ events, nextAfterId: null });
           return;
         }
-        if (events.length >= limit) {
+        const event = toCollectionEvent(cursor.value as StoredCollectionEvent);
+        pageLength += JSON.stringify(event).length;
+        if (
+          events.length >= limit ||
+          (events.length > 0 && pageLength > MAX_EVENTS_MESSAGE_LENGTH)
+        ) {
           resolve({ events, nextAfterId: events[events.length - 1].id });
           return;
         }
-        events.push(toCollectionEvent(cursor.value as StoredCollectionEvent));
+        events.push(event);
         cursor.continue();
       };
       request.onerror = () => reject(request.error);
@@ -2397,15 +2520,19 @@ export class LocalEventStore {
       const transaction = this.db.transaction([STORE_NAME], "readonly");
       const store = transaction.objectStore(STORE_NAME);
       const tsIndex = store.index("ts");
-      const range = IDBKeyRange.bound(startTs, endTs);
+      // Screen time also needs the page events around the period, so a page
+      // open across its first or last midnight keeps its time.
+      const range = IDBKeyRange.bound(
+        startTs - MAX_SESSION_MS,
+        endTs + MAX_SESSION_MS,
+      );
       const request = tsIndex.openCursor(range);
       const events: CollectionEvent[] = [];
       const sampledCursorWindows = new Set<string>();
       const activityWindowsByUrl = new Map<string, Set<number>>();
-      const sessions: ScreenTimeSession[] = [];
+      const screenTime = new ScreenTimeSessions();
       const favicons = new Map<string, string>();
       let previousCursorEvent: CollectionEvent | null = null;
-      let pendingFocus: { ts: number; url: string } | null = null;
       let cursorDistancePx = 0;
 
       const recordActivity = (event: CollectionEvent) => {
@@ -2423,6 +2550,7 @@ export class LocalEventStore {
       request.onsuccess = () => {
         const cursor = request.result;
         if (!cursor) {
+          const sessions = screenTime.between(startTs, endTs);
           const visitedDomains = new Set(
             sessions.map((session) => extractDomain(session.url)),
           );
@@ -2442,12 +2570,16 @@ export class LocalEventStore {
         }
 
         const storedEvent = cursor.value as StoredCollectionEvent;
+        if (storedEvent.type === "navigation") screenTime.add(storedEvent);
+        if (storedEvent.ts < startTs || storedEvent.ts > endTs) {
+          cursor.continue();
+          return;
+        }
         const event = toCollectionEvent(storedEvent);
 
         if (event.type === "navigation") {
           const data = event.data as NavigationEventData;
           if (data.event === "focus") {
-            pendingFocus = { ts: event.ts, url: event.meta.url };
             const faviconUrl = data.favicon_url;
             if (
               typeof faviconUrl === "string" &&
@@ -2471,20 +2603,6 @@ export class LocalEventStore {
               ...event,
               data: { event: data.event },
             });
-          } else if (
-            (data.event === "blur" || data.event === "beforeunload") &&
-            pendingFocus
-          ) {
-            const durationMs = event.ts - pendingFocus.ts;
-            if (durationMs >= 1_000 && durationMs <= 8 * 60 * 60_000) {
-              sessions.push({
-                url: pendingFocus.url,
-                focusTs: pendingFocus.ts,
-                blurTs: event.ts,
-                durationMs,
-              });
-            }
-            pendingFocus = null;
           }
           if (data.event === "popstate") recordActivity(event);
         } else if (event.type === "cursor") {
@@ -2643,7 +2761,6 @@ export class LocalEventStore {
     for (const target of targets) {
       if (
         !target.id ||
-        !/^https?:\/\//.test(target.url) ||
         !Number.isFinite(target.startTs) ||
         !Number.isFinite(target.endTs) ||
         target.endTs < target.startTs
@@ -2834,34 +2951,17 @@ export class LocalEventStore {
   ): Promise<ScreenTimeResult> {
     await this.ensureInitialized();
 
-    const navEvents = await this.queryByType("navigation", options);
+    const { startTs, endTs } = options;
+    // Pages open across either bound pair up with events beyond it.
+    const navEvents = await this.queryByType("navigation", {
+      ...(startTs === undefined ? {} : { startTs: startTs - MAX_SESSION_MS }),
+      ...(endTs === undefined ? {} : { endTs: endTs + MAX_SESSION_MS }),
+    });
     navEvents.sort((a, b) => a.ts - b.ts);
 
-    // Pair focus → blur into sessions
-    const sessions: ScreenTimeSession[] = [];
-    let pendingFocus: { ts: number; url: string } | null = null;
-
-    for (const evt of navEvents) {
-      const d = evt.data as NavigationEventData;
-      if (d.event === "focus") {
-        pendingFocus = { ts: evt.ts, url: evt.meta.url };
-      } else if (
-        (d.event === "blur" || d.event === "beforeunload") &&
-        pendingFocus
-      ) {
-        const durationMs = evt.ts - pendingFocus.ts;
-        // Discard sessions under 1s (noise) or over 8h (forgot to close tab)
-        if (durationMs >= 1000 && durationMs <= 8 * 60 * 60 * 1000) {
-          sessions.push({
-            url: pendingFocus.url,
-            focusTs: pendingFocus.ts,
-            blurTs: evt.ts,
-            durationMs,
-          });
-        }
-        pendingFocus = null;
-      }
-    }
+    const screenTime = new ScreenTimeSessions();
+    for (const event of navEvents) screenTime.add(event);
+    const sessions = screenTime.between(startTs, endTs);
 
     const totalMs = sessions.reduce((sum, s) => sum + s.durationMs, 0);
     return { totalMs, sessions };
@@ -2870,11 +2970,17 @@ export class LocalEventStore {
   /**
    * Add a batch of events using ID upserts and canonical scrap deduplication.
    * Incrementally updates aggregates for accepted events. With keepHeld, an
-   * event already stored under the same id is left as it is.
+   * event already stored under the same id is left as it is. With skipKeys,
+   * event_keys is left for the background fill, which must already be marked
+   * as unfinished.
    */
   async addEvents(
     events: CollectionEvent[],
-    options: { updateStats?: boolean; keepHeld?: boolean } = {},
+    options: {
+      updateStats?: boolean;
+      keepHeld?: boolean;
+      skipKeys?: boolean;
+    } = {},
   ): Promise<CollectionEvent[]> {
     await this.ensureInitialized();
 
@@ -2943,21 +3049,29 @@ export class LocalEventStore {
           }
 
           const transaction = this.db.transaction(
-            [STORE_NAME, EVENT_KEYS_STORE_NAME],
+            options.skipKeys
+              ? [STORE_NAME]
+              : [STORE_NAME, EVENT_KEYS_STORE_NAME],
             "readwrite",
           );
           const evtStore = transaction.objectStore(STORE_NAME);
-          const keysStore = transaction.objectStore(EVENT_KEYS_STORE_NAME);
+          const keysStore = options.skipKeys
+            ? null
+            : transaction.objectStore(EVENT_KEYS_STORE_NAME);
           const canonicalScrapIndex = evtStore.index("canonicalScrapKey");
           const insertedEvents: StoredCollectionEvent[] = [];
 
           transaction.oncomplete = () => resolve(insertedEvents);
           transaction.onerror = () => reject(transaction.error);
+          transaction.onabort = () => reject(transaction.error);
 
+          const putEvent = (event: StoredCollectionEvent) => {
+            evtStore.put(event);
+            keysStore?.put(eventKey(event));
+          };
           const writeEvent = (event: StoredCollectionEvent) => {
             if (!canUpdateStats) {
-              evtStore.put(event);
-              keysStore.put(eventKey(event));
+              putEvent(event);
               insertedEvents.push(event);
               return;
             }
@@ -2966,28 +3080,40 @@ export class LocalEventStore {
             getKeyRequest.onsuccess = () => {
               if (getKeyRequest.result === undefined) {
                 insertedEvents.push(event);
-              } else if (options.keepHeld) {
-                return;
               }
-              evtStore.put(event);
-              keysStore.put(eventKey(event));
+              putEvent(event);
             };
           };
-
-          for (const event of storedEvents) {
+          const writeUnlessScrapHeld = (
+            event: StoredCollectionEvent,
+            write: (event: StoredCollectionEvent) => void,
+          ) => {
             if (event.canonicalScrapKey === undefined) {
-              writeEvent(event);
-              continue;
+              write(event);
+              return;
             }
-
             const canonicalKeyRequest = canonicalScrapIndex.getKey(
               event.canonicalScrapKey,
             );
             canonicalKeyRequest.onsuccess = () => {
-              if (canonicalKeyRequest.result === undefined) {
-                writeEvent(event);
-              }
+              if (canonicalKeyRequest.result === undefined) write(event);
             };
+          };
+
+          if (options.keepHeld) {
+            LocalEventStore.heldIds(evtStore, storedEvents, (held) => {
+              for (const event of storedEvents) {
+                if (held.has(event.id)) continue;
+                writeUnlessScrapHeld(event, (kept) => {
+                  putEvent(kept);
+                  insertedEvents.push(kept);
+                });
+              }
+            });
+            return;
+          }
+          for (const event of storedEvents) {
+            writeUnlessScrapHeld(event, writeEvent);
           }
         },
       );
@@ -3037,6 +3163,48 @@ export class LocalEventStore {
   }
 
   /**
+   * Which of these events' ids the store already holds. An export lists events
+   * in id order, so a batch of it spans few held ids and one ranged read
+   * answers for all of them. A batch whose range holds much more than itself
+   * is looked up id by id instead.
+   */
+  private static heldIds(
+    store: IDBObjectStore,
+    events: StoredCollectionEvent[],
+    done: (held: Set<string>) => void,
+  ): void {
+    if (events.length === 0) return;
+    let first = events[0].id;
+    let last = events[0].id;
+    for (const { id } of events) {
+      if (id < first) first = id;
+      if (id > last) last = id;
+    }
+    const limit = events.length * 2;
+    const rangeRequest = store.getAllKeys(
+      IDBKeyRange.bound(first, last),
+      limit + 1,
+    );
+    rangeRequest.onsuccess = () => {
+      const inRange = rangeRequest.result as string[];
+      if (inRange.length <= limit) {
+        done(new Set(inRange));
+        return;
+      }
+      const held = new Set<string>();
+      let waiting = events.length;
+      for (const { id } of events) {
+        const request = store.getKey(id);
+        request.onsuccess = () => {
+          if (request.result !== undefined) held.add(id);
+          waiting--;
+          if (waiting === 0) done(held);
+        };
+      }
+    };
+  }
+
+  /**
    * Rebuild aggregates after importing event history from a file. Returns the
    * events that were newly stored; events already held under the same id or
    * canonical scrap key are left as they were and omitted.
@@ -3045,6 +3213,7 @@ export class LocalEventStore {
     events: CollectionEvent[],
   ): Promise<CollectionEvent[]> {
     const stored = await this.addImportedEventBatch(events);
+    this.resumeEventKeysFill();
     await this.rebuildStatsAfterImport();
     return stored;
   }
@@ -3058,17 +3227,63 @@ export class LocalEventStore {
    * already sent what was shared there, and the file doesn't say which of the
    * rest was kept private, so none of it is sent from here. Events already
    * held keep their own upload state.
+   *
+   * `importSize` is how many events the whole import holds, when known. An
+   * import larger than the history already here leaves event_keys to the
+   * background fill, which takes about half the time off storing it.
    */
   async addImportedEventBatch(
     events: CollectionEvent[],
+    importSize = 0,
+  ): Promise<CollectionEvent[]> {
+    this.importBatchesStoring++;
+    try {
+      return await this.storeImportedEventBatch(events, importSize);
+    } finally {
+      this.importBatchesStoring--;
+      this.importStillRunning();
+    }
+  }
+
+  /**
+   * Keeps the event_keys fill waiting for a large import. The page running the
+   * import can be closed or reloaded without a word, so the fill resumes by
+   * itself once neither a batch nor this call has come for a while. If the
+   * import was only slow, its next batch pauses the fill again.
+   */
+  importStillRunning(): void {
+    this.stopImportExpiry();
+    if (!this.eventKeysFillPaused) return;
+    this.importExpiry = setTimeout(() => {
+      this.importExpiry = null;
+      // A batch still being stored starts the wait again when it is done.
+      if (this.importBatchesStoring === 0) this.resumeEventKeysFill();
+    }, IMPORT_SILENCE_MS);
+  }
+
+  private stopImportExpiry(): void {
+    if (this.importExpiry !== null) clearTimeout(this.importExpiry);
+    this.importExpiry = null;
+  }
+
+  private async storeImportedEventBatch(
+    events: CollectionEvent[],
+    importSize: number,
   ): Promise<CollectionEvent[]> {
     // Settle both backfills first so marking them stale below cannot start a
     // second rebuild while the import is still storing batches.
     await this.ensureSessionStatsBackfilled();
     await this.ensureAggregateDaysBackfilled();
+    this.importKeysChoice ??= this.leaveKeysToFill(importSize).catch(
+      (error) => {
+        this.resumeEventKeysFill();
+        throw error;
+      },
+    );
+    const skipKeys = await this.importKeysChoice;
     const stored = await this.addEvents(
       events.map((event) => ({ ...event, uploaded: true })),
-      { updateStats: false, keepHeld: true },
+      { updateStats: false, keepHeld: true, skipKeys },
     );
     if (stored.length > 0 && !this.importStatsStale) {
       // Persist the gap so the next start rebuilds if this import never finishes.
@@ -3080,18 +3295,73 @@ export class LocalEventStore {
   }
 
   /**
+   * Decides whether an import skips event_keys. Skipping restarts the fill
+   * over the whole history, so it is only worth it when most of that history
+   * is the import itself.
+   */
+  private async leaveKeysToFill(importSize: number): Promise<boolean> {
+    const held = await this.getGlobalStats();
+    const heldEvents = Object.values(held?.eventsByType ?? {}).reduce(
+      (sum, count) => sum + count,
+      0,
+    );
+    if (importSize <= heldEvents) return false;
+
+    this.eventKeysFillPaused = true;
+    await this.eventKeysBackfillPromise?.catch(() => {});
+    await this.restartEventKeysFill();
+    return true;
+  }
+
+  private async restartEventKeysFill(): Promise<void> {
+    this.eventKeysComplete = false;
+    await new Promise<void>((resolve, reject) => {
+      if (!this.db) {
+        reject(new Error("Database not initialized"));
+        return;
+      }
+      const transaction = this.db.transaction(
+        EVENT_KEYS_STORE_NAME,
+        "readwrite",
+      );
+      transaction.objectStore(EVENT_KEYS_STORE_NAME).put({
+        id: EVENT_KEYS_BACKFILL_ID,
+        state: "running",
+      } satisfies EventKeysBackfillState);
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
+    });
+  }
+
+  /** Lets the event_keys fill run again once an import has stored its events. */
+  private resumeEventKeysFill(): void {
+    this.stopImportExpiry();
+    this.importKeysChoice = null;
+    if (!this.eventKeysFillPaused) return;
+    this.eventKeysFillPaused = false;
+    this.ensureEventKeysBackfilled().catch((e) =>
+      console.error("[LocalEventStore] Filling event keys failed:", e),
+    );
+  }
+
+  /**
    * Rebuild the aggregates if an import, this one or an earlier one that
    * failed, stored events they do not count yet. Returns whether it rebuilt.
    */
   async finishImport(onProgress?: StatsRebuildListener): Promise<boolean> {
+    this.stopImportExpiry();
     await this.ensureInitialized();
     const stale =
       this.importStatsStale ||
       (await this.readBackfillState(STATS_BACKFILL_STATE_KEY)) === "running" ||
       (await this.readDaysBackfillState()) === "running";
-    if (!stale) return false;
-    await this.rebuildStatsAfterImport(onProgress);
-    return true;
+    try {
+      if (stale) await this.rebuildStatsAfterImport(onProgress);
+    } finally {
+      this.resumeEventKeysFill();
+    }
+    return stale;
   }
 
   /** Recompute every aggregate from the stored events after an import. */
@@ -3099,9 +3369,6 @@ export class LocalEventStore {
     onProgress?: StatsRebuildListener,
   ): Promise<void> {
     await this.rebuildSessionStats(onProgress);
-    await this.rebuildAggregateDays(onProgress);
-    await this.writeDaysBackfillState("complete");
-    this.daysBackfillComplete = true;
     await this.writeStatsBackfillState("complete");
     this.statsBackfillComplete = true;
     this.importStatsStale = false;
@@ -3111,17 +3378,17 @@ export class LocalEventStore {
    * Store history the other copy of the extension on this iPhone recorded,
    * marked as uploaded because that copy uploads its own. Most passes bring
    * nothing new, so the aggregates are rebuilt only when something was stored.
+   * That copy's file also holds what it took from here, and those events keep
+   * their own upload state.
    */
   async addSyncedEvents(events: CollectionEvent[]): Promise<CollectionEvent[]> {
     await this.ensureSessionStatsBackfilled();
     const stored = await this.addEvents(
       events.map((event) => ({ ...event, uploaded: true })),
+      { keepHeld: true },
     );
     if (stored.length === 0) return stored;
     await this.rebuildSessionStats();
-    await this.rebuildAggregateDays();
-    await this.writeDaysBackfillState("complete");
-    this.daysBackfillComplete = true;
     await this.writeStatsBackfillState("complete");
     this.statsBackfillComplete = true;
     return stored;
@@ -3187,19 +3454,14 @@ export class LocalEventStore {
   private static applyEventsToAggregate(
     agg: DomainStatsAggregate,
     events: CollectionEvent[],
-    sizes?: Map<CollectionEvent, number>,
+    sizeOf: (event: CollectionEvent) => number = serializedSize,
   ): void {
     agg.storageSizeBytes ??= 0;
 
     for (const evt of events) {
       const previousLastVisit = agg.lastVisit;
       agg.eventsByType[evt.type] = (agg.eventsByType[evt.type] ?? 0) + 1;
-      let size = sizes?.get(evt);
-      if (size === undefined) {
-        size = JSON.stringify(evt).length;
-        sizes?.set(evt, size);
-      }
-      agg.storageSizeBytes += size;
+      agg.storageSizeBytes += sizeOf(evt);
       if (agg.firstVisit === 0 || evt.ts < agg.firstVisit) {
         agg.firstVisit = evt.ts;
       }
@@ -3234,21 +3496,21 @@ export class LocalEventStore {
             ].slice(0, RECENT_FOCUS_VISIT_LIMIT);
           }
 
-          agg.pendingFocusTs = evt.ts;
+          beginVisit(agg, evt.ts);
           agg.pendingFocusUrl = evt.meta?.url ?? "";
-        } else if (
-          (d.event === "blur" || d.event === "beforeunload") &&
-          agg.pendingFocusTs !== null
-        ) {
-          const durationMs = evt.ts - agg.pendingFocusTs;
-          if (durationMs >= 1000 && durationMs <= 8 * 60 * 60 * 1000) {
-            agg.totalTimeMs += durationMs;
+        } else if (d.event === "blur" || d.event === "beforeunload") {
+          const visit = endVisit(agg, evt.ts);
+          if (
+            visit &&
+            visit.durationMs >= 1000 &&
+            visit.durationMs <= MAX_SESSION_MS
+          ) {
+            agg.totalTimeMs += visit.durationMs;
             agg.sessionCount++;
-            const hour = new Date(agg.pendingFocusTs).getHours();
-            agg.hourBuckets[hour] += durationMs;
+            const hour = new Date(visit.focusTs).getHours();
+            agg.hourBuckets[hour] += visit.durationMs;
           }
-          agg.pendingFocusTs = null;
-          agg.pendingFocusUrl = "";
+          if (agg.pendingFocusTs === null) agg.pendingFocusUrl = "";
         }
       }
     }
@@ -3298,16 +3560,10 @@ export class LocalEventStore {
       } else if (evt.type === "navigation") {
         const data = evt.data as NavigationEventData;
         if (data.event === "focus") {
-          activity.pendingFocusTs = evt.ts;
-        } else if (
-          (data.event === "blur" || data.event === "beforeunload") &&
-          activity.pendingFocusTs !== null
-        ) {
-          activity.screenTimeMs += Math.max(
-            0,
-            evt.ts - activity.pendingFocusTs,
-          );
-          activity.pendingFocusTs = null;
+          beginVisit(activity, evt.ts);
+        } else if (data.event === "blur" || data.event === "beforeunload") {
+          const visit = endVisit(activity, evt.ts);
+          activity.screenTimeMs += Math.max(0, visit?.durationMs ?? 0);
         }
       }
     }
@@ -3367,16 +3623,25 @@ export class LocalEventStore {
 
       transaction.oncomplete = () => resolve();
       transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
 
       // Global, domain and page stats all count the same event.
       const sizes = new Map<CollectionEvent, number>();
+      const sizeOf = (event: CollectionEvent) => {
+        let size = sizes.get(event);
+        if (size === undefined) {
+          size = serializedSize(event);
+          sizes.set(event, size);
+        }
+        return size;
+      };
       for (const [key, { domain, events }] of keyToEvents) {
         const getReq = statsStore.get(key);
         getReq.onsuccess = () => {
           const agg: DomainStatsAggregate =
             getReq.result ?? LocalEventStore.emptyAggregate(key, domain);
 
-          LocalEventStore.applyEventsToAggregate(agg, events, sizes);
+          LocalEventStore.applyEventsToAggregate(agg, events, sizeOf);
           const uniqueUrls = LocalEventStore.uniqueUrlsForEvents(events);
           if (uniqueUrls.length === 0) {
             statsStore.put(agg);
@@ -3496,7 +3761,8 @@ export class LocalEventStore {
       keysStore.clear();
       keysStore.put({
         id: EVENT_KEYS_BACKFILL_ID,
-        state: "complete",
+        // An import still storing batches without keys needs the fill after it.
+        state: this.eventKeysFillPaused ? "running" : "complete",
       } satisfies EventKeysBackfillState);
       const statsStore = transaction.objectStore(STATS_STORE_NAME);
       const aggregateUrlsStore = transaction.objectStore(
@@ -3515,6 +3781,7 @@ export class LocalEventStore {
         resolve();
       };
       transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
     });
   }
 
@@ -3522,39 +3789,157 @@ export class LocalEventStore {
    * Permanently deletes the scrap events with these ids. Ids that name a
    * missing event or one that is not a scrap are left alone, so a stale or
    * mistaken id can never remove other browsing history.
+   *
+   * With `everyEncounter`, every other stored encounter of the same scraps goes
+   * too, including ones kept since the caller last looked. Encounters of a
+   * photo whose fingerprint shows a different picture at the same address stay.
    */
-  async deleteScrapEvents(ids: string[]): Promise<number> {
+  async deleteScrapEvents(
+    ids: string[],
+    options: { everyEncounter?: boolean } = {},
+  ): Promise<DeletedScraps> {
     await this.ensureInitialized();
-    if (ids.length === 0) return 0;
+    if (ids.length === 0) return { ids: [], imageSrcs: [] };
 
-    return new Promise<number>((resolve, reject) => {
+    return new Promise<DeletedScraps>((resolve, reject) => {
       if (!this.db) {
         reject(new Error("Database not initialized"));
         return;
       }
 
-      let deleted = 0;
+      const deleted = new Set<string>();
+      const imageSrcs = new Set<string>();
+      const searched = new Set<string>();
       const transaction = this.db.transaction(
         [STORE_NAME, EVENT_KEYS_STORE_NAME],
         "readwrite",
       );
       const store = transaction.objectStore(STORE_NAME);
       const keysStore = transaction.objectStore(EVENT_KEYS_STORE_NAME);
+      const remove = (evt: StoredCollectionEvent) => {
+        keysStore.delete(evt.id);
+        store.delete(evt.id);
+        deleted.add(evt.id);
+        const src = scrapImageSrc(evt);
+        if (src !== undefined) imageSrcs.add(src);
+      };
+      const identityOf = (evt: StoredCollectionEvent) =>
+        getCanonicalScrapKey(evt.domain ?? "", evt.data);
+      const removeOtherEncounters = (evt: StoredCollectionEvent) => {
+        const identity = identityOf(evt);
+        if (evt.canonicalScrapKey === undefined || identity === undefined)
+          return;
+        const fingerprint = scrapFingerprint(evt);
+        // Older versions stored some pictures under a looser identity, which
+        // different pictures can share, so both are searched and each match is
+        // compared by what it is today.
+        for (const stored of new Set([
+          identity,
+          scrapIdentityOfEncounterKey(evt.canonicalScrapKey),
+        ])) {
+          const search = JSON.stringify([stored, identity, fingerprint]);
+          if (searched.has(search)) continue;
+          searched.add(search);
+          const request = store
+            .index("canonicalScrapKey")
+            .openCursor(encounterKeyRange(stored));
+          request.onsuccess = () => {
+            const cursor = request.result;
+            if (!cursor) return;
+            const other = cursor.value as StoredCollectionEvent;
+            const otherFingerprint = scrapFingerprint(other);
+            if (
+              identityOf(other) === identity &&
+              (otherFingerprint === undefined ||
+                otherFingerprint === fingerprint)
+            ) {
+              remove(other);
+            }
+            cursor.continue();
+          };
+        }
+      };
       for (const id of new Set(ids)) {
         const getRequest = store.get(id);
         getRequest.onsuccess = () => {
           const evt = getRequest.result as StoredCollectionEvent | undefined;
           if (evt?.type !== "element") return;
-          keysStore.delete(id);
-          const deleteRequest = store.delete(id);
-          deleteRequest.onsuccess = () => {
-            deleted++;
-          };
+          remove(evt);
+          if (options.everyEncounter) removeOtherEncounters(evt);
         };
       }
-      transaction.oncomplete = () => resolve(deleted);
+      transaction.oncomplete = () =>
+        resolve({ ids: [...deleted], imageSrcs: [...imageSrcs] });
       transaction.onerror = () => reject(transaction.error);
       transaction.onabort = () => reject(transaction.error);
+    });
+  }
+
+  /**
+   * Which of these image addresses some stored scrap still points at. Pictures
+   * are deleted on this answer, so an address the index does not find is looked
+   * for in every scrap: ones kept by older versions are indexed under the
+   * identity those versions gave them.
+   */
+  async imageSrcsInUse(srcs: readonly string[]): Promise<Set<string>> {
+    await this.ensureInitialized();
+    const used = new Set<string>();
+    const missing = new Set(srcs);
+    if (missing.size === 0) return used;
+
+    const settle = (event: StoredCollectionEvent) => {
+      const src = scrapImageSrc(event);
+      if (src !== undefined && missing.delete(src)) used.add(src);
+    };
+    await this.readEvents((store) => {
+      const index = store.index("canonicalScrapKey");
+      for (const src of srcs) {
+        // Older versions left the whole query string out of the identity.
+        const identities = new Set([
+          canonicalImageKey(src),
+          src.replace(/[?#].*$/, ""),
+        ]);
+        for (const identity of identities) {
+          // One identity can cover several addresses (resized or cache-busted
+          // copies), so each match is checked for this exact one.
+          const request = index.openCursor(encounterKeyRange(identity));
+          request.onsuccess = () => {
+            const cursor = request.result;
+            if (!cursor || !missing.has(src)) return;
+            settle(cursor.value as StoredCollectionEvent);
+            cursor.continue();
+          };
+        }
+      }
+    });
+    if (missing.size > 0) {
+      await this.readEvents((store) => {
+        const request = store
+          .index("type")
+          .openCursor(IDBKeyRange.only("element"));
+        request.onsuccess = () => {
+          const cursor = request.result;
+          if (!cursor || missing.size === 0) return;
+          settle(cursor.value as StoredCollectionEvent);
+          cursor.continue();
+        };
+      });
+    }
+    return used;
+  }
+
+  /** Runs one read of the event store, resolving once everything it asked for is in. */
+  private readEvents(read: (store: IDBObjectStore) => void): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      if (!this.db) {
+        reject(new Error("Database not initialized"));
+        return;
+      }
+      const transaction = this.db.transaction(STORE_NAME, "readonly");
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
+      read(transaction.objectStore(STORE_NAME));
     });
   }
 
@@ -3562,16 +3947,17 @@ export class LocalEventStore {
    * Permanently deletes every event whose page is on one of the sites the
    * matcher accepts (it gets the event's domain, without "www."), then
    * recounts the stats so totals no longer include them. Returns how many
-   * events were removed and the ids of any scraps among them.
+   * events were removed, and the ids and image addresses of any scraps among
+   * them.
    */
   async deleteEventsForSite(
     matchesDomain: (domain: string) => boolean,
-  ): Promise<{ deleted: number; scrapIds: string[] }> {
+  ): Promise<DeletedSiteEvents> {
     await this.ensureInitialized();
     await this.ensureSessionStatsBackfilled();
     await this.ensureAggregateDaysBackfilled();
 
-    const result = await new Promise<{ deleted: number; scrapIds: string[] }>(
+    const result = await new Promise<DeletedSiteEvents>(
       (resolve, reject) => {
         if (!this.db) {
           reject(new Error("Database not initialized"));
@@ -3579,6 +3965,7 @@ export class LocalEventStore {
         }
         let deleted = 0;
         const scrapIds: string[] = [];
+        const imageSrcs = new Set<string>();
         const transaction = this.db.transaction(
           [STORE_NAME, EVENT_KEYS_STORE_NAME],
           "readwrite",
@@ -3597,11 +3984,14 @@ export class LocalEventStore {
             cursor.delete();
             deleted++;
             if (evt.type === "element") scrapIds.push(evt.id);
+            const src = scrapImageSrc(evt);
+            if (src !== undefined) imageSrcs.add(src);
           }
           cursor.continue();
         };
         request.onerror = () => reject(request.error);
-        transaction.oncomplete = () => resolve({ deleted, scrapIds });
+        transaction.oncomplete = () =>
+          resolve({ deleted, scrapIds, imageSrcs: [...imageSrcs] });
         transaction.onerror = () => reject(transaction.error);
         transaction.onabort = () => reject(transaction.error);
       },
@@ -3668,6 +4058,7 @@ export class LocalEventStore {
         resolve(deleted);
       };
       transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
     });
   }
 }

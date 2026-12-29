@@ -13,6 +13,7 @@ import {
 } from "../storage/playerIdentity";
 import { gzipExport } from "../utils/dataTransfer";
 import type { ExportedSetup } from "../utils/exportedSetup";
+import type { FeatureOverrides } from "../flags";
 
 vi.mock("./Collections.scss", () => ({}));
 vi.mock("./TransferPanels.scss", () => ({}));
@@ -69,7 +70,11 @@ const carriedSetup: ExportedSetup = {
   newTab: true,
 };
 
-async function exportFile(setup?: ExportedSetup): Promise<File> {
+async function exportFile(
+  setup?: ExportedSetup,
+  experiments?: FeatureOverrides,
+  person = importedPerson,
+): Promise<File> {
   const pages = [
     [
       { id: "one", type: "cursor" },
@@ -82,22 +87,23 @@ async function exportFile(setup?: ExportedSetup): Promise<File> {
     contents: {
       history: 2,
       you: true,
-      youColor: "#aa3366",
-      youId: importedPerson.public.publicKey,
+      youColor: person.public.playerStyle.colorPalette[0],
+      youId: person.public.publicKey,
       ...(setup ? { setup: true } : {}),
     },
     readEventPage: async () => pages.shift() ?? null,
-    identity: importedPerson.public,
-    you: importedPerson,
+    identity: person.public,
+    you: person,
     setup,
+    experiments,
   });
   return new File([await blob.arrayBuffer()], "we-were-online.json.gz");
 }
 
-async function pickFile(container: HTMLElement, file: File) {
+async function pickFile(container: HTMLElement, ...files: File[]) {
   const input = container.querySelector<HTMLInputElement>('input[type="file"]');
   if (!input) throw new Error("Missing file input");
-  Object.defineProperty(input, "files", { value: [file], configurable: true });
+  Object.defineProperty(input, "files", { value: files, configurable: true });
   await act(async () => {
     input.dispatchEvent(new Event("change", { bubbles: true }));
   });
@@ -281,6 +287,40 @@ describe("SetupPage", () => {
     }
   });
 
+  it("becomes the person the preview showed when two files hold different ones", async () => {
+    vi.mocked(browser.runtime.sendMessage).mockResolvedValue({
+      success: true,
+      imported: 2,
+      alreadyHeld: 0,
+      scrapsAdded: false,
+    });
+    const { container, root } = await renderSetup();
+
+    try {
+      await click(container, "Import your data");
+      await pickFile(
+        container,
+        await exportFile(),
+        await exportFile(undefined, undefined, {
+          ...importedPerson,
+          public: { ...importedPerson.public, publicKey: "pk_someone_else" },
+        }),
+      );
+      await eventually(() =>
+        expect(container.textContent).toContain("pk_impo…person"),
+      );
+      await click(container, "Import");
+      await eventually(() =>
+        expect(container.textContent).toContain("Imported 4 events."),
+      );
+      expect(vi.mocked(saveStoredPlayerIdentity).mock.calls).toEqual([
+        [importedPerson],
+      ]);
+    } finally {
+      cleanup(root, container);
+    }
+  });
+
   it("imports a data file and carries that person's color into the next step", async () => {
     vi.mocked(browser.runtime.sendMessage).mockImplementation(
       async (message: any) =>
@@ -393,6 +433,111 @@ describe("SetupPage", () => {
       await vi.waitFor(() =>
         expect(browser.tabs.remove).toHaveBeenCalledWith(1),
       );
+    } finally {
+      cleanup(root, container);
+    }
+  });
+
+  it.each([
+    ["Keep being you", { wwoFeatureOverrides: { COMMUTE: false } }],
+    ["Start fresh", undefined],
+  ])("%s decides whether experiment choices come along", async (who, saved) => {
+    vi.mocked(browser.runtime.sendMessage).mockResolvedValue({
+      success: true,
+      imported: 2,
+      alreadyHeld: 0,
+      scrapsAdded: false,
+    });
+    const { container, root } = await renderSetup();
+
+    try {
+      await pickFile(
+        container,
+        await exportFile(carriedSetup, { COMMUTE: false }),
+      );
+      await eventually(() => button(container, "Import"));
+      const option = [
+        ...container.querySelectorAll<HTMLInputElement>('input[type="radio"]'),
+      ].find((input) => input.closest("label")?.textContent?.includes(who));
+      await act(async () => option!.click());
+      await click(container, "Import");
+      await eventually(() => button(container, "Close setup"));
+
+      const written = vi
+        .mocked(browser.storage.local.set)
+        .mock.calls.map(([items]) => items)
+        .find((items) => "wwoFeatureOverrides" in items);
+      expect(written).toEqual(saved);
+    } finally {
+      cleanup(root, container);
+    }
+  });
+
+  /** Experiment choices kept in storage, starting from the ones given. */
+  function keepExperiments(initial?: FeatureOverrides) {
+    const kept = { wwoFeatureOverrides: initial };
+    vi.mocked(browser.storage.local.get).mockImplementation(async (keys) =>
+      keys === "wwoFeatureOverrides" ? { ...kept } : {},
+    );
+    vi.mocked(browser.storage.local.set).mockImplementation(async (items) => {
+      if ("wwoFeatureOverrides" in items) Object.assign(kept, items);
+    });
+    vi.mocked(browser.runtime.sendMessage).mockResolvedValue({
+      success: true,
+      imported: 2,
+      alreadyHeld: 0,
+      scrapsAdded: false,
+    });
+    return kept;
+  }
+
+  it("keeps newer experiment choices when the same person is imported again", async () => {
+    const kept = keepExperiments({ COMMUTE: true });
+    vi.mocked(getPublicPlayerIdentity).mockResolvedValue(
+      importedPerson.public as never,
+    );
+    const { container, root } = await renderSetup();
+
+    try {
+      await pickFile(
+        container,
+        await exportFile(carriedSetup, { COMMUTE: false, EMOTES: false }),
+      );
+      await eventually(() => button(container, "Import"));
+      await click(container, "Import");
+      await eventually(() => button(container, "Close setup"));
+      expect(kept.wwoFeatureOverrides).toEqual({
+        COMMUTE: true,
+        EMOTES: false,
+      });
+    } finally {
+      cleanup(root, container);
+    }
+  });
+
+  it("takes one person and only their experiment choices from several files", async () => {
+    const kept = keepExperiments();
+    const other = {
+      ...importedPerson,
+      public: { ...importedPerson.public, publicKey: "pk_someone_else" },
+    };
+    const { container, root } = await renderSetup();
+
+    try {
+      await pickFile(
+        container,
+        await exportFile(undefined, { COMMUTE: false }),
+        await exportFile(undefined, { BOTTLES: false }, other),
+      );
+      await eventually(() => button(container, "Import"));
+      await click(container, "Import");
+      await eventually(() =>
+        expect(container.textContent).toContain("Imported 4 events"),
+      );
+      expect(vi.mocked(saveStoredPlayerIdentity).mock.calls).toEqual([
+        [importedPerson],
+      ]);
+      expect(kept.wwoFeatureOverrides).toEqual({ COMMUTE: false });
     } finally {
       cleanup(root, container);
     }
@@ -539,6 +684,74 @@ describe("SetupPage", () => {
       await click(container, "Close setup");
       await vi.waitFor(() => {
         expect(browser.tabs.remove).toHaveBeenCalledWith(1);
+      });
+    } finally {
+      cleanup(root, container);
+    }
+  });
+
+  it("completes setup when the subscription request gets no answer", async () => {
+    vi.mocked(fetch).mockImplementationOnce(
+      (_url, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () =>
+            reject(init.signal?.reason),
+          );
+        }),
+    );
+    const abort = new AbortController();
+    const timeout = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockReturnValue(abort.signal);
+    const { container, root } = await renderSetup();
+
+    try {
+      await fillEmail(container, "person@example.com");
+      await click(container, "Get started");
+      await click(container, "Continue");
+      await click(container, "Finish setup");
+      await act(async () => abort.abort());
+
+      await vi.waitFor(() =>
+        expect(browser.storage.local.set).toHaveBeenCalledWith({
+          onboarding_complete: "true",
+          newtab_takeover_enabled: true,
+        }),
+      );
+    } finally {
+      timeout.mockRestore();
+      cleanup(root, container);
+    }
+  });
+
+  it("starts from the choices saved before when it is opened again", async () => {
+    vi.mocked(browser.storage.local.get).mockResolvedValue({
+      collection_mode_cursor: "local",
+      collection_mode_navigation: "local",
+      collection_mode_viewport: "local",
+      collection_mode_keyboard: "off",
+      collection_keyboard_privacy_level: 100,
+      newtab_takeover_enabled: false,
+    });
+    const { container, root } = await renderSetup();
+
+    try {
+      await click(container, "Get started");
+      expect(container.textContent).toContain(
+        "collector choices: cursor local, keyboard off",
+      );
+      await click(container, "Continue");
+      expect(browser.storage.local.set).toHaveBeenCalledWith(
+        expect.objectContaining({
+          collection_mode_cursor: "local",
+          collection_mode_keyboard: "off",
+          collection_keyboard_privacy_level: 100,
+        }),
+      );
+      await click(container, "Finish setup");
+      expect(browser.storage.local.set).toHaveBeenCalledWith({
+        onboarding_complete: "true",
+        newtab_takeover_enabled: false,
       });
     } finally {
       cleanup(root, container);

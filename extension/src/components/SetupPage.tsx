@@ -7,6 +7,7 @@ import { CursorSvg } from "./icons";
 import { CollectorList } from "./Collections";
 import {
   collectionModeStorageKey,
+  isCollectionMode,
   normalizeCollectionMode,
   supportsSharedCollection,
   type CollectionMode,
@@ -20,7 +21,7 @@ import {
   setupStorageEntries,
   type ExportedSetup,
 } from "../utils/exportedSetup";
-import { LEGIBILITY_KEY } from "../utils/keyboardRedaction";
+import { LEGIBILITY_KEY, parseLegibility } from "../utils/keyboardRedaction";
 import "./SetupPage.scss";
 import { cssColorToHex, hslToHex } from "../utils/color";
 import { MilestoneToastPreview } from "./MilestoneToastPreview";
@@ -51,6 +52,9 @@ const DISCORD_INVITE_URL = "https://discord.gg/SKbsSf4ptU";
 const SUBSCRIBE_FAILED =
   "Setup is complete, but we couldn’t sign you up for updates. You can try again later from Settings.";
 
+/** A dead connection must not keep someone from finishing setup. */
+const SUBSCRIBE_TIMEOUT_MS = 10_000;
+
 /** Signs an email up for updates. Returns whether it worked. */
 async function subscribe(email: string): Promise<boolean> {
   try {
@@ -58,6 +62,7 @@ async function subscribe(email: string): Promise<boolean> {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email, source: "extension-setup" }),
+      signal: AbortSignal.timeout(SUBSCRIBE_TIMEOUT_MS),
     });
     return response.ok;
   } catch {
@@ -200,6 +205,55 @@ export default function SetupPage() {
     void loadIdentityColor();
   }, []);
 
+  /** Shows these choices, as a preset when one matches them. */
+  const showChoices = (
+    modes: Record<string, CollectorMode>,
+    legibility: number,
+  ) => {
+    setCollectorModes(modes);
+    setLegibilityPct(legibility);
+    const same = presetOrder.find(
+      (key) =>
+        presets[key].legibilityPct === legibility &&
+        visibleTypes.every((t) => presets[key].modes[t] === modes[t]),
+    );
+    const shares = Object.values(modes).includes("shared");
+    setPreset(same ?? (shares ? "participate" : "abstain"));
+    setCustomized(!same);
+  };
+
+  // Setup opened again starts from what was chosen before. Offering the default
+  // instead would turn on sharing for someone who only clicks through.
+  useEffect(() => {
+    const loadSavedChoices = async () => {
+      const types = getValidEventTypes();
+      const stored = await browser.storage.local.get([
+        ...types.map(collectionModeStorageKey),
+        LEGIBILITY_KEY,
+        NEWTAB_TAKEOVER_KEY,
+      ]);
+      const chosen = types
+        .filter(supportsSharedCollection)
+        .every((t) => isCollectionMode(stored[collectionModeStorageKey(t)]));
+      if (!chosen) return;
+      showChoices(
+        Object.fromEntries(
+          types.map((t) => [
+            t,
+            normalizeCollectionMode(t, stored[collectionModeStorageKey(t)]),
+          ]),
+        ),
+        parseLegibility(stored[LEGIBILITY_KEY]),
+      );
+      if (typeof stored[NEWTAB_TAKEOVER_KEY] === "boolean") {
+        setNewTabTakeover(stored[NEWTAB_TAKEOVER_KEY]);
+      }
+    };
+    loadSavedChoices().catch((error) =>
+      console.error("Failed to load saved choices:", error),
+    );
+  }, []);
+
   const dataImport = useDataImport({
     inSetup: true,
     onStart: () => setImportStatus(null),
@@ -325,16 +379,7 @@ export default function SetupPage() {
 
   /** Puts the file's choices in place, or shows them to confirm if that fails. */
   const finishFromImport = async (setup: ExportedSetup) => {
-    setCollectorModes(setup.modes);
-    setLegibilityPct(setup.legibility);
-    const same = presetOrder.find(
-      (key) =>
-        presets[key].legibilityPct === setup.legibility &&
-        visibleTypes.every((t) => presets[key].modes[t] === setup.modes[t]),
-    );
-    const shares = Object.values(setup.modes).includes("shared");
-    setPreset(same ?? (shares ? "participate" : "abstain"));
-    setCustomized(!same);
+    showChoices(setup.modes, setup.legibility);
     unsavedSetup.current = setup;
     try {
       await completeImportedSetup({

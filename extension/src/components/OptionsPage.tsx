@@ -304,6 +304,7 @@ export function OptionsPage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, source: "extension-setup" }),
+        signal: AbortSignal.timeout(10_000),
       });
       if (!response.ok)
         throw new Error(`Subscription failed with ${response.status}`);

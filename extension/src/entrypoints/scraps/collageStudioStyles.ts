@@ -697,6 +697,25 @@ ${COLLAGE_PIECE_TOOL_STYLES}
     background: color-mix(in srgb, var(--c-surface) 94%, transparent);
   }
 
+  /* The views sit across from these tools. On a narrow phone the two rows
+     meet, so words an icon or an arrow already says give way, and the views
+     never cover undo and redo. */
+  @media (max-width: 410px) {
+    .collage-leave {
+      padding: 4px 8px;
+    }
+
+    .collage-leave__word {
+      display: none;
+    }
+  }
+
+  @media (max-width: 370px) {
+    .collage-studio .collage-view svg + span {
+      display: none;
+    }
+  }
+
   /* The document's own settings, opposite the studio tools. */
   .collage-format {
     position: relative;

@@ -1,8 +1,27 @@
 /* ABOUTME: The playhtml.fun site header (wordmark, nav, Discord, GitHub stars, support, menu), */
 /* ABOUTME: shared by the Starlight docs header and the standalone /play editor page. */
 
-/* Same layout as the homepage's .ph-header (website/homepage.scss): wordmark,
- * nav, then everything else pushed right. Breakpoints:
+/* Same layout and sizes as the homepage's .ph-header (website/homepage.scss), so
+ * the header doesn't shift between the site and the docs. Change both together.
+ * The homepage gets its height from its padding; here it is a fixed number
+ * because the docs position the sidebar and page content from it. */
+:root {
+  --ph-header-height: 73px;
+  --ph-header-pad-x: 32px;
+}
+@media (max-width: 1100px) {
+  :root {
+    --ph-header-height: 69px;
+    --ph-header-pad-x: 20px;
+  }
+}
+@media (max-width: 900px) {
+  :root {
+    --ph-header-pad-x: 16px;
+  }
+}
+
+/* Wordmark, nav, then everything else pushed right. Breakpoints:
  *   >= 72rem  full nav inline
  *   50-72rem  nav folds into a menu button (the sidebar is still visible)
  *   < 50rem   each page decides: the docs move the nav into Starlight's phone
@@ -10,7 +29,7 @@
 .ph-header {
   display: flex;
   align-items: center;
-  gap: 24px;
+  gap: 28px;
   height: 100%;
   min-width: 0;
 }
@@ -31,7 +50,7 @@
 .ph-header__nav {
   display: flex;
   align-items: center;
-  gap: 4px 22px;
+  gap: 4px 24px;
   min-width: 0;
   font-family: var(--ph-font-body);
   font-size: 16px;
@@ -61,6 +80,7 @@
 }
 .ph-sitenav__link i {
   font-family: "Lora", Georgia, serif;
+  letter-spacing: -0.5px;
 }
 
 .ph-header__search {
@@ -80,7 +100,7 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-width: 32px;
+  min-width: 38px;
   min-height: 38px;
   color: var(--ph-ink);
 }
@@ -115,7 +135,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 36px;
+  min-height: 38px;
   padding: 0 14px;
   background: #e8a63a;
   border: 1px solid #1c1c1c;
@@ -144,8 +164,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 40px;
-  height: 40px;
+  width: 44px;
+  height: 44px;
   border: 1.5px solid var(--ph-ink);
   border-radius: 6px;
   background: var(--ph-paper);
@@ -189,5 +209,15 @@
   }
   .ph-header__menu {
     display: block;
+  }
+}
+@media (max-width: 1100px) {
+  .ph-header {
+    gap: 18px;
+  }
+}
+@media (max-width: 900px) {
+  .ph-header__wordmark {
+    font-size: 22px;
   }
 }

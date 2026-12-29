@@ -351,4 +351,43 @@ describe("users colors", () => {
     );
     expect(colors).toEqual({ self: "#ff0000", remote: "#0080ff" });
   });
+
+  describe("changes saved by another tab", () => {
+    function saveFromAnotherTab(identity: PlayerIdentity) {
+      const newValue = JSON.stringify(identity);
+      localStorage.setItem(PLAYER_IDENTITY_STORAGE_KEY, newValue);
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: PLAYER_IDENTITY_STORAGE_KEY,
+          newValue,
+        }),
+      );
+    }
+
+    it("takes the new name and color and keeps them on the next save", () => {
+      const { users } = makeUsers(makeIdentity("self", "#111111"));
+      const onSelfChange = vi.fn();
+      users.onSelfChange(onSelfChange);
+
+      saveFromAnotherTab(makeIdentity("self", "#222222", "Ana"));
+      expect(users.me.name).toBe("Ana");
+      expect(users.me.color).toBe("#222222");
+      expect(onSelfChange).toHaveBeenCalledTimes(1);
+
+      users.me.color = "#333333";
+      expect(
+        JSON.parse(localStorage.getItem(PLAYER_IDENTITY_STORAGE_KEY)!).name,
+      ).toBe("Ana");
+      users.destroy();
+    });
+
+    it("ignores a different person and changes after destroy", () => {
+      const { users } = makeUsers(makeIdentity("self", "#111111", "Me"));
+      saveFromAnotherTab(makeIdentity("other", "#222222", "Ana"));
+      expect(users.me.name).toBe("Me");
+      users.destroy();
+      saveFromAnotherTab(makeIdentity("self", "#222222", "Ana"));
+      expect(users.me.name).toBe("Me");
+    });
+  });
 });

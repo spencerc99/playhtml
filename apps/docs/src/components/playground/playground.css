@@ -56,11 +56,11 @@ body.ph-play-page {
 
 /* ── Site header ────────────────────────────────────────────────────── */
 /* Same header as the docs and playhtml.fun (site-header.css). The page sets
-   its own padding and rule, since Starlight's header frame isn't here. */
+   the height, padding and rule, since Starlight's header frame isn't here. */
 .ph-play-siteheader {
   flex: none;
-  height: auto;
-  padding: 12px 24px;
+  height: var(--ph-header-height);
+  padding: 0 var(--ph-header-pad-x);
   border-bottom: 1px solid var(--ph-hairline);
 }
 .ph-play-siteheader__spacer {
@@ -317,10 +317,6 @@ body.ph-play-page {
 @media (max-width: 50rem) {
   .ph-play-siteheader {
     gap: 12px;
-    padding: 10px 16px;
-  }
-  .ph-play-siteheader .ph-header__wordmark {
-    font-size: 22px;
   }
   .ph-play-siteheader .ph-header__icon {
     display: none;

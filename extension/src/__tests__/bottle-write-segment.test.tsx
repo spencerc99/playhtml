@@ -6,7 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { WriteSegment } from "../components/bottle/WriteSegment";
 
-async function renderWriteSegment() {
+async function renderWriteSegment(turnedBack = 0) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
@@ -14,6 +14,7 @@ async function renderWriteSegment() {
     root.render(
       <WriteSegment
         authorColor="#4a9a8a"
+        turnedBack={turnedBack}
         onStamped={() => {}}
       />,
     );
@@ -28,8 +29,9 @@ function cleanupRoot(root: Root, container: HTMLDivElement) {
 
 describe("WriteSegment", () => {
   beforeEach(() => {
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT =
-      true;
+    (
+      globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+    ).IS_REACT_ACT_ENVIRONMENT = true;
   });
 
   afterEach(() => {
@@ -47,6 +49,17 @@ describe("WriteSegment", () => {
       );
     } finally {
       cleanupRoot(first.root, first.container);
+    }
+  });
+
+  it("says where to go back to when the letter could not be left here", async () => {
+    const letter = await renderWriteSegment(1);
+    try {
+      expect(
+        letter.container.querySelector("[role=status]")?.textContent,
+      ).toMatch(/go back to .+ to leave this letter there/);
+    } finally {
+      cleanupRoot(letter.root, letter.container);
     }
   });
 });

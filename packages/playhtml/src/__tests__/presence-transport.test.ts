@@ -217,6 +217,52 @@ describe("RealtimePresenceTransport", () => {
     expect(socket.sent).toEqual([]);
   });
 
+  it("sends the latest identity again after a burst of changes", () => {
+    vi.useFakeTimers();
+    try {
+      const socket = new FakeSocket();
+      const transport = new RealtimePresenceTransport({
+        host: "example.com",
+        room: "room-1",
+        socketFactory: () => socket,
+      });
+      socket.open();
+      const joinWith = (color: string) =>
+        transport.join({
+          identity: { publicKey: "pk_1", playerStyle: { colorPalette: [color] } },
+        });
+      const sentColors = () =>
+        socket.sent.map(
+          (message) => JSON.parse(message).identity.playerStyle.colorPalette[0],
+        );
+
+      // Several consumers join with the same identity: nothing to recover.
+      joinWith("#000000");
+      joinWith("#000000");
+      vi.advanceTimersByTime(5_000);
+      expect(sentColors()).toEqual(["#000000", "#000000"]);
+
+      socket.sent = [];
+      joinWith("#111111");
+      joinWith("#222222");
+      expect(sentColors()).toEqual(["#111111", "#222222"]);
+      // Past the server's fixed 1,000ms window, once.
+      vi.advanceTimersByTime(1_000);
+      expect(socket.sent).toHaveLength(2);
+      vi.advanceTimersByTime(5_000);
+      expect(sentColors()).toEqual(["#111111", "#222222", "#222222"]);
+
+      joinWith("#333333");
+      joinWith("#444444");
+      transport.destroy();
+      socket.sent = [];
+      vi.advanceTimersByTime(5_000);
+      expect(socket.sent).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("replays snapshots instead of caller-owned presence objects", () => {
     const socket = new FakeSocket();
     const transport = new RealtimePresenceTransport({
@@ -431,6 +477,34 @@ describe("RealtimePresenceTransport", () => {
     });
 
     expect(received).toEqual([]);
+  });
+
+  it("disconnects while the page sits in the back/forward cache", () => {
+    const socket = new FakeSocket();
+    const reconnect = vi.fn();
+    const transport = new RealtimePresenceTransport({
+      host: "localhost:1999",
+      room: "bfcache",
+      socketFactory: () => Object.assign(socket, { reconnect }) as any,
+    });
+    socket.open();
+    const transition = (type: string, persisted: boolean) =>
+      window.dispatchEvent(
+        Object.assign(new Event(type), { persisted }),
+      );
+
+    transition("pageshow", false);
+    expect(reconnect).not.toHaveBeenCalled();
+
+    transition("pagehide", true);
+    expect(socket.closed).toBe(true);
+
+    transition("pageshow", true);
+    expect(reconnect).toHaveBeenCalledOnce();
+
+    transport.destroy();
+    transition("pageshow", true);
+    expect(reconnect).toHaveBeenCalledOnce();
   });
 
   it("closes the socket on destroy", () => {

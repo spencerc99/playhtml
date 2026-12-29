@@ -83,6 +83,17 @@ describe("headingDisplayFontSize", () => {
     expect(size).toBeGreaterThanOrEqual(11);
   });
 
+  it("gives full-width characters the room they take", () => {
+    const styles = { fontSize: "40px" };
+    const wording = "日本語の見出しはここにあります";
+    const size = headingDisplayFontSize(styles, wording);
+    // Each of these characters is as wide as the type is tall.
+    expect(wording.length * size).toBeLessThanOrEqual(340 - 24);
+    expect(size).toBeLessThan(
+      headingDisplayFontSize(styles, "y".repeat(wording.length)),
+    );
+  });
+
   it("never shrinks below the readable floor for the longest wording", () => {
     expect(headingDisplayFontSize({ fontSize: "96px" }, "y".repeat(400))).toBe(11);
   });
@@ -233,6 +244,22 @@ describe("heading scraps in the collage", () => {
     );
     expect(rendered?.textContent).toBe("<img src=x onerror=alert(1)>");
     expect(container.querySelector("img[src='x']")).toBeNull();
+  });
+
+  it("says when a scrap was collected, except for an example that never was", () => {
+    const collected = (ts: number) => {
+      act(() => {
+        root.render(
+          <ScrapCollage
+            items={[{ ...heading(`h-${ts}`, "Pears"), ts }]}
+            seed={1}
+          />,
+        );
+      });
+      return container.querySelector(".scrap-collage__metadata")?.textContent;
+    };
+    expect(collected(Date.UTC(2026, 6, 15, 12))).toContain("collected Jul 15");
+    expect(collected(0)).toBe("heading · tidepool.example");
   });
 
   it("backs a heading too pale for the paper in a dark shade, keeping its color", () => {

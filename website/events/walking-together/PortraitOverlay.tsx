@@ -2,6 +2,7 @@
 // ABOUTME: Admin-triggered; fetches each participant's events by PID and merges them.
 
 import React, { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { MovementCanvas } from "@movement/components/MovementCanvas";
 import type { CollectionEvent } from "@movement/types";
 import { fetchPortraitEvents } from "./portraitData";
@@ -38,7 +39,9 @@ export function PortraitOverlay({ pids, onClose }: PortraitOverlayProps) {
     load();
   }, [load]);
 
-  return (
+  // On the body, so the corner panel that opens it can't trap it underneath
+  // the walk's own buttons.
+  return createPortal(
     <div className="portrait-overlay">
       <button className="portrait-close" onClick={onClose} title="Close portrait">
         ×
@@ -51,6 +54,7 @@ export function PortraitOverlay({ pids, onClose }: PortraitOverlayProps) {
         activeVisualizations={PORTRAIT_VIZ}
         onSetActiveVisualizations={() => {}}
       />
-    </div>
+    </div>,
+    document.body,
   );
 }
