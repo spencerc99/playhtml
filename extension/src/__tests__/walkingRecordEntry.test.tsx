@@ -18,7 +18,6 @@ interface WalkingRecordPageTestProps {
 const mocks = vi.hoisted(() => ({
   loadWalkingRecord: vi.fn(),
   readWalkingRecordCache: vi.fn(),
-  writeWalkingRecordCache: vi.fn(),
 }));
 
 vi.mock("../components/WalkingRecord", async () => {
@@ -60,7 +59,6 @@ vi.mock("../history/loadWalkingRecord", () => ({
 vi.mock("../history/walkingRecordCache", () => ({
   readWalkingRecordCache: mocks.readWalkingRecordCache,
   walkingRecordCacheKey: (period: WalkingRecordPeriod) => period,
-  writeWalkingRecordCache: mocks.writeWalkingRecordCache,
 }));
 
 const staleRecord: WalkingRecord = {
@@ -110,7 +108,6 @@ describe("walking record entrypoint", () => {
         ? { record: staleRecord, fresh: false }
         : null,
     );
-    mocks.writeWalkingRecordCache.mockReset();
   });
 
   it("retries refreshes after navigation and returning to the page", async () => {

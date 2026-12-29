@@ -1081,6 +1081,41 @@ describe("LocalEventStore walking record events", () => {
     });
   });
 
+  it("counts every visit once when a period spans several pages of reads", async () => {
+    const store = createStore();
+    // Three events share each timestamp, so page boundaries fall inside ties.
+    const visits = 900;
+    await store.addEvents(
+      Array.from({ length: visits }, (_, index) => [
+        {
+          ...event(`focus-${index}`, "navigation"),
+          ts: 10_000 * (index + 1),
+          data: { event: "focus" as const },
+        },
+        ...["a", "b"].map((name) => ({
+          ...event(`popstate-${name}-${index}`, "navigation"),
+          ts: 10_000 * (index + 1),
+          data: { event: "popstate" as const },
+        })),
+        {
+          ...event(`blur-${index}`, "navigation"),
+          ts: 10_000 * (index + 1) + 5_000,
+          data: { event: "blur" as const },
+        },
+      ]).flat(),
+    );
+
+    const all = await store.getScreenTime();
+    expect(all.sessions).toHaveLength(visits);
+    expect(all.totalMs).toBe(visits * 5_000);
+    const bounds = { startTs: 10_000, endTs: 10_000 * 600 };
+    const { sessions } = await store.getScreenTime(bounds);
+    expect(sessions).toHaveLength(600);
+    const record = await store.getWalkingRecordEvents(bounds);
+    expect(record.sessions).toEqual(sessions);
+    expect(record.events).toHaveLength(600);
+  });
+
   it("counts a page open across the end of the period once, where it began", async () => {
     const store = createStore();
     const minute = 60_000;
@@ -1422,7 +1457,7 @@ describe("LocalEventStore walking record events", () => {
     ]);
   });
 
-  it("opens one exact cursor range per selected movement session", async () => {
+  it("reads only cursor events of each selected movement session", async () => {
     const store = createStore();
     await store.addEvents([
       {
@@ -1436,7 +1471,7 @@ describe("LocalEventStore walking record events", () => {
         data: { event: "move", x: 0.3, y: 0.4 },
       },
     ]);
-    const openCursor = vi.spyOn(FakeIDBIndex.prototype, "openCursor");
+    const getAll = vi.spyOn(FakeIDBIndex.prototype, "getAll");
 
     try {
       await store.getWalkingRecordMovement([
@@ -1455,16 +1490,22 @@ describe("LocalEventStore walking record events", () => {
       ]);
 
       expect(
-        openCursor.mock.calls.map(([range]) => {
+        getAll.mock.calls.map(([range]) => {
           const keyRange = range as IDBKeyRange;
           return [keyRange.lower, keyRange.upper];
         }),
       ).toEqual([
-        [1_000, 3_000],
-        [1_001_000, 1_003_000],
+        [
+          ["cursor", 1_000],
+          ["cursor", 3_000, []],
+        ],
+        [
+          ["cursor", 1_001_000],
+          ["cursor", 1_003_000, []],
+        ],
       ]);
     } finally {
-      openCursor.mockRestore();
+      getAll.mockRestore();
     }
   });
 
