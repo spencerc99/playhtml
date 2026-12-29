@@ -274,14 +274,22 @@ export default function App() {
   return (
     <div className={styles.page}>
       <div className={styles.trails}>
-        {trailStates.length > 0 && (
-          <InkLiveTrails
-            trailStates={trailStates}
-            showClickRipples
-            onTrailsRemoved={handleTrailsRemoved}
-            settings={ANIMATION_SETTINGS}
-          />
-        )}
+        {/* Trails are on the first screen, so their canvas covers that and not
+            the whole page, which can be too tall for the GPU. The rest is room
+            for lines and rings that reach past the bottom edge. */}
+        <div
+          className={styles.firstScreenTrails}
+          style={{ height: viewportSize.height * 1.2 }}
+        >
+          {trailStates.length > 0 && (
+            <InkLiveTrails
+              trailStates={trailStates}
+              showClickRipples
+              onTrailsRemoved={handleTrailsRemoved}
+              settings={ANIMATION_SETTINGS}
+            />
+          )}
+        </div>
         <RisoTexture />
         {/* People-count and live clock pinned to the bottom of the first
             screen (the portrait area); they scroll away with the page. */}

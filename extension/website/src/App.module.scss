@@ -25,6 +25,11 @@ $font-mono: "Martian Mono", ui-monospace, "SFMono-Regular", Consolas, monospace;
   opacity: 1;
 }
 
+.firstScreenTrails {
+  position: absolute;
+  inset: 0 0 auto;
+}
+
 .content {
   position: relative;
   z-index: 1;

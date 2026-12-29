@@ -342,6 +342,8 @@ export class InkCanvas {
   private cssWidth = 0;
   private cssHeight = 0;
   private pixelRatio = 1;
+  /** The widest and tallest the GPU can draw, in device px. */
+  private readonly maxSize: number;
   private lastFrameKey = "";
   private failed = false;
 
@@ -374,6 +376,7 @@ export class InkCanvas {
     private readonly options: InkCanvasOptions,
   ) {
     this.gpu = createGpu(gl);
+    this.maxSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
     canvas.addEventListener("webglcontextlost", this.handleLost);
     canvas.addEventListener("webglcontextrestored", this.handleRestored);
   }
@@ -392,8 +395,11 @@ export class InkCanvas {
     this.spareSurfaces = [];
   }
 
-  /** Canvas size in CSS px, and device px per CSS px. */
-  resize(cssWidth: number, cssHeight: number, pixelRatio: number): void {
+  /** Canvas size in CSS px, and device px per CSS px. A canvas too big for the
+   * GPU at that ratio is drawn less sharply, as past its limit nothing shows. */
+  resize(cssWidth: number, cssHeight: number, deviceRatio: number): void {
+    const longest = Math.max(1, cssWidth, cssHeight);
+    const pixelRatio = Math.min(deviceRatio, this.maxSize / longest);
     if (
       cssWidth === this.cssWidth &&
       cssHeight === this.cssHeight &&
