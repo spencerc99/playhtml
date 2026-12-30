@@ -144,7 +144,7 @@ describe("InkPlayback", () => {
     expect(ink.strokes.size).toBe(0);
   });
 
-  it("brings trails back where they belong after a resize", () => {
+  it("brings trails back where they belong when all of them move", () => {
     playback.setTrails(trails, PLAYLIST);
     play(0, 40_000);
     const order = [...new Set(firstPoints())].map((points) => points[0].y);
@@ -160,6 +160,63 @@ describe("InkPlayback", () => {
     expect([...new Set(firstPoints())].map((points) => points[0].y)).toEqual(
       order,
     );
+  });
+
+  describe("when the page changes size", () => {
+    const wide = { ...PLAYLIST, page: { width: 1000, height: 800 } };
+    const narrow = { ...PLAYLIST, page: { width: 500, height: 800 } };
+    const halved = (states: TrailState[]) =>
+      states.map((state) => ({
+        ...state,
+        variedPoints: state.variedPoints.map(({ x, y }) => ({ x: x / 2, y })),
+      }));
+    const lefts = () => ink.page().map(({ points }) => points[0].x);
+
+    it("stretches what is there, with the ink of trails long gone", () => {
+      playback.setTrails(trails, wide);
+      play(0, 40_000);
+      const next = [makeTrail(20, "b", 0.5), makeTrail(21, "b")].map(
+        (state, i) => ({ ...state, startOffsetMs: i * 1000 }),
+      );
+      // One batch hands over to the next by way of its last few trails.
+      playback.setTrails([...trails.slice(8), ...next], wide);
+      play(0, 1500);
+      playback.setTrails([...trails.slice(11), ...next], wide);
+      play(0, 15_000);
+      const before = ink.page();
+      const rings = new Map(ink.restedRipples);
+
+      playback.setTrails(halved([...trails.slice(11), ...next]), narrow);
+      play(0, 0);
+      expect(ink.cleared).toBe(1);
+      const after = ink.page().slice(0, before.length);
+      expect(after.map(({ points, at }) => [points[0].x, at])).toEqual(
+        before.map(({ points, at }) => [points[0].x / 2, at]),
+      );
+      expect(ink.restedRipples).toEqual(rings);
+    });
+
+    it("draws trails along their new points from then on", () => {
+      playback.setTrails(trails, wide);
+      play(0, 40_000);
+      const moved = halved(trails);
+      expect(playback.setTrails(moved, narrow)).toBe(false);
+      play(0, 40_000);
+      expect(firstPoints().at(-1)).toBe(moved[11].variedPoints);
+      const strokes = ink.strokes.size;
+      play(0, 40_000, true);
+      expect(ink.strokes.size).toBe(strokes);
+    });
+
+    it("ignores the page having no size while it is hidden", () => {
+      playback.setTrails(trails, wide);
+      play(0, 40_000);
+      const before = lefts();
+      playback.setTrails(trails, { ...wide, page: { width: 0, height: 0 } });
+      playback.setTrails(halved(trails), narrow);
+      play(0, 0);
+      expect(lefts().slice(0, before.length)).toEqual(before.map((x) => x / 2));
+    });
   });
 
   it("puts every trail on the page at once when asked, stacked by time", () => {

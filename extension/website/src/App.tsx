@@ -281,14 +281,13 @@ export default function App() {
           className={styles.firstScreenTrails}
           style={{ height: viewportSize.height * 1.2 }}
         >
-          {trailStates.length > 0 && (
-            <InkLiveTrails
-              trailStates={trailStates}
-              showClickRipples
-              onTrailsRemoved={handleTrailsRemoved}
-              settings={ANIMATION_SETTINGS}
-            />
-          )}
+          {/* Stays even when nobody is moving: the trails on it would go too. */}
+          <InkLiveTrails
+            trailStates={trailStates}
+            showClickRipples
+            onTrailsRemoved={handleTrailsRemoved}
+            settings={ANIMATION_SETTINGS}
+          />
         </div>
         <RisoTexture />
         {/* People-count and live clock pinned to the bottom of the first

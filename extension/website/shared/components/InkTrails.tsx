@@ -21,6 +21,9 @@ export interface InkTrailsProps extends AnimatedTrailsProps, InkProps {
   /** Share of the trails on the page from the start, as if the loop had already
    * played: 1 for every trail. The loop plays over them. */
   startDrawn?: number;
+  /** Size of the page the trails were laid out on, if they stretch with it. The
+   * ink already there then stretches along when it changes. */
+  pageSize?: { width: number; height: number };
 }
 
 export const InkTrails: React.FC<InkTrailsProps> = memo((props) => {
@@ -31,6 +34,7 @@ export const InkTrails: React.FC<InkTrailsProps> = memo((props) => {
       getView: _view,
       allowSoftware: _allow,
       startDrawn: _drawn,
+      pageSize: _page,
       fade: _fade,
       stageColors: _stages,
       ...rest
@@ -88,6 +92,7 @@ function GpuTrails(props: InkTrailsProps & { onUnavailable: () => void }) {
     const startAtMs = playback.position;
     const carriesOn = playback.setTrails(trailStates, {
       loopMs: timeRange.duration,
+      page: latest.current.pageSize,
     });
     if (trailStates.length === 0) {
       inkRef.current.render({ view: viewRef.current }, performance.now());

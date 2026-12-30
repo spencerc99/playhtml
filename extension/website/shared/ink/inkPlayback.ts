@@ -34,6 +34,8 @@ export interface InkPlaybackSettings extends RippleSettings {
 
 export interface InkPlaylist {
   loopMs: number;
+  /** Size of the page the trails were laid out on, if they stretch with it. */
+  page?: { width: number; height: number };
 }
 
 /** A trail drawing right now. */
@@ -148,6 +150,10 @@ export class InkPlayback {
   private showClicks = true;
   /** Nothing has been drawn since the page was cleared. */
   private bare = true;
+  private page: InkPlaylist["page"];
+  /** Strokes that were stretched with the page. New points no longer fit them
+   * exactly, so their trails get another stroke when next drawn. */
+  private readonly stretched = new Set<number>();
 
   constructor(
     private readonly ink: InkCanvas,
@@ -169,8 +175,12 @@ export class InkPlayback {
    * whether the loop plays on from where it is, which it does when nothing
    * changed but trails added further along; otherwise it starts from the top.
    */
-  setTrails(trails: readonly TrailState[], { loopMs }: InkPlaylist): boolean {
+  setTrails(
+    trails: readonly TrailState[],
+    { loopMs, page }: InkPlaylist,
+  ): boolean {
     const previous = this.trails;
+    const resized = this.stretchTo(page);
     // A batch can bring back a trail the last one left finished on the page.
     // The finished one comes first in the list, and it is the one that matches.
     const nextIndex = new Map<string, number>();
@@ -193,7 +203,7 @@ export class InkPlayback {
       if (!next) return false;
       const isSame =
         before.trail.color === next.trail.color &&
-        samePoints(before.variedPoints, next.variedPoints);
+        (resized || samePoints(before.variedPoints, next.variedPoints));
       if (isSame) surviving++;
       else moved++;
       if (
@@ -205,6 +215,7 @@ export class InkPlayback {
       return isSame;
     });
     const carryOn =
+      !resized &&
       previous.length > 0 &&
       surviving === previous.length &&
       rescheduled === 0 &&
@@ -213,10 +224,10 @@ export class InkPlayback {
         ({ startOffsetMs }, index) =>
           known.has(index) || startOffsetMs > this.loopedMs,
       );
-    // A resize moves every trail, and a different dataset shares none: start
-    // the page over, bringing back at once whatever was already drawn. When
-    // some carry over, the loop moved on to its next trails and the ink of the
-    // ones that left stays.
+    // Other settings can move every trail, and a different dataset shares none:
+    // start the page over, bringing back at once whatever was already drawn.
+    // When some carry over, the loop moved on to its next trails and the ink of
+    // the ones that left stays.
     const startOver = moved >= surviving;
 
     const { now, passStart } = this.ledger;
@@ -229,6 +240,7 @@ export class InkPlayback {
 
     if (startOver) {
       this.ink.removeAllStrokes();
+      this.stretched.clear();
       this.ink.clearRipples();
       this.past.clear();
       this.arriving.clear();
@@ -259,6 +271,7 @@ export class InkPlayback {
       }
       if (!startOver && this.slots[before] >= 0) {
         this.ink.removeStroke(this.slots[before]);
+        this.stretched.delete(this.slots[before]);
       }
       if (this.ledger.isLaid(before)) redone.push(index);
     });
@@ -378,6 +391,7 @@ export class InkPlayback {
     const isMissed = new Set(missed.map(({ index }) => index));
     for (const index of started) {
       this.arriving.drop((trail) => trail.index === index);
+      if (this.stretched.delete(this.slots[index])) this.slots[index] = -1;
       if (!isMissed.has(index)) this.ink.beginStroke(this.slotFor(index));
     }
     this.past.add(
@@ -417,6 +431,22 @@ export class InkPlayback {
   }
 
   // --- Internals -------------------------------------------------------------
+
+  /** Stretches everything on the page to a new page size, also the ink of
+   * trails that have left the data. Returns whether the size changed. */
+  private stretchTo(page: InkPlaylist["page"]): boolean {
+    // A hidden page has no size.
+    if (!page || page.width <= 0 || page.height <= 0) return false;
+    const before = this.page;
+    this.page = page;
+    if (!before) return false;
+    if (before.width === page.width && before.height === page.height) {
+      return false;
+    }
+    this.ink.stretch(page.width / before.width, page.height / before.height);
+    for (const slot of this.slots) if (slot >= 0) this.stretched.add(slot);
+    return true;
+  }
 
   private slotFor(index: number): number {
     const slot = this.slots[index];

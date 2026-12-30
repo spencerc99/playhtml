@@ -69,6 +69,14 @@ export class FakeInk {
     this.strokes.delete(slot);
     this.timeline.removeStroke(slot);
   }
+  stretch(scaleX: number, scaleY: number) {
+    for (const [slot, points] of this.strokes) {
+      this.strokes.set(
+        slot,
+        points.map(({ x, y }) => ({ x: x * scaleX, y: y * scaleY })),
+      );
+    }
+  }
   removeAllStrokes() {
     this.strokes.clear();
     this.timeline.clear();

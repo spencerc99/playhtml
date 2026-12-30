@@ -2052,6 +2052,7 @@ export const MovementCanvas: React.FC<MovementCanvasProps> = ({
                 cinematic={cinematicConfig}
                 cinematicNextSignal={cinematicNextSignal}
                 trailStates={renderedArchiveFallbackTrailStates}
+                pageSize={viewportSize}
                 getInstallationElapsedMs={getArchiveFallbackFrameMs}
                 timeRange={archiveFallbackTimeRange}
                 showClickRipples={!showClicks}
@@ -2082,6 +2083,7 @@ export const MovementCanvas: React.FC<MovementCanvasProps> = ({
             <InkTrails
               key={`trails-${filtersKey((settings.filters as FilterChip[] | undefined) ?? [])}`}
               trailStates={renderedTrailStates}
+              pageSize={viewportSize}
               startDrawn={startDrawn}
               timeRange={timeRange}
               showClickRipples={!showClicks}
