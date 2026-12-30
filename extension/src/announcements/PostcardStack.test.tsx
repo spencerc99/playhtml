@@ -66,7 +66,9 @@ describe("PostcardStack", () => {
     setupStorage();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    // The stack may still be recording views; let it finish before storage goes.
+    await new Promise((resolve) => setTimeout(resolve, 0));
     vi.restoreAllMocks();
   });
 

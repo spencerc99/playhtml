@@ -164,6 +164,25 @@ describe("announcement-storage", () => {
     expect(await getState("a")).toBe("dismissed");
   });
 
+  it("counts two views recorded at the same moment", async () => {
+    const queues = new Map<string, Promise<unknown>>();
+    vi.stubGlobal("navigator", {
+      locks: {
+        request: (name: string, run: () => Promise<unknown>) => {
+          const next = (queues.get(name) ?? Promise.resolve()).then(run);
+          queues.set(name, next);
+          return next;
+        },
+      },
+    });
+    try {
+      await Promise.all([recordPostcardView("a"), recordPostcardView("a")]);
+      expect(await getPostcardViews("a")).toBe(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("getPostcardViews rejects a malformed stored count", async () => {
     data["announcement_views_a"] = "two";
     await expect(getPostcardViews("a")).rejects.toThrow(/not a non-negative/);

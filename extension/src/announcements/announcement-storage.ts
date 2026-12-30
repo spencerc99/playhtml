@@ -64,11 +64,18 @@ export async function getPostcardViews(id: string): Promise<number> {
 
 // Counts one open that showed this postcard. Reaching the limit
 // dismisses it, so it never comes back in the popup or as a page toast.
+// The lock is shared by every extension page, so two tabs showing it at the
+// same moment count as two views.
 export async function recordPostcardView(id: string): Promise<number> {
-  const views = (await getPostcardViews(id)) + 1;
-  await browser.storage.local.set({ [viewsKey(id)]: views });
-  if (views >= POSTCARD_VIEW_LIMIT) await setState(id, "dismissed");
-  return views;
+  const count = async () => {
+    const views = (await getPostcardViews(id)) + 1;
+    await browser.storage.local.set({ [viewsKey(id)]: views });
+    if (views >= POSTCARD_VIEW_LIMIT) await setState(id, "dismissed");
+    return views;
+  };
+  // Browsers without Web Locks can still miss one of two simultaneous views.
+  if (!navigator.locks) return count();
+  return navigator.locks.request(viewsKey(id), count);
 }
 
 function urlMatches(a: Announcement, url: string): boolean {
