@@ -10,7 +10,13 @@ import {
   type ScrapItem,
 } from "@movement/components/ScrapCollage";
 import { groupScrapEncounters } from "@movement/utils/scrapPhotoGroups";
-import { getState, recordPostcardView, setState } from "./announcement-storage";
+import {
+  getPostcardViews,
+  getState,
+  POSTCARD_VIEW_LIMIT,
+  recordPostcardView,
+  setState,
+} from "./announcement-storage";
 import { scrapsAvailable } from "../scraps-availability";
 import {
   toScrapItem,
@@ -195,11 +201,17 @@ export function ScrapsLaunchCard({
         scrapsAvailable(),
         getState(SCRAPS_LAUNCH_CARD_ID),
       ]);
+      // A notice this page has shown outlasts the view limit, but not a
+      // dismissal made by hand in another tab before the limit was reached.
+      const retiredByViews =
+        seenState === "dismissed" &&
+        noticeOnThisPage === "counted" &&
+        (await getPostcardViews(SCRAPS_LAUNCH_CARD_ID)) >= POSTCARD_VIEW_LIMIT;
       if (cancelled) return;
       setAvailable(featureOn);
       setTextDismissed(
         noticeOnThisPage === "dismissed" ||
-          (seenState === "dismissed" && noticeOnThisPage !== "counted"),
+          (seenState === "dismissed" && !retiredByViews),
       );
       if (!featureOn) return;
 

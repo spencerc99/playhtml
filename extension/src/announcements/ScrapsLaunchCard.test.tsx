@@ -398,6 +398,15 @@ describe("ScrapsLaunchCard notice views", () => {
     page.close();
   });
 
+  it("honors a dismissal made in another tab when the period changes", async () => {
+    const page = await openPage();
+    await page.scrollToNotice();
+    stored[SEEN_KEY] = "dismissed";
+    await page.remount();
+    expect(page.noticeShown()).toBe(false);
+    page.close();
+  });
+
   it("does not count a page open where the notice stayed off screen", async () => {
     const page = await openPage();
     expect(page.noticeShown()).toBe(true);
