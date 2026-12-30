@@ -57,6 +57,11 @@ export interface CollageData {
    * since rooms from before the gather have no value; clients use it to
    * stagger the glide so the collage assembles piece by piece. */
   arrangedAt?: number;
+  /** The collage's title, size and paper. All optional: a room from before
+   * they could be changed has none, and shows the table as it always was. */
+  title?: string;
+  size?: string;
+  paper?: { color: string; grain: boolean };
 }
 
 /** Smallest and largest width a scrap can be resized to. */
@@ -138,11 +143,14 @@ export function sourceDomain(piece: Pick<Piece, "pageUrl" | "src">): string {
  * Converts a snapshot of cursor positions (viewport pixels, keyed by player)
  * into template points relative to the table. Cursors outside the table and
  * the excluded player (the admin pressing the capture button) are skipped.
+ * `scale` is how much of the table's own frame the shown one covers each way,
+ * so the shape is stored against the same frame as the pieces.
  */
 export function templatePointsFromCursors(
   cursors: Array<{ key: string; x: number; y: number; color: string }>,
   tableRect: { left: number; top: number; width: number; height: number },
   excludeKey: string | undefined,
+  scale: { x: number; y: number } = { x: 1, y: 1 },
 ): TemplatePoints {
   const points: TemplatePoints = {};
   if (tableRect.width <= 0 || tableRect.height <= 0) return points;
@@ -151,7 +159,7 @@ export function templatePointsFromCursors(
     const x = (cursor.x - tableRect.left) / tableRect.width;
     const y = (cursor.y - tableRect.top) / tableRect.height;
     if (x < 0 || x > 1 || y < 0 || y > 1) continue;
-    points[cursor.key] = { x, y, color: cursor.color };
+    points[cursor.key] = { x: x * scale.x, y: y * scale.y, color: cursor.color };
   }
   return points;
 }

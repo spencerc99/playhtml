@@ -6,9 +6,9 @@ import React from "react";
 /** The mat around the frame, in screen pixels, and the band under it that carries the caption. */
 export const MAT = 26;
 export const MAT_CAPTION = 44;
-/** On a phone every pixel goes to the collage, so the mat is narrower. */
-export const PHONE_MAT = 12;
-export const PHONE_MAT_CAPTION = 32;
+/** A slimmer mat, for a phone or a shared table, where the collage needs the room. */
+export const SLIM_MAT = 12;
+export const SLIM_MAT_CAPTION = 32;
 
 /** A date as the mat's caption writes it: "oct 11, 2026". */
 export function madeOn(timestamp: number): string {

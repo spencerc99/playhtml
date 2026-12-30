@@ -34,6 +34,8 @@ import {
   tablePiece,
   type PiecePatch,
 } from "./studioBridge";
+import { TABLE_SIZES, paperOf, sizeOf } from "./tableSheet";
+import { useSettled } from "./useSettled";
 import "./collage.scss";
 
 interface Props {
@@ -74,6 +76,23 @@ export function CollageTable({ data, setData, peers, setMyDraft }: Props) {
   const templatePoints = Object.values(data?.templatePoints ?? {});
   const scraps = useSessionScraps();
   const [notice, setNotice] = React.useState<string | null>(null);
+
+  // The title, size and paper belong to everyone at the table.
+  const size = sizeOf(data);
+  const [title, setTitle] = useSettled(data?.title ?? "", (next) =>
+    setData((draft) => {
+      draft.title = next;
+    }),
+  );
+  const [paper, setPaper] = useSettled(paperOf(data), (next) =>
+    setData((draft) => {
+      draft.paper = { ...next };
+    }),
+  );
+  const setSize = (next: string) =>
+    setData((draft) => {
+      draft.size = next;
+    });
 
   // Other people's drags show as they happen, laid over what is stored.
   const drafts = remoteDrafts(peers, stored);
@@ -183,7 +202,10 @@ export function CollageTable({ data, setData, peers, setMyDraft }: Props) {
         : [],
     );
     // The admin's own cursor is on this button, not in the shape.
-    const points = templatePointsFromCursors(cursors, frame.getBoundingClientRect(), pid);
+    const points = templatePointsFromCursors(cursors, frame.getBoundingClientRect(), pid, {
+      x: size.width / TABLE_FRAME.width,
+      y: size.height / TABLE_FRAME.height,
+    });
     if (Object.keys(points).length === 0) {
       flash("no cursors on the table to capture");
       return;
@@ -219,8 +241,8 @@ export function CollageTable({ data, setData, peers, setMyDraft }: Props) {
       {outline.length >= 2 && (
         <svg
           className="collage-template"
-          width={TABLE_FRAME.width}
-          height={TABLE_FRAME.height}
+          width={size.width}
+          height={size.height}
           aria-hidden="true"
         >
           {outline.length >= 3 ? (
@@ -267,7 +289,16 @@ export function CollageTable({ data, setData, peers, setMyDraft }: Props) {
   );
 
   const shared: SharedCollage = {
-    frame: TABLE_FRAME,
+    frame: size,
+    sheet: {
+      title,
+      onTitle: setTitle,
+      sizes: TABLE_SIZES,
+      size: size.name,
+      onSize: setSize,
+      paper,
+      onPaper: setPaper,
+    },
     pieces,
     onChange,
     onDraft,
@@ -277,8 +308,7 @@ export function CollageTable({ data, setData, peers, setMyDraft }: Props) {
     toolbar,
     caption: (
       <span className="collage-studio__label">
-        {pieces.length} scrap{pieces.length === 1 ? "" : "s"} on the table · point at one or hold i to see who added
-        each
+        {pieces.length} scrap{pieces.length === 1 ? "" : "s"} · hold i to see who added each
       </span>
     ),
   };

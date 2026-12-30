@@ -50,6 +50,8 @@ interface ScrapTrayProps {
   items: readonly ScrapItem[];
   dock: TrayDock;
   width: number;
+  /** The width a double click on the grip goes back to. */
+  defaultWidth?: number;
   collapsed: boolean;
   onWidth: (width: number) => void;
   onCollapsed: (collapsed: boolean) => void;
@@ -73,6 +75,7 @@ export function ScrapTray({
   items,
   dock,
   width,
+  defaultWidth = defaultDrawerWidth(),
   collapsed,
   onWidth,
   onCollapsed,
@@ -427,7 +430,7 @@ export function ScrapTray({
         onPointerCancel={() => {
           resizingRef.current = false;
         }}
-        onDoubleClick={() => onWidth(defaultDrawerWidth())}
+        onDoubleClick={() => onWidth(defaultWidth)}
       />
       )}
     </aside>

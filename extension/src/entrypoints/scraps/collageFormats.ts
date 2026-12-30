@@ -7,12 +7,15 @@ export type CollageFormatName =
   | "square"
   | "wide";
 
-export interface CollageFormat {
-  name: CollageFormatName;
+/** A size a collage can be made at: a name, how it reads, and its true size. */
+export interface CollageSize<Name extends string = string> {
+  name: Name;
   label: string;
   width: number;
   height: number;
 }
+
+export type CollageFormat = CollageSize<CollageFormatName>;
 
 export const COLLAGE_FORMATS: Record<CollageFormatName, CollageFormat> = {
   postcard: {
@@ -36,6 +39,10 @@ export const DEFAULT_FORMAT: CollageFormatName = "postcard";
 export const FORMAT_NAMES = Object.keys(
   COLLAGE_FORMATS,
 ) as CollageFormatName[];
+
+/** The sizes on offer for a collage, in the order they are listed. */
+export const FORMAT_SIZES: readonly CollageFormat[] =
+  Object.values(COLLAGE_FORMATS);
 
 export function isCollageFormatName(
   value: unknown,

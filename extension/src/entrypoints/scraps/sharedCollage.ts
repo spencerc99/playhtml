@@ -3,6 +3,7 @@
 
 import type { ReactNode } from "react";
 import type { ArrangementHistory, Arrangement } from "./arrangementHistory";
+import type { CollagePaper, CollageSize } from "./collageFormats";
 import type { CollagePiece } from "./collageRecord";
 
 /** Who put a piece down, in the color their cursor carries. */
@@ -24,6 +25,21 @@ export interface PiecesChange {
 }
 
 /**
+ * The title, size and paper of a shared collage. They belong to everyone on
+ * it, so the host holds them and hands back each change.
+ */
+export interface SharedSheet {
+  title: string;
+  onTitle: (title: string) => void;
+  /** The sizes on offer. `frame` is the chosen one's width and height. */
+  sizes: readonly CollageSize[];
+  size: string;
+  onSize: (name: string) => void;
+  paper: CollagePaper;
+  onPaper: (paper: CollagePaper) => void;
+}
+
+/**
  * Hands the studio a collage that lives somewhere shared instead of in this
  * browser's own store. The studio edits it as usual, then reports each settled
  * edit instead of saving, and takes in everyone else's edits as they arrive.
@@ -31,6 +47,11 @@ export interface PiecesChange {
 export interface SharedCollage {
   /** The frame everyone lays pieces out in, in frame units. */
   frame: { width: number; height: number };
+  /**
+   * Its title, size and paper. Without it the studio shows neither the title
+   * nor the size and paper controls.
+   */
+  sheet?: SharedSheet;
   /** The pieces as they stand for everyone, including others' edits in progress. */
   pieces: readonly CollagePiece[];
   /** Called once an edit settles, with only what this person changed. */
@@ -51,7 +72,7 @@ export interface SharedCollage {
   overlay?: ReactNode;
   /** Extra controls for the bar along the bottom. */
   toolbar?: ReactNode;
-  /** Shown on the mat under the frame in place of the collage's title. */
+  /** Shown on the mat under the frame, across from the collage's title. */
   caption?: ReactNode;
 }
 

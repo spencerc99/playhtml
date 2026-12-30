@@ -82,11 +82,15 @@ import {
 import {
   DEFAULT_FORMAT,
   DEFAULT_PAPER,
+  FORMAT_SIZES,
   formatOf,
+  isCollageFormatName,
   type CollageFormatName,
   type CollagePaper,
 } from "./collageFormats";
 import {
+  DRAWER_SHARED_COLUMNS,
+  defaultDrawerWidth,
   readDrawerPreference,
   writeDrawerPreference,
   type DrawerPreference,
@@ -136,8 +140,8 @@ import {
   CollageMat,
   MAT,
   MAT_CAPTION,
-  PHONE_MAT,
-  PHONE_MAT_CAPTION,
+  SLIM_MAT,
+  SLIM_MAT_CAPTION,
   madeOn,
 } from "./CollageMat";
 import {
@@ -502,8 +506,8 @@ interface CollageStudioProps {
   /**
    * A collage other people edit at the same time. The studio then reports
    * each settled edit instead of saving, takes in everyone else's edits, and
-   * leaves out what belongs to a saved collage: title, format, saving and
-   * leaving.
+   * leaves out what belongs to a saved collage: saving, sharing a link and
+   * leaving. Its title, size and paper come from the host when it holds them.
    */
   shared?: SharedCollage;
 }
@@ -575,17 +579,25 @@ export function CollageStudio({
   );
   const pieces = history.present;
   const dark = useDarkMode();
-  const [title, setTitle] = useState(editing?.title ?? "");
+  /** A shared collage's title, size and paper, which belong to everyone on it. */
+  const sharedSheet = shared?.sheet;
+  const [ownTitle, setOwnTitle] = useState(editing?.title ?? "");
+  const title = sharedSheet?.title ?? ownTitle;
+  const setTitle = sharedSheet?.onTitle ?? setOwnTitle;
   /** The pieces in hand, which is studio state only and never stored. */
   const [heldSelection, setSelection] = useState<Selection>(EMPTY_SELECTION);
   const [confirmingLeave, setConfirmingLeave] = useState(false);
 
-  const [format, setFormat] = useState<CollageFormatName>(
+  const [ownFormat, setFormat] = useState<CollageFormatName>(
     editing?.format ?? DEFAULT_FORMAT,
   );
-  const [paper, setPaper] = useState<CollagePaper>(
+  const sharedSize = sharedSheet?.size;
+  const format = isCollageFormatName(sharedSize) ? sharedSize : ownFormat;
+  const [ownPaper, setOwnPaper] = useState<CollagePaper>(
     editing?.paper ?? DEFAULT_PAPER,
   );
+  const paper = sharedSheet?.paper ?? ownPaper;
+  const setPaper = sharedSheet?.onPaper ?? setOwnPaper;
   // A collage stored before the back could list titles has always shown pieces.
   const [backShows, setBackShows] = useState<BackShows>(
     editing?.backShows ?? "pieces",
@@ -605,7 +617,10 @@ export function CollageStudio({
         : formatOf(format),
     [format, sharedWidth, sharedHeight],
   );
-  const [drawer, setDrawer] = useState(() => readDrawerPreference());
+  const drawerWidth = defaultDrawerWidth(
+    shared ? DRAWER_SHARED_COLUMNS : undefined,
+  );
+  const [drawer, setDrawer] = useState(() => readDrawerPreference(drawerWidth));
   const phone = usePhoneLayout();
   /**
    * On a phone the drawer can be raised into a sheet for a long look through
@@ -616,8 +631,9 @@ export function CollageStudio({
   const sheet = phone && raised && !drawer.collapsed;
   /** Exports waiting on a phone for a tap to save each one. */
   const [readyFiles, setReadyFiles] = useState<ReadyFile[] | null>(null);
-  const mat = sheet ? 0 : phone ? PHONE_MAT : MAT;
-  const matCaption = sheet ? 0 : phone ? PHONE_MAT_CAPTION : MAT_CAPTION;
+  const slim = phone || shared !== undefined;
+  const mat = sheet ? 0 : slim ? SLIM_MAT : MAT;
+  const matCaption = sheet ? 0 : slim ? SLIM_MAT_CAPTION : MAT_CAPTION;
   const topBand = sheet ? STAGE_PADDING : STAGE_TOP_BAND;
   /**
    * The one session the studio is in: a crop, a cutout, a modal rotate or
@@ -1184,7 +1200,7 @@ export function CollageStudio({
         sound("paper");
       }
     },
-    [sound],
+    [setPaper, sound],
   );
 
   useLayoutEffect(() => {
@@ -2952,6 +2968,8 @@ export function CollageStudio({
   return (
     <div
       className={`collage-studio${phone ? " collage-studio--phone" : ""}${
+        slim ? " collage-studio--slim" : ""
+      }${
         phone && !drawer.collapsed ? " collage-studio--picking" : ""
       }${sheet ? " collage-studio--sheet" : ""}`}
     >
@@ -2961,6 +2979,7 @@ export function CollageStudio({
           items={scraps}
           dock={phone ? "bottom" : "side"}
           width={drawer.width}
+          defaultWidth={drawerWidth}
           collapsed={drawer.collapsed}
           onWidth={(width) => updateDrawer({ width })}
           onCollapsed={(collapsed) => {
@@ -3035,7 +3054,7 @@ export function CollageStudio({
                     ? "turned over · tap front / back to turn back"
                     : "turned over · T or esc to turn back"}
                 </span>
-              ) : shared ? (
+              ) : shared && !sharedSheet ? (
                 shared.caption ?? (
                   <span className="collage-studio__label">
                     {pieces.length} piece{pieces.length === 1 ? "" : "s"}
@@ -3051,10 +3070,12 @@ export function CollageStudio({
                     aria-label="Collage title"
                   />
                   <span className="collage-bar__spacer" />
-                  <span className="collage-studio__label">
-                    {pieces.length} piece{pieces.length === 1 ? "" : "s"} · made{" "}
-                    {madeOn(createdAtRef.current)}
-                  </span>
+                  {shared?.caption ?? (
+                    <span className="collage-studio__label">
+                      {pieces.length} piece{pieces.length === 1 ? "" : "s"} ·
+                      made {madeOn(createdAtRef.current)}
+                    </span>
+                  )}
                 </>
               )
             }
@@ -3489,10 +3510,20 @@ export function CollageStudio({
         )}
 
         <div className="collage-bar">
-          {shared ? (
-            shared.toolbar
-          ) : (
+          {sharedSheet ? (
             <FormatControl
+              sizes={sharedSheet.sizes}
+              format={sharedSheet.size}
+              paper={paper}
+              zoom={scale}
+              pieceCount={pieces.length}
+              forEveryone
+              onFormat={sharedSheet.onSize}
+              onPaper={changePaper}
+            />
+          ) : shared ? null : (
+            <FormatControl
+              sizes={FORMAT_SIZES}
               format={format}
               paper={paper}
               zoom={scale}
@@ -3501,6 +3532,7 @@ export function CollageStudio({
               onPaper={changePaper}
             />
           )}
+          {shared?.toolbar}
           <span className="collage-bar__spacer" />
           {standing.text && !shared && (
             <p
