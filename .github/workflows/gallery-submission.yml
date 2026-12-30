@@ -1,0 +1,121 @@
+name: Gallery submission
+
+# The form on playhtml.fun/gallery opens an issue titled "Gallery: <link>".
+# This turns that issue into a draft PR with the site's entry and a
+# screenshot. Merging the PR puts the site up and closes the issue. To retry,
+# close the PR, delete its branch, and run this by hand with the issue number.
+
+on:
+  issues:
+    types: [opened]
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: Issue number of the submission
+        required: true
+        type: number
+
+concurrency:
+  group: gallery-submission-${{ github.event.issue.number || inputs.issue }}
+
+permissions: {}
+
+env:
+  ISSUE: ${{ github.event.issue.number || inputs.issue }}
+
+jobs:
+  # Opens a stranger's site in a browser, so this job can't write anything.
+  capture:
+    if: "github.event_name == 'workflow_dispatch' || startsWith(github.event.issue.title, 'Gallery: ')"
+    # Playwright 1.59 can't install Chromium deps on ubuntu-latest (26.04) yet.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.13
+
+      - name: Read the issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p submission
+          gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE" \
+            --jq '{number, title, body, created_at}' > submission/issue.json
+
+      - name: Install Playwright
+        run: |
+          bun install --frozen-lockfile
+          bunx playwright install --with-deps chromium
+
+      # A site that won't load still gets a PR, just without a screenshot.
+      - name: Capture the site
+        continue-on-error: true
+        run: node scripts/gallery-submission.mjs capture submission/issue.json submission
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: submission
+          path: submission
+          retention-days: 7
+
+  open-pr:
+    needs: capture
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: read
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      BRANCH: cd/gallery-${{ github.event.issue.number || inputs.issue }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: submission
+          path: ${{ runner.temp }}/submission
+
+      - name: Write the gallery entry
+        id: entry
+        run: node scripts/gallery-submission.mjs write "$RUNNER_TEMP/submission/issue.json" "$RUNNER_TEMP/submission"
+
+      # The push fails if the branch exists, so edits made on it are safe.
+      - name: Open a draft PR
+        env:
+          SLUG: ${{ steps.entry.outputs.slug }}
+          HOSTNAME_ADDED: ${{ steps.entry.outputs.hostname }}
+          HAS_SCREENSHOT: ${{ steps.entry.outputs.screenshot }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add apps/docs/src/components/examples/submittedSites
+          git commit -m "gallery: add $HOSTNAME_ADDED"
+          git push origin "$BRANCH"
+          IMAGE=""
+          if [ "$HAS_SCREENSHOT" = "true" ]; then
+            IMAGE="https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$(git rev-parse HEAD)/apps/docs/src/components/examples/submittedSites/$SLUG.jpg"
+          fi
+          node scripts/gallery-submission.mjs body "$RUNNER_TEMP/submission/issue.json" "$SLUG" "$IMAGE" > "$RUNNER_TEMP/body.md"
+          gh pr create --draft --head "$BRANCH" --base main \
+            --title "gallery: add $HOSTNAME_ADDED" --body-file "$RUNNER_TEMP/body.md"
