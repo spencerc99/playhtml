@@ -44,6 +44,7 @@ import {
   COLLAGE_SHEET_STYLES,
   PIECE_MATERIAL_STYLES,
 } from "@extension/entrypoints/scraps/collageSheetStyles";
+import { inertWhen } from "@extension/entrypoints/scraps/inertWhen";
 import { ProvenancePeek } from "@extension/entrypoints/scraps/ProvenancePeek";
 import { COLLAGE_PEEK_STYLES } from "@extension/entrypoints/scraps/collageStudioStyles";
 import {
@@ -656,7 +657,7 @@ function Viewer({ collage, id }: { collage: PublishedCollage; id: string }) {
               <div
                 className="collage-frame published-collage__frame"
                 data-testid="published-collage-frame"
-                inert={over}
+                ref={inertWhen(over)}
                 aria-label={`The front of ${title}`}
                 style={{
                   width: frame.width,
