@@ -153,6 +153,8 @@ export function ExampleCatalogue({ examples }: ExampleCatalogueProps) {
         }
       } catch {
         if (!abortController.signal.aborted) {
+          // Sites kept in the repo still show without Are.na.
+          setSites(loadGallerySites(null));
           setSitesState("failed");
         }
       }
@@ -174,7 +176,7 @@ export function ExampleCatalogue({ examples }: ExampleCatalogueProps) {
       className={`${styles.catalogue} not-content`}
       aria-label="Examples catalogue"
     >
-      {sitesState === "loaded" && newestSites.length > 0 && (
+      {sitesState !== "loading" && newestSites.length > 0 && (
         <section className={styles.ribbon} aria-labelledby="sites-heading">
           <div className={styles.groupHeader}>
             <h2 id="sites-heading" className={styles.groupTitle}>

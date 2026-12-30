@@ -12,6 +12,7 @@ import { existsSync } from "node:fs";
 import { isIP } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { startPublicOnlyProxy } from "./public-only-proxy.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const SITES_DIR = "apps/docs/src/components/examples/submittedSites";
@@ -128,14 +129,22 @@ export function prBody({ issueNumber, slug, entry, imageUrl }) {
   ].join("\n");
 }
 
+// Everything the page loads goes through the proxy, redirects included. If any
+// of it aimed at a private address, nothing is kept from the visit.
 async function capture(issuePath, outDir) {
   const { href } = parseSubmission(JSON.parse(await readFile(issuePath)));
   const { chromium } = await import("playwright");
   await mkdir(outDir, { recursive: true });
-  const browser = await chromium.launch({
-    executablePath: process.env.CHROMIUM_PATH || undefined,
-  });
+  const proxy = await startPublicOnlyProxy();
+  let browser;
   try {
+    browser = await chromium.launch({
+      executablePath: process.env.CHROMIUM_PATH || undefined,
+      // Chromium skips the proxy for loopback addresses unless told not to.
+      proxy: { server: proxy.url, bypass: "<-loopback>" },
+      // WebRTC is the one thing that would go around it.
+      args: ["--force-webrtc-ip-handling-policy=disable_non_proxied_udp"],
+    });
     const page = await browser.newPage({ viewport: VIEWPORT });
     // Sites that hold a connection open never go idle, so wait a fixed time.
     await page.goto(href, { waitUntil: "load", timeout: 45_000 });
@@ -147,14 +156,15 @@ async function capture(issuePath, outDir) {
         document.querySelector('meta[property="og:description"]')?.content ||
         "",
     }));
-    await page.screenshot({
-      path: join(outDir, "screenshot.jpg"),
-      type: "jpeg",
-      quality: 80,
-    });
+    const screenshot = await page.screenshot({ type: "jpeg", quality: 80 });
+    if (proxy.blocked.length > 0) {
+      throw new Error("The site tried to reach a private address.");
+    }
+    await writeFile(join(outDir, "screenshot.jpg"), screenshot);
     await writeFile(join(outDir, "page.json"), JSON.stringify(details));
   } finally {
-    await browser.close();
+    await browser?.close();
+    proxy.close();
   }
 }
 
