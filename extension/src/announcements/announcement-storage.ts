@@ -1,4 +1,4 @@
-// ABOUTME: Per-announcement seen-state and popup view counts in browser.storage.local.
+// ABOUTME: Per-announcement seen-state and view counts in browser.storage.local.
 // ABOUTME: Forward-only state machine: undefined → "toast-shown" → "dismissed".
 
 import browser from "webextension-polyfill";
@@ -11,7 +11,8 @@ const KEY_PREFIX = "announcement_seen_";
 const VIEWS_KEY_PREFIX = "announcement_views_";
 const INSTALL_TS_KEY = "announcement_install_ts";
 
-// A popup postcard retires itself after this many popup opens that showed it.
+// A popup postcard or the history page's scraps notice retires itself after
+// this many opens that showed it.
 export const POSTCARD_VIEW_LIMIT = 3;
 
 function key(id: string): string {
@@ -45,7 +46,7 @@ export async function setState(
   await browser.storage.local.set({ [key(id)]: next });
 }
 
-// Absent means the postcard has never been shown in the popup.
+// Absent means the postcard has never been shown.
 export async function getPostcardViews(id: string): Promise<number> {
   const stored = (await browser.storage.local.get(viewsKey(id))) as Record<
     string,
@@ -61,7 +62,7 @@ export async function getPostcardViews(id: string): Promise<number> {
   return v;
 }
 
-// Counts one popup open that showed this postcard. Reaching the limit
+// Counts one open that showed this postcard. Reaching the limit
 // dismisses it, so it never comes back in the popup or as a page toast.
 export async function recordPostcardView(id: string): Promise<number> {
   const views = (await getPostcardViews(id)) + 1;
