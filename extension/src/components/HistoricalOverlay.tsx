@@ -122,6 +122,8 @@ export function HistoricalOverlay({
   // Whose trails `events` holds, so a source switch never reports the old
   // source's events as the new one's.
   const [loadedSource, setLoadedSource] = useState<TrailSource | null>(null);
+  /** Which request the events answer. */
+  const [loadedKey, setLoadedKey] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   // Hides the overlay controls while the tab is captured so the saved image
@@ -256,6 +258,7 @@ export function HistoricalOverlay({
     const loadData = async () => {
       if (cached) {
         setEvents(cached);
+        setLoadedKey(cacheKey);
         setLoadedSource(source);
         setError(null);
         setLoading(false);
@@ -285,6 +288,7 @@ export function HistoricalOverlay({
         if (!cached || !sameTrails(cached, historicalEvents)) {
           setEvents(historicalEvents);
         }
+        setLoadedKey(cacheKey);
         setLoadedSource(source);
         setLoading(false);
       } catch (err) {
@@ -1150,6 +1154,9 @@ export function HistoricalOverlay({
         <>
           {settings.showCursorTrails && (
             <InkTrails
+              // Drawn trails stay, so other people's or another page's need a
+              // canvas of their own.
+              key={loadedKey}
               trailStates={trailStates}
               timeRange={timeRange}
               showClickRipples={!settings.showCursorClicks}

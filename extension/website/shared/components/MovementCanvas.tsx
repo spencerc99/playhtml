@@ -1263,6 +1263,13 @@ export const MovementCanvas: React.FC<MovementCanvasProps> = ({
     timeBounds: cursorTimeBounds,
     cycleDuration: cursorCycleDuration,
   } = useCursorTrails(activeTrailEvents, viewportSize, cursorSettings);
+  // Trails stay on the page once drawn, so choosing other ones needs a new page.
+  const trailScope = JSON.stringify([
+    playbackContextKey,
+    filtersKey(cursorSettings.filters),
+    settings.pidFilter,
+    settings.eventFilter,
+  ]);
   const archiveFallbackSettings = useMemo(
     () => ({
       ...cursorSettings,
@@ -2049,6 +2056,7 @@ export const MovementCanvas: React.FC<MovementCanvasProps> = ({
               }}
             >
               <InkTrails
+                key={`fallback-trails-${trailScope}`}
                 cinematic={cinematicConfig}
                 cinematicNextSignal={cinematicNextSignal}
                 trailStates={renderedArchiveFallbackTrailStates}
@@ -2067,7 +2075,7 @@ export const MovementCanvas: React.FC<MovementCanvasProps> = ({
         {showTrails &&
           (live ? (
             <InkLiveTrails
-              key={`live-trails-${filtersKey((settings.filters as FilterChip[] | undefined) ?? [])}`}
+              key={`live-trails-${trailScope}`}
               trailStates={trailStates}
               visible={!(followsCursor && archiveFallback?.visible &&
                 archiveFallbackTrailStates.length > 0)}
@@ -2081,7 +2089,7 @@ export const MovementCanvas: React.FC<MovementCanvasProps> = ({
             />
           ) : (
             <InkTrails
-              key={`trails-${filtersKey((settings.filters as FilterChip[] | undefined) ?? [])}`}
+              key={`trails-${trailScope}`}
               trailStates={renderedTrailStates}
               pageSize={viewportSize}
               startDrawn={startDrawn}

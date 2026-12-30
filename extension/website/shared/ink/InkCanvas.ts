@@ -911,7 +911,7 @@ export class InkCanvas {
       if (existing) this.allocator.release(first, capacity);
       // A stroke replaced once is growing; leave it room.
       capacity = existing ? Math.ceil(geometry.count * 1.5) : geometry.count;
-      this.makeRoom(capacity);
+      this.makeRoom(capacity, slot);
       first = this.allocator.allocate(capacity);
       this.ensurePoints(first + capacity);
     }
@@ -976,24 +976,29 @@ export class InkCanvas {
   }
 
   /** Past the memory limit the oldest strokes give up their geometry. Their ink
-   * stays wherever a tile already holds it. */
-  private makeRoom(points: number): void {
+   * stays wherever a tile already holds it. `placing` is the stroke the room is
+   * for, which has given up its own already. */
+  private makeRoom(points: number, placing: number): void {
     const limit = this.options.maxPoints ?? DEFAULT_MAX_POINTS;
-    if (this.allocator.extent + points <= limit) return;
-    const { timeline } = this;
+    const { timeline, allocator } = this;
+    const fits = () =>
+      allocator.extent + points <= limit || allocator.hasGap(points);
+    if (fits()) return;
     const { ink, under } = timeline;
-    const wet = new Set(timeline.wet.map(({ slot }) => slot));
+    const kept = new Set(timeline.wet.map(({ slot }) => slot)).add(placing);
     let freed = 0;
-    for (let i = 0; i < under.count + ink.count && freed < limit / 20; i++) {
+    for (let i = 0; i < under.count + ink.count; i++) {
+      // More than this stroke needs, so the next ones find room too.
+      if (freed >= limit / 20 && fits()) break;
       const slot =
         i < under.count
           ? under.slots[under.count - 1 - i]
           : ink.slots[i - under.count];
-      const stroke = slot >= 0 && !wet.has(slot) ? this.slots[slot] : null;
+      const stroke = slot >= 0 && !kept.has(slot) ? this.slots[slot] : null;
       if (!stroke) continue;
       freed += stroke.capacity;
       timeline.removeStroke(slot);
-      this.allocator.release(stroke.first, stroke.capacity);
+      allocator.release(stroke.first, stroke.capacity);
       // Its slot isn't used again: whoever added it may still ask for it.
       this.slots[slot] = null;
     }

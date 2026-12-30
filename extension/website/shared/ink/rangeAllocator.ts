@@ -15,6 +15,11 @@ export class RangeAllocator {
     return this.end;
   }
 
+  /** Whether this many fit in space given back, without growing the extent. */
+  hasGap(size: number): boolean {
+    return this.free.some((range) => range.size >= size);
+  }
+
   allocate(size: number): number {
     for (let i = 0; i < this.free.length; i++) {
       const range = this.free[i];

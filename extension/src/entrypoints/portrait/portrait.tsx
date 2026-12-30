@@ -25,6 +25,8 @@ import { followTheme } from "../../utils/theme";
 
 const PortraitPage = () => {
   const [events, setEvents] = useState<CollectionEvent[]>([]);
+  /** The days the events are from, which lag behind the ones selected. */
+  const [loadedDays, setLoadedDays] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedDays, setSelectedDays] = useState<DayRange | null>(() => {
@@ -67,6 +69,7 @@ const PortraitPage = () => {
         if (!isCurrent()) return;
         if (!res?.success) throw new Error("GET_ALL_EVENTS failed");
         setEvents((res.events ?? []) as CollectionEvent[]);
+        setLoadedDays(days ? `${days.start}|${days.end}` : "");
       } catch (err) {
         if (!isCurrent()) return;
         // The trails on screen belong to an earlier selection.
@@ -366,6 +369,7 @@ const PortraitPage = () => {
         fetchEvents={loadEvents}
         dayCounts={dayCounts}
         selectedDays={selectedDays}
+        playbackContextKey={loadedDays}
         onSelectDays={setSelectedDays}
         activeVisualizations={activeVisualizations}
         onSetActiveVisualizations={setActiveVisualizations}
