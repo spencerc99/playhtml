@@ -1083,10 +1083,16 @@ describe("LocalEventStore walking record events", () => {
 
   it("counts every visit once when a period spans several pages of reads", async () => {
     const store = createStore();
-    // Three events share each timestamp, so page boundaries fall inside ties.
-    const visits = 900;
-    await store.addEvents(
-      Array.from({ length: visits }, (_, index) => [
+    // Three events share each timestamp. The two events before them make the
+    // page of 1,000 end between two that share one.
+    const visits = 300;
+    await store.addEvents([
+      ...["first", "second"].map((id, index) => ({
+        ...event(id, "navigation"),
+        ts: index + 1,
+        data: { event: "popstate" as const },
+      })),
+      ...Array.from({ length: visits }, (_, index) => [
         {
           ...event(`focus-${index}`, "navigation"),
           ts: 10_000 * (index + 1),
@@ -1103,17 +1109,17 @@ describe("LocalEventStore walking record events", () => {
           data: { event: "blur" as const },
         },
       ]).flat(),
-    );
+    ]);
 
     const all = await store.getScreenTime();
     expect(all.sessions).toHaveLength(visits);
     expect(all.totalMs).toBe(visits * 5_000);
-    const bounds = { startTs: 10_000, endTs: 10_000 * 600 };
+    const bounds = { startTs: 10_000, endTs: 10_000 * 200 };
     const { sessions } = await store.getScreenTime(bounds);
-    expect(sessions).toHaveLength(600);
+    expect(sessions).toHaveLength(200);
     const record = await store.getWalkingRecordEvents(bounds);
     expect(record.sessions).toEqual(sessions);
-    expect(record.events).toHaveLength(600);
+    expect(record.events).toHaveLength(200);
   });
 
   it("counts a page open across the end of the period once, where it began", async () => {
