@@ -7,11 +7,16 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 type Settings = Record<string, unknown>;
 let setSettings: (update: (settings: Settings) => Settings) => void;
+let selectTimeRange: (range: { startMs: number; endMs: number } | null) => void;
 let canvases = 0;
 
 vi.mock("../Controls", () => ({
-  Controls: (props: { setSettings: typeof setSettings }) => {
+  Controls: (props: {
+    setSettings: typeof setSettings;
+    onSelectTimeRange: typeof selectTimeRange;
+  }) => {
     setSettings = props.setSettings;
+    selectTimeRange = props.onSelectTimeRange;
     return null;
   },
 }));
@@ -28,12 +33,17 @@ vi.mock("../InkLiveTrails", () => ({
   maxGrowingTrails: () => 300,
 }));
 
+import type { TimeOfDayFilter } from "../../config";
 import { MovementCanvas } from "../MovementCanvas";
 
 let container: HTMLElement;
 let root: Root;
 
-function render(live: boolean, playbackContextKey = "one") {
+function render(
+  live: boolean,
+  playbackContextKey = "one",
+  timeOfDay: TimeOfDayFilter | null = null,
+) {
   act(() => {
     root.render(
       React.createElement(MovementCanvas, {
@@ -46,6 +56,7 @@ function render(live: boolean, playbackContextKey = "one") {
         defaultSoundEnabled: false,
         live,
         playbackContextKey,
+        timeOfDay,
       }),
     );
   });
@@ -92,4 +103,16 @@ it("starts over for another set of days, but not to draw the same ones", () => {
   expect(canvases).toBe(1);
   render(false, "two");
   expect(canvases).toBe(2);
+});
+
+it("starts over for another stretch of time", () => {
+  render(false);
+  act(() => selectTimeRange({ startMs: 1000, endMs: 2000 }));
+  expect(canvases).toBe(2);
+  act(() => selectTimeRange(null));
+  expect(canvases).toBe(3);
+  render(false, "one", { centerMinutes: 0, radiusMinutes: 15 });
+  expect(canvases).toBe(4);
+  render(false, "one", { centerMinutes: 0, radiusMinutes: 15 });
+  expect(canvases).toBe(4);
 });

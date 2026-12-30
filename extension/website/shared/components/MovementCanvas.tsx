@@ -1269,6 +1269,8 @@ export const MovementCanvas: React.FC<MovementCanvasProps> = ({
     filtersKey(cursorSettings.filters),
     settings.pidFilter,
     settings.eventFilter,
+    selectedTimeRange,
+    timeOfDay,
   ]);
   const archiveFallbackSettings = useMemo(
     () => ({
