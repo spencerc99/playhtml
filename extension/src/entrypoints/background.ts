@@ -291,18 +291,6 @@ function toScrapRecord(event: CollectionEvent): ScrapRecord | undefined {
   }
 }
 
-/**
- * Runs work that rewrites stored history and drops the history page's saved
- * snapshots on both sides of it: before, so an interrupted run can't leave a
- * deleted site showing, and after, in case one was saved meanwhile.
- */
-async function rewriteHistory<T>(work: () => Promise<T>): Promise<T> {
-  await walkingRecords.forget()
-  const result = await work()
-  await walkingRecords.forget()
-  return result
-}
-
 // Hydrate cursor_color onto locally-stored events from the user's identity.
 // All events in the local store are from this user (possibly under different
 // pids due to identity migration), so we apply the color unconditionally.
@@ -1330,7 +1318,7 @@ export default defineBackground(() => {
     }
 
     if (message.type === 'CLEAR_ALL_EVENTS') {
-      rewriteHistory(() => store.clearAll())
+      walkingRecords.rewriteHistory(() => store.clearAll())
         .then(async () => {
           await Promise.all([
             forgetDiscoveredSites(() => true),
@@ -1516,7 +1504,7 @@ export default defineBackground(() => {
           // Report to the settings page at most four times a second, and on every step change.
           let lastStep = ''
           let lastSentAt = 0
-          await rewriteHistory(() =>
+          await walkingRecords.rewriteHistory(() =>
             store.finishImport((progress) => {
               const now = Date.now()
               if (progress.step === lastStep && now - lastSentAt < 250) return
@@ -1574,7 +1562,7 @@ export default defineBackground(() => {
                   host,
                 )
               }
-              const local = await rewriteHistory(() =>
+              const local = await walkingRecords.rewriteHistory(() =>
                 store.deleteEventsForSite((domain) =>
                   siteCovers(host, domain),
                 ),
@@ -1611,7 +1599,7 @@ export default defineBackground(() => {
             '[Background] RESTORE_FROM_SERVER starting, pid:',
             identity.public.publicKey.slice(0, 20) + '...',
           )
-          const { imported, countsByType } = await rewriteHistory(() =>
+          const { imported, countsByType } = await walkingRecords.rewriteHistory(() =>
             restoreEventsFromServer(
               {
                 publicKey: identity.public.publicKey,

@@ -65,6 +65,8 @@ export class WalkingRecordLoader {
   private screenTimeReads = new Map<string, Promise<ScreenTimeResult>>();
   /** Goes up when stored history is rewritten, so older loads are not saved. */
   private generation = 0;
+  /** Rewrites under way. Nothing is saved until they end. */
+  private rewrites = 0;
   /** Snapshots share one storage key, so they are written one at a time. */
   private saving: Promise<void> = Promise.resolve();
 
@@ -124,8 +126,24 @@ export class WalkingRecordLoader {
     );
   }
 
-  /** Drops saved records and stops loads that already read the store from being saved. */
-  async forget(): Promise<void> {
+  /**
+   * Runs work that rewrites stored history. Saved records are dropped before,
+   * so an interrupted run can't leave a deleted site showing, and after, even
+   * when the work fails. A load that read the store before or during the
+   * rewrite is never saved.
+   */
+  async rewriteHistory<T>(work: () => Promise<T>): Promise<T> {
+    this.rewrites += 1;
+    try {
+      await this.forget();
+      return await work();
+    } finally {
+      this.rewrites -= 1;
+      await this.forget();
+    }
+  }
+
+  private async forget(): Promise<void> {
     this.generation += 1;
     this.loads.clear();
     this.domainReads.clear();
@@ -220,7 +238,7 @@ export class WalkingRecordLoader {
     generation: number,
   ): Promise<void> {
     this.saving = this.saving.then(async () => {
-      if (generation !== this.generation) return;
+      if (generation !== this.generation || this.rewrites > 0) return;
       try {
         await writeWalkingRecordCache(key, record);
       } catch (error) {

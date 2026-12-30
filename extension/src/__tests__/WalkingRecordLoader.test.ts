@@ -175,12 +175,40 @@ describe("WalkingRecordLoader", () => {
     store.getWalkingRecordEvents.mockReturnValueOnce(reading.promise);
 
     const old = loader.load("week", range, COLOR);
-    await loader.forget();
+    await loader.rewriteHistory(async () => {});
     expect(loader.load("week", range, COLOR)).not.toBe(old);
     await vi.waitFor(() => expect(saved()).toHaveLength(1));
 
     reading.resolve(events);
     await old.full;
+    expect(saved()).toHaveLength(1);
+  });
+
+  it("never saves a load that starts during a rewrite, even one that fails", async () => {
+    const { loader, store } = createLoader();
+    const rewriting = loader.rewriteHistory(async () => {
+      // This one finishes during the rewrite.
+      await loader.load("week", range, COLOR).full;
+      expect(saved()).toHaveLength(0);
+      throw new Error("rebuild failed");
+    });
+    await expect(rewriting).rejects.toThrow("rebuild failed");
+    expect(saved()).toHaveLength(0);
+    expect(browser.storage.local.remove).toHaveBeenCalledTimes(2);
+
+    // This one starts during a rewrite and finishes after it.
+    const events = await store.getWalkingRecordEvents();
+    const reading = deferred<typeof events>();
+    store.getWalkingRecordEvents.mockReturnValueOnce(reading.promise);
+    let during!: ReturnType<typeof loader.load>;
+    await loader.rewriteHistory(async () => {
+      during = loader.load("week", range, COLOR);
+    });
+    reading.resolve(events);
+    await during.full;
+    expect(saved()).toHaveLength(0);
+
+    await loader.load("week", range, COLOR).full;
     expect(saved()).toHaveLength(1);
   });
 
