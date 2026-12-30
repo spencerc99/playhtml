@@ -458,14 +458,102 @@ class Territory {
 /** How many rows past the first fit a piece looks for a spot nearer its visit. */
 const NEARBY_ROWS = 24;
 
+interface Spot {
+  column: number;
+  row: number;
+}
+
+interface Bounds {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/**
+ * The open spot a piece takes, scanning down from `startRow`: the first one
+ * for a visit's first piece, else the one closest to the visit so far among
+ * those just below the first. Null when the scan runs out of rows.
+ */
+function findSpot(
+  grid: Territory,
+  size: { columns: number; rows: number },
+  tag: number,
+  bounds: Bounds | null,
+  startRow: number,
+  options: PackOptions,
+): Spot | null {
+  // Scan rows downward. For the band of rows a box at `row` would cover,
+  // `columnBlocked[c]` counts blocked cells in column c; sliding a window
+  // of the box's width across it finds every open spot in the row at once.
+  const reach = Math.ceil(options.maxEdge / CELL);
+  const fromColumn = bounds
+    ? Math.max(0, Math.floor(bounds.left / CELL) - size.columns - reach)
+    : 0;
+  const toColumn = bounds
+    ? Math.min(
+        grid.columns - size.columns,
+        Math.ceil(bounds.right / CELL) + reach,
+      )
+    : grid.columns - size.columns;
+  const spanEnd = toColumn + size.columns;
+  const columnBlocked = new Int32Array(grid.columns);
+  grid.reserve(startRow + size.rows);
+  for (let r = startRow; r < startRow + size.rows; r += 1) {
+    for (let c = fromColumn; c < spanEnd; c += 1) {
+      if (grid.blocked(r, c, tag)) columnBlocked[c] += 1;
+    }
+  }
+
+  let best: (Spot & { score: number }) | null = null;
+  let firstRow = -1;
+  for (let row = startRow; row <= startRow + MAX_SCAN_ROWS; row += 1) {
+    if (firstRow >= 0 && row > firstRow + NEARBY_ROWS) break;
+    if (row > startRow) {
+      grid.reserve(row + size.rows);
+      for (let c = fromColumn; c < spanEnd; c += 1) {
+        if (grid.blocked(row - 1, c, tag)) columnBlocked[c] -= 1;
+        if (grid.blocked(row + size.rows - 1, c, tag)) columnBlocked[c] += 1;
+      }
+    }
+    let windowBlocked = 0;
+    for (let c = fromColumn; c < fromColumn + size.columns; c += 1) {
+      windowBlocked += columnBlocked[c];
+    }
+    for (let column = fromColumn; column <= toColumn; column += 1) {
+      if (column > fromColumn) {
+        windowBlocked +=
+          columnBlocked[column + size.columns - 1] - columnBlocked[column - 1];
+      }
+      if (windowBlocked !== 0) continue;
+      if (!bounds) return { column, row };
+      if (firstRow < 0) firstRow = row;
+      const centerX = (column + size.columns / 2) * CELL;
+      const centerY = (row + size.rows / 2) * CELL;
+      const nearestX = clamp(bounds.left, bounds.right, centerX);
+      const nearestY = clamp(bounds.top, bounds.bottom, centerY);
+      const score =
+        Math.abs(centerX - nearestX) +
+        Math.abs(centerY - nearestY) +
+        row * CELL * 0.25;
+      if (!best || score < best.score) best = { column, row, score };
+    }
+  }
+  return best;
+}
+
 /**
  * Places every scrap on its own, visit by visit in time order. A visit's
  * first scrap takes the highest open spot; the rest take whichever open spot
  * near that height sits closest to the visit so far.
+ *
+ * Each spot depends only on the scraps placed before it, so as long as the
+ * scraps match `previous` one for one, its spots are taken without a search.
  */
 function packPieces(
   items: readonly ScrapItem[],
   options: PackOptions,
+  previous?: Packing,
 ): Packing {
   const grid = new Territory(options.width);
   const scraps: PackedScrap[] = [];
@@ -473,6 +561,7 @@ function packPieces(
   let floor = 0;
   let height = 0;
   const halfGap = options.gap / 2;
+  let matchesPrevious = previous !== undefined;
 
   for (const visitItems of groupVisits(items, options.visitOf)) {
     const visit = visits.length;
@@ -486,12 +575,7 @@ function packPieces(
       .sort(
         (a, b) => a.block - b.block || b.width * b.height - a.width * a.height,
       );
-    let bounds: {
-      left: number;
-      top: number;
-      right: number;
-      bottom: number;
-    } | null = null;
+    let bounds: Bounds | null = null;
     let visitFloor = 0;
 
     for (const piece of sized) {
@@ -510,89 +594,38 @@ function packPieces(
       if (size.columns > grid.columns) {
         throw new Error(`Scrap ${piece.item.id} is wider than the field`);
       }
-      // A long visit keeps moving down the field as it fills, so each piece
-      // starts looking near where the visit's last piece went, not its top.
-      const startRow = Math.max(
-        0,
-        Math.floor((Math.max(floor, visitFloor) - options.backtrack) / CELL),
+      const before = matchesPrevious
+        ? previous?.scraps[scraps.length]
+        : undefined;
+      let spot: Spot;
+      if (before?.item === piece.item) {
+        // Undoes the centering and gap added to a spot below.
+        const left = before.x - (footWidth - piece.width) / 2 - halfGap;
+        const top = before.y - (footHeight - piece.height) / 2 - halfGap;
+        spot = {
+          column: Math.round(left / CELL),
+          row: Math.round(top / CELL),
+        };
+      } else {
+        matchesPrevious = false;
+        // A long visit keeps moving down the field as it fills, so each piece
+        // starts looking near where the visit's last piece went, not its top.
+        const startRow = Math.max(
+          0,
+          Math.floor((Math.max(floor, visitFloor) - options.backtrack) / CELL),
+        );
+        const found = findSpot(grid, size, tag, bounds, startRow, options);
+        if (!found) throw new Error(`Scrap ${piece.item.id} found no room`);
+        spot = found;
+      }
+
+      const footX = spot.column * CELL + halfGap;
+      const footY = spot.row * CELL + halfGap;
+      grid.mark(
+        { ...spot, columns: size.columns, rows: size.rows },
+        Territory.TAKEN,
+        false,
       );
-      const boxAt = (column: number, row: number): CellBox => ({
-        column,
-        row,
-        columns: size.columns,
-        rows: size.rows,
-      });
-
-      // Scan rows downward. For the band of rows a box at `row` would cover,
-      // `columnBlocked[c]` counts blocked cells in column c; sliding a window
-      // of the box's width across it finds every open spot in the row at once.
-      const reach = Math.ceil(options.maxEdge / CELL);
-      const fromColumn: number = bounds
-        ? Math.max(0, Math.floor(bounds.left / CELL) - size.columns - reach)
-        : 0;
-      const toColumn: number = bounds
-        ? Math.min(
-            grid.columns - size.columns,
-            Math.ceil(bounds.right / CELL) + reach,
-          )
-        : grid.columns - size.columns;
-      const spanEnd = toColumn + size.columns;
-      const columnBlocked = new Int32Array(grid.columns);
-      grid.reserve(startRow + size.rows);
-      for (let r = startRow; r < startRow + size.rows; r += 1) {
-        for (let c = fromColumn; c < spanEnd; c += 1) {
-          if (grid.blocked(r, c, tag)) columnBlocked[c] += 1;
-        }
-      }
-
-      let best: { column: number; row: number; score: number } | null = null;
-      let firstRow = -1;
-      for (let row = startRow; ; row += 1) {
-        if (row > startRow + MAX_SCAN_ROWS) {
-          throw new Error(`Scrap ${piece.item.id} found no room`);
-        }
-        if (firstRow >= 0 && row > firstRow + NEARBY_ROWS) break;
-        if (row > startRow) {
-          grid.reserve(row + size.rows);
-          for (let c = fromColumn; c < spanEnd; c += 1) {
-            if (grid.blocked(row - 1, c, tag)) columnBlocked[c] -= 1;
-            if (grid.blocked(row + size.rows - 1, c, tag))
-              columnBlocked[c] += 1;
-          }
-        }
-        let windowBlocked = 0;
-        for (let c = fromColumn; c < fromColumn + size.columns; c += 1) {
-          windowBlocked += columnBlocked[c];
-        }
-        for (let column: number = fromColumn; column <= toColumn; column += 1) {
-          if (column > fromColumn) {
-            windowBlocked +=
-              columnBlocked[column + size.columns - 1] -
-              columnBlocked[column - 1];
-          }
-          if (windowBlocked !== 0) continue;
-          if (firstRow < 0) firstRow = row;
-          if (!bounds) {
-            best = { column, row, score: 0 };
-            break;
-          }
-          const centerX = (column + size.columns / 2) * CELL;
-          const centerY = (row + size.rows / 2) * CELL;
-          const nearestX = clamp(bounds.left, bounds.right, centerX);
-          const nearestY = clamp(bounds.top, bounds.bottom, centerY);
-          const score =
-            Math.abs(centerX - nearestX) +
-            Math.abs(centerY - nearestY) +
-            row * CELL * 0.25;
-          if (!best || score < best.score) best = { column, row, score };
-        }
-        if (best && !bounds) break;
-      }
-      if (!best) throw new Error(`Scrap ${piece.item.id} found no room`);
-
-      const footX: number = best.column * CELL + halfGap;
-      const footY: number = best.row * CELL + halfGap;
-      grid.mark(boxAt(best.column, best.row), Territory.TAKEN, false);
       grid.mark(
         toCells(footX, footY, footWidth, footHeight, options.visitGap),
         tag,
@@ -643,8 +676,10 @@ function packPieces(
 export function packScraps(
   items: readonly ScrapItem[],
   options: PackOptions,
+  previous?: Packing,
 ): Packing {
-  if (options.placement === "pieces") return packPieces(items, options);
+  if (options.placement === "pieces")
+    return packPieces(items, options, previous);
   const grid = new Occupancy(options.width);
   const scraps: PackedScrap[] = [];
   const visits: PackedVisit[] = [];
@@ -734,6 +769,13 @@ export interface FieldOptions {
    * that runs across the join.
    */
   sizeBlock?: number;
+  /** Keys of scraps to leave out, so the ones after them close up the space. */
+  leaveOut?: ReadonlySet<string>;
+  /**
+   * An earlier packing at the same width, seed and grouping. Scraps ahead of
+   * the first difference from it keep their spots without being packed again.
+   */
+  previous?: Packing;
   wordSize?: PackOptions["wordSize"];
   measureText?: PackOptions["measureText"];
 }
@@ -744,6 +786,11 @@ export interface FieldOptions {
  */
 const FIELD_GAP = 3;
 const FIELD_VISIT_GAP = 6;
+/**
+ * How far back up the packed view a scrap may go to fill a gap: about a
+ * screen, so gaps get filled while the field still reads newest first.
+ */
+const FIELD_BACKTRACK = 800;
 
 /**
  * The scraps page's packed view: every scrap at its own size, newest first,
@@ -757,26 +804,30 @@ export function packField(
 ): Packing {
   // A scrap saved without a size can't be placed; leave it out rather than
   // fail the whole field.
-  const placeable = items.filter((item) =>
-    isUsableSize(recordedSize(item, options.measureText)),
+  const placeable = items.filter(
+    (item) =>
+      !options.leaveOut?.has(item.key) &&
+      isUsableSize(recordedSize(item, options.measureText)),
   );
   if (placeable.length === 0 || options.width <= 0) {
     return { scraps: [], visits: [], height: 0 };
   }
   const blockIndex = new Map(items.map((item, index) => [item, index]));
-  return packScraps(placeable, {
+  const packing: PackOptions = {
     ...DEFAULT_PACK_OPTIONS,
     width: options.width,
     seed: options.seed,
     gap: FIELD_GAP,
     visitGap: options.visitGap ?? FIELD_VISIT_GAP,
+    backtrack: FIELD_BACKTRACK,
     visitOf: options.visitOf,
-    // Blocks count from the caller's list, before unsized scraps drop out,
+    // Blocks count from the caller's list, before any scraps drop out,
     // so they line up with the chunks the caller adds.
     sizeBlockOf: options.sizeBlock
       ? (item) => Math.floor(blockIndex.get(item)! / options.sizeBlock!)
       : undefined,
     wordSize: options.wordSize,
     measureText: options.measureText,
-  });
+  };
+  return packScraps(placeable, packing, options.previous);
 }

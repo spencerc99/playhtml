@@ -32,7 +32,7 @@ import {
 import type { FilterChip } from "../utils/eventUtils";
 import { hasExactScrapSearch } from "../utils/scrapFilters";
 import { hashString, seededRandom } from "../utils/styleUtils";
-import { packField } from "../utils/scrapPacking";
+import { packField, type Packing } from "../utils/scrapPacking";
 import { buttonIconStyle, iconSizedInEms } from "../utils/buttonIcon";
 import { ScrapLightbox, type ScrapOrigin } from "./ScrapLightbox";
 import {
@@ -211,6 +211,14 @@ const PACKED_INSET = 8;
 const PACKED_BOTTOM_ROOM = 160;
 /** How many more scraps the packed field takes each time the reader nears its end. */
 const PACKED_CHUNK = 160;
+/**
+ * How far past the screen's bottom edge the packed field draws its scraps, in
+ * screens. Far enough that a picture whose link is dead is found out, and its
+ * spot closed up, before the reader scrolls to it.
+ */
+const PACKED_LOOKAHEAD_VIEWPORTS = 1.25;
+/** How long the packed field gathers dead pictures before closing their spots. */
+const PACKED_CLOSE_UP_MS = 150;
 /** Space between groups in the packed field, so each outline stands clear. */
 const PACKED_GROUP_GAP = 16;
 /** How far a group's outline sits outside its scraps in the packed field. */
@@ -1428,18 +1436,25 @@ export function buildPackedField(
    * day. Groups then pack apart, with room for their outlines and labels.
    */
   groupOf?: (item: ScrapItem) => number,
-): { height: number; layout: ScrapLayout[] } {
+  /** Scraps that turned out to have nothing to show; others take their spots. */
+  leaveOut?: ReadonlySet<string>,
+  /** The last packing at this width, seed and grouping, to carry on from. */
+  previous?: Packing,
+): { height: number; layout: ScrapLayout[]; packing: Packing } {
   const packing = packField(items, {
     width: width - PACKED_INSET * 2,
     seed,
     wordSize: (item) => itemSize(item, 0, seed + hashString(item.key)),
     // The field grows a chunk at a time; scraps already placed keep their spots.
     sizeBlock: PACKED_CHUNK,
+    leaveOut,
+    previous,
     ...(groupOf ? { visitOf: groupOf, visitGap: PACKED_GROUP_GAP } : {}),
   });
-  if (packing.scraps.length === 0) return { height: 0, layout: [] };
+  if (packing.scraps.length === 0) return { height: 0, layout: [], packing };
   const top = PACKED_INSET + (groupOf ? PACKED_GROUP_LABEL_ROOM : 0);
   return {
+    packing,
     height: packing.height + top + PACKED_BOTTOM_ROOM,
     layout: packing.scraps.map((scrap, index) => ({
       item: scrap.item,
@@ -1466,9 +1481,9 @@ function packedWindow(
   scrollTop: number,
   viewportHeight: number,
 ): ScrapLayout[] {
-  const overscan = viewportHeight * ARCHIVE_OVERSCAN_VIEWPORTS;
-  const top = scrollTop - overscan;
-  const bottom = scrollTop + viewportHeight + overscan;
+  const top = scrollTop - viewportHeight * ARCHIVE_OVERSCAN_VIEWPORTS;
+  const bottom =
+    scrollTop + viewportHeight * (1 + PACKED_LOOKAHEAD_VIEWPORTS);
   return layout.flatMap((scrap) =>
     scrap.y + scrap.height < top || scrap.y > bottom
       ? []
@@ -2268,6 +2283,11 @@ export interface ScrapContentProps {
   /** Uses a tile-sized local preview where the surface provides one. */
   imagePreview?: boolean;
   /**
+   * `eager` loads an image still outside the scroller, which some browsers
+   * otherwise leave until it is on screen.
+   */
+  imageLoading?: "lazy" | "eager";
+  /**
    * Whether lettering sits on a backing that keeps it legible on the tray:
    * dark lettering on a light chequer, pale lettering on a dark patch. Browsed
    * and drawer tiles show it; a piece placed in a collage sits directly on the
@@ -2416,6 +2436,7 @@ export function ScrapContent({
   onLoad,
   tileWidth,
   imagePreview = false,
+  imageLoading = "lazy",
   letteringBacking = true,
 }: ScrapContentProps) {
   const ground = useContext(ScrapGroundContext);
@@ -2434,7 +2455,7 @@ export function ScrapContent({
             }`}
             src={imageSrc ?? undefined}
             alt={item.alt ?? ""}
-            loading="lazy"
+            loading={imageLoading}
             draggable={false}
             onLoad={onLoad}
             onError={onError}
@@ -2547,7 +2568,7 @@ export function ScrapContent({
             }`}
             src={item.url}
             alt=""
-            loading="lazy"
+            loading={imageLoading}
             draggable={false}
             onLoad={onLoad}
             onError={onError}
@@ -2670,6 +2691,8 @@ export function ScrapCollage({
   const [failedFavicons, setFailedFavicons] = useState<Set<string>>(
     () => new Set(),
   );
+  const failedScrapsRef = useRef(failedScraps);
+  failedScrapsRef.current = failedScraps;
   const loadedScrapsRef = useRef(new Set<string>());
   const prefersReducedMotion = usePrefersReducedMotion();
 
@@ -2938,18 +2961,56 @@ export function ScrapCollage({
       layoutSeed,
     ],
   );
+  /** Failed scraps the packed field has closed up around so far. */
+  const [packedLeftOut, setPackedLeftOut] =
+    useState<ReadonlySet<string>>(failedScraps);
+  // Pictures on one page tend to fail together, so gather them and move the
+  // field once rather than once for each.
+  const packedBehind = packed && packedLeftOut !== failedScraps;
+  useEffect(() => {
+    if (!packedBehind) return;
+    const timeout = window.setTimeout(
+      () => setPackedLeftOut(failedScrapsRef.current),
+      PACKED_CLOSE_UP_MS,
+    );
+    return () => window.clearTimeout(timeout);
+  }, [packedBehind, packedLeftOut]);
+  // The last packing, so more history or a closed spot only packs what
+  // comes after it.
+  const lastPackingRef = useRef<{
+    width: number;
+    seed: number;
+    groupOf: typeof packedGroupOf;
+    packing: Packing;
+  } | null>(null);
   const packedField = useMemo(
-    () =>
-      packed
-        ? buildPackedField(
-            (packedOrder?.items ?? packedItems).slice(0, packedLimit),
-            containerSize.width,
-            seed,
-            packedGroupOf,
-          )
-        : { height: 0, layout: [] },
+    () => {
+      if (!packed) return { height: 0, layout: [] };
+      const width = containerSize.width;
+      const last = lastPackingRef.current;
+      const field = buildPackedField(
+        (packedOrder?.items ?? packedItems).slice(0, packedLimit),
+        width,
+        seed,
+        packedGroupOf,
+        packedLeftOut,
+        last?.width === width &&
+          last.seed === seed &&
+          last.groupOf === packedGroupOf
+          ? last.packing
+          : undefined,
+      );
+      lastPackingRef.current = {
+        width,
+        seed,
+        groupOf: packedGroupOf,
+        packing: field.packing,
+      };
+      return field;
+    },
     [
       packed,
+      packedLeftOut,
       packedItems,
       packedOrder,
       packedGroupOf,
@@ -3597,6 +3658,7 @@ export function ScrapCollage({
           item={scrap.item}
           loadedKeys={loadedScrapsRef.current}
           onError={() => removeScrap(scrap.item.key)}
+          imageLoading={packed ? "eager" : "lazy"}
           tileWidth={scrap.width}
         />
         <div
