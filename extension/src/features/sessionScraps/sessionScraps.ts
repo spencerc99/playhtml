@@ -23,7 +23,7 @@ export interface SessionScrapCandidate {
   naturalWidth: number;
   naturalHeight: number;
   contentHash?: string;
-  /** The picture it shows, shared by copies of it at other sizes or addresses. */
+  /** The picture it shows, shared by versions of it from the same site. */
   picture?: string;
 }
 

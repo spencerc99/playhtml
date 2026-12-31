@@ -78,10 +78,10 @@ describe("PictureMatcher", () => {
     const matcher = new PictureMatcher(lookAt);
     expect(await matcher.run()).toBe(true);
 
-    const pictureOf = await readPictures();
-    expect(pictureOf({ src: src("thumbnail") })).toBe("thumbnail");
-    expect(pictureOf({ src: src("original") })).toBe("thumbnail");
-    expect(pictureOf({ src: src("other") })).toBe("other");
+    const lookup = await readPictures();
+    expect(lookup({ src: src("thumbnail") })?.picture).toBe("thumbnail");
+    expect(lookup({ src: src("original") })?.picture).toBe("thumbnail");
+    expect(lookup({ src: src("other") })?.picture).toBe("other");
   });
 
   it("matches a picture collected after the background restarted", async () => {
@@ -110,9 +110,9 @@ describe("PictureMatcher", () => {
     await matcher.run();
     await matcher.run();
     expect(lookAt).toHaveBeenCalledTimes(2);
-    const pictureOf = await readPictures();
-    expect(pictureOf({ src: src("broken") })).toBeUndefined();
-    expect(pictureOf({ src: src("fine") })).toBe("fine");
+    const lookup = await readPictures();
+    expect(lookup({ src: src("broken") })).toBeUndefined();
+    expect(lookup({ src: src("fine") })?.picture).toBe("fine");
   });
 
   it("forgets the look of a deleted picture and stops matching against it", async () => {
@@ -124,7 +124,9 @@ describe("PictureMatcher", () => {
 
     await store("later", 10);
     expect(await matcher.run()).toBe(false);
-    expect((await readPictures())({ src: src("later") })).toBe("later");
+    expect((await readPictures())({ src: src("later") })?.picture).toBe(
+      "later",
+    );
   });
 
   it("forgets the look of a copy let go to save space", async () => {
@@ -137,12 +139,12 @@ describe("PictureMatcher", () => {
   it("goes by the fingerprint when an address has served two pictures", async () => {
     await store("first", 10);
     await new PictureMatcher(lookAt).run();
-    const pictureOf = await readPictures();
-    expect(pictureOf({ src: src("first"), contentHash: "first" })).toBe(
+    const lookup = await readPictures();
+    expect(lookup({ src: src("first"), contentHash: "first" })?.picture).toBe(
       "first",
     );
     expect(
-      pictureOf({ src: src("first"), contentHash: "replaced" }),
+      lookup({ src: src("first"), contentHash: "replaced" }),
     ).toBeUndefined();
   });
 });

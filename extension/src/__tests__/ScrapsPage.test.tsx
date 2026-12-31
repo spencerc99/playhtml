@@ -35,7 +35,11 @@ vi.mock("../entrypoints/scraps/localScrapImages", () => ({
   inBackground: vi.fn(),
 }));
 vi.mock("../storage/ScrapImageCopies", () => ({
-  readPictures: async () => (image: { src: string }) => pictures[image.src],
+  readPictures:
+    async () => (image: { src: string; contentHash?: string }) => {
+      const picture = pictures[image.src];
+      return picture && { hash: image.contentHash, storedAt: 0, picture };
+    },
 }));
 vi.mock("../components/ExtensionPageNav", () => ({
   ExtensionPageNav: () => null,
@@ -148,24 +152,31 @@ afterEach(() => {
 });
 
 describe("the open scraps page", () => {
-  it("folds a thumbnail into its original once they are matched, and deletes both", async () => {
-    stored = [image("a", 9, 200), image("b", 8, 900), heading("s1", 1)];
+  it("folds a thumbnail into its original from the same site once matched, and deletes both", async () => {
+    // The last one looks the same but was met on another site.
+    stored = [
+      image("a", 9, 200),
+      image("b", 8, 900),
+      { ...image("c", 7, 400), domain: "elsewhere.test" },
+      heading("s1", 1),
+    ];
     scrapsChanged();
     await settle();
-    expect(drawn.at(-1)).toEqual(["a", "b", "s1"]);
+    expect(drawn.at(-1)).toEqual(["a", "b", "c", "s1"]);
 
     pictures = {
       "https://images.test/a": "b".repeat(64),
       "https://images.test/b": "b".repeat(64),
+      "https://images.test/c": "b".repeat(64),
     };
     scrapsChanged();
     await settle();
-    expect(drawn.at(-1)).toEqual(["a", "s1"]);
+    expect(drawn.at(-1)).toEqual(["a", "c", "s1"]);
     expect(shown[0]).toMatchObject({ src: "https://images.test/b" });
 
     await act(async () => deleteFromArchive!([shown[0]]));
-    expect(stored.map((record) => record.id)).toEqual(["s1"]);
-    expect(drawn.at(-1)).toEqual(["s1"]);
+    expect(stored.map((record) => record.id)).toEqual(["c", "s1"]);
+    expect(drawn.at(-1)).toEqual(["c", "s1"]);
   });
 
   it("adds a scrap kept in another tab without dropping back to the first page", async () => {

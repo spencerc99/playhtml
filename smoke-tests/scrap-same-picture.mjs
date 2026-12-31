@@ -28,6 +28,8 @@ const PICTURES = 6;
 const OPENED = [0, 1, 2, 3];
 /** The result whose original has a black strip and a mark, like a stock photo. */
 const STOCK = 1;
+/** The result met again, larger, on another site. */
+const ELSEWHERE = 4;
 
 const temporary = await mkdtemp(resolve(tmpdir(), "wwo-same-picture-"));
 const profile = resolve(temporary, "profile");
@@ -158,6 +160,12 @@ const server = createServer((request, response) => {
   if (picture) {
     response.setHeader("content-type", "image/jpeg");
     response.end(picture);
+  } else if (request.url === "/elsewhere") {
+    // A larger version of a result that is only a thumbnail in the search.
+    response.setHeader("content-type", "text/html");
+    response.end(
+      `<!doctype html><title>Another site</title><img src="/preview/${ELSEWHERE}" alt="Elsewhere">`,
+    );
   } else if (request.url === "/search") {
     response.setHeader("content-type", "text/html");
     response.end(searchPage);
@@ -171,6 +179,8 @@ await new Promise((ready, reject) => {
   server.listen(0, "127.0.0.1", ready);
 });
 const origin = `http://127.0.0.1:${server.address().port}`;
+/** The same server under another name, so it counts as another site. */
+const otherOrigin = `http://localhost:${server.address().port}`;
 
 let context;
 let worker;
@@ -237,7 +247,9 @@ const imageScraps = async () =>
 const copies = async () =>
   (await rows("scrap_image_copies_db", "copies")).length;
 
-const saved = PICTURES + OPENED.length * 2;
+/** Every version on the search page, and the one met on another site. */
+const saved = PICTURES + OPENED.length * 2 + 1;
+const SCRAPS = PICTURES + 1;
 
 /** Searches, opens some results, and waits until every version is saved and copied. */
 async function browse() {
@@ -267,6 +279,10 @@ async function browse() {
       .poll(async () => (await imageScraps()).length, { timeout: 20_000 })
       .toBe(PICTURES + (opened + 1) * 2);
   }
+  await page.goto(`${otherOrigin}/elsewhere`);
+  await expect
+    .poll(async () => (await imageScraps()).length, { timeout: 20_000 })
+    .toBe(saved);
   await expect.poll(copies, { timeout: 20_000 }).toBe(saved);
   await page.close();
 }
@@ -308,14 +324,17 @@ try {
 
   const archive = await openArchive();
   const tiles = archive.locator(".scrap-collage__tile");
-  await expect(tiles).toHaveCount(PICTURES);
+  await expect(tiles).toHaveCount(SCRAPS);
   const shown = await tiles
     .locator("img")
     .evaluateAll((images) => images.map((image) => image.alt).sort());
   assert.deepEqual(
     shown,
-    Array.from({ length: PICTURES }, (_, index) => `Result ${index}`),
-    "every picture is shown exactly once",
+    [
+      "Elsewhere",
+      ...Array.from({ length: PICTURES }, (_, index) => `Result ${index}`),
+    ],
+    "every picture is shown once per site",
   );
   for (const index of OPENED) {
     const width = () =>
@@ -330,11 +349,13 @@ try {
     await archive.waitForTimeout(1_000);
     await archive.screenshot({ path: resolve(evidence, "after.png") });
   }
-  console.log(`archive shows ${PICTURES} scraps, opened ones as originals`);
+  console.log(
+    `archive shows ${SCRAPS} scraps: opened ones as originals, the other site's on its own`,
+  );
 
   await archive.reload();
   await archive.getByRole("button", { name: "archive", exact: true }).click();
-  await expect(tiles).toHaveCount(PICTURES);
+  await expect(tiles).toHaveCount(SCRAPS);
 
   // Deleting the one scrap removes every version of it, and its descriptions.
   await archive.getByAltText(`Result ${STOCK}`, { exact: true }).click();
@@ -345,7 +366,7 @@ try {
     .getByRole("button", { name: "delete", exact: true })
     .click();
   await expect.poll(async () => (await imageScraps()).length).toBe(saved - 3);
-  await expect(tiles).toHaveCount(PICTURES - 1);
+  await expect(tiles).toHaveCount(SCRAPS - 1);
   await expect
     .poll(async () => (await rows("scrap_image_copies_db", "looks")).length)
     .toBe(saved - 3);

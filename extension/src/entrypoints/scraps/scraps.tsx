@@ -38,10 +38,8 @@ import {
   keepCollageImages,
   serveLocalScrapImages,
 } from "./localScrapImages";
-import {
-  readPictures,
-  type PictureLookup,
-} from "../../storage/ScrapImageCopies";
+import { nameSamePictures, type CopyLookup } from "../../storage/samePictures";
+import { readPictures } from "../../storage/ScrapImageCopies";
 import { followTheme } from "../../utils/theme";
 
 serveLocalScrapImages();
@@ -80,7 +78,7 @@ async function fetchScrapsPage(
 }
 
 /** Which pictures look the same; without it scraps still match by exact file. */
-async function fetchPictures(): Promise<PictureLookup> {
+async function fetchPictures(): Promise<CopyLookup> {
   return readPictures().catch((error: unknown) => {
     console.warn("Could not read which scraps show the same picture:", error);
     return () => undefined;
@@ -108,19 +106,19 @@ const HISTORY_PAGE_SIZE = 1_000;
 
 export function ScrapsPage() {
   const [listed, setListed] = useState<ScrapRecord[]>([]);
-  const [pictureOf, setPictureOf] = useState<PictureLookup>(
+  const [copyLookup, setCopyLookup] = useState<CopyLookup>(
     () => () => undefined,
   );
   /** The listed scraps, with each image told which picture it shows. */
-  const records = useMemo(
-    () =>
-      listed.map((record) => {
-        const picture =
-          record.kind === "image" ? pictureOf(record) : undefined;
-        return picture ? { ...record, picture } : record;
-      }),
-    [listed, pictureOf],
-  );
+  const records = useMemo(() => {
+    const images = listed.filter((record) => record.kind === "image");
+    const names = nameSamePictures(images, copyLookup);
+    const nameOf = new Map(images.map(({ id }, index) => [id, names[index]]));
+    return listed.map((record) => {
+      const picture = nameOf.get(record.id);
+      return picture ? { ...record, picture } : record;
+    });
+  }, [listed, copyLookup]);
   const [nextCursor, setNextCursor] = useState<ScrapsResponse["nextCursor"]>(null);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -493,7 +491,7 @@ export function ScrapsPage() {
         if (!mountedRef.current) return;
         // Anything the first load was still gathering is in this list.
         requestGeneration.current += 1;
-        setPictureOf(() => freshPictures);
+        setCopyLookup(() => freshPictures);
         setListed(
           fresh.filter((record) => !deletedIdsRef.current.has(record.id)),
         );
@@ -528,7 +526,7 @@ export function ScrapsPage() {
           fetchPictures(),
         ]);
         if (!cancelled) {
-          setPictureOf(() => pictures);
+          setCopyLookup(() => pictures);
           setListed(response.scraps);
           setNextCursor(response.nextCursor);
           setError(null);

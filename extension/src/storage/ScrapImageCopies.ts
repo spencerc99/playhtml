@@ -10,6 +10,7 @@ import {
   type StoredCopySummary,
 } from "./imageCopyPolicy";
 import type { PictureLook } from "./pictureLook";
+import type { CopyLook, CopyLookup } from "./samePictures";
 
 const DB_NAME = "scrap_image_copies_db";
 const DB_VERSION = 3;
@@ -595,23 +596,17 @@ export async function readSmallestImage(
   });
 }
 
-/** Names the picture an image scrap shows, when its copy has been looked at. */
-export type PictureLookup = (image: {
-  src: string;
-  contentHash?: string;
-}) => string | undefined;
-
 /**
  * Reads which picture every copy shows. A scrap is looked up by its
  * fingerprint, since one address can serve different pictures over time, and
  * by its address only when it has none.
  */
-export async function readPictures(): Promise<PictureLookup> {
+export async function readPictures(): Promise<CopyLookup> {
   const [looks, sources] = await Promise.all([listLooks(), listImageSources()]);
-  const byHash = new Map(looks.map((row) => [row.hash, row.picture]));
-  const bySrc = new Map(
-    sources.map((row) => [row.src, byHash.get(row.hash)]),
-  );
+  const byHash = new Map<string, CopyLook>();
+  for (const { hash, storedAt, picture } of looks)
+    if (picture !== undefined) byHash.set(hash, { hash, storedAt, picture });
+  const bySrc = new Map(sources.map((row) => [row.src, byHash.get(row.hash)]));
   return ({ src, contentHash }) =>
     contentHash ? byHash.get(contentHash) : bySrc.get(src);
 }

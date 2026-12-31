@@ -8,6 +8,7 @@ import type { ScrapSource } from '@movement/utils/scrapPhotoGroups'
 import { LocalEventStore } from '../storage/LocalEventStore'
 import { ImageFingerprints } from '../storage/imageFingerprints'
 import { PictureMatcher } from '../storage/PictureMatcher'
+import { nameSamePictures } from '../storage/samePictures'
 import { readPictures } from '../storage/ScrapImageCopies'
 import { ImageCopier } from '../storage/ImageCopier'
 import { WalkingRecordLoader } from '../history/WalkingRecordLoader'
@@ -198,7 +199,7 @@ async function readSessionScraps(
 ): Promise<SessionScrapsAnswer> {
   const now = Date.now()
   const floor = now - SESSION_LOOKBACK_MS
-  const candidates: SessionScrapCandidate[] = []
+  const candidates: (SessionScrapCandidate & { domain: string })[] = []
   let cursor: { ts: number; id: string } | undefined
   for (;;) {
     const page = await store.queryEventPage('element', 500, cursor)
@@ -214,9 +215,10 @@ async function readSessionScraps(
     if (reachedFloor || !page.nextCursor) break
     cursor = page.nextCursor
   }
-  const pictureOf = await readPictures().catch(() => undefined)
+  const lookup = await readPictures().catch(() => () => undefined)
+  const names = nameSamePictures(candidates, lookup)
   return selectSessionScraps(
-    candidates.map((scrap) => ({ ...scrap, picture: pictureOf?.(scrap) })),
+    candidates.map((scrap, index) => ({ ...scrap, picture: names[index] })),
     { now, since, until },
   )
 }
