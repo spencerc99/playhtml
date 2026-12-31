@@ -1,5 +1,5 @@
 // ABOUTME: Exercises the internal "everyone's trails" page overlay in Chromium with the built extension.
-// ABOUTME: Opens it from the #wwo-trails hash against a loopback Worker and checks gating, trails, and hidden controls.
+// ABOUTME: Opens it from the #wwo-trails hash against a loopback Worker and checks gating, trails, the saved image, and hidden controls.
 
 // Build first with `VITE_WORKER_URL=http://127.0.0.1:18787 bun run build-extension`
 // so the extension's Worker calls reach the loopback Worker below. A production
@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
-import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -139,9 +139,9 @@ async function setAccess(available) {
 
 const host = (page) => page.locator("#playhtml-historical-overlay-root");
 
-/** Counts screenshot pixels near any fixture participant color. */
-async function trailPixelCount(page) {
-  const shot = (await page.screenshot()).toString("base64");
+/** Counts pixels near any fixture participant color, on the page or in a PNG. */
+async function trailPixelCount(page, png) {
+  const shot = (png ?? (await page.screenshot())).toString("base64");
   return page.evaluate(
     async ({ data, colors }) => {
       const rgb = colors.map((hex) =>
@@ -236,7 +236,23 @@ try {
     });
   console.log(`ok everyone: ${everyonePixels} trail pixels, controls shown`);
 
-  // 3. Hiding the controls leaves only the trails.
+  // 3. "save image" downloads the page with its trails drawn over it. The
+  // overlay is a closed shadow root, so the button is clicked by position: the
+  // panel's second row from the bottom, first in line.
+  const downloading = page.waitForEvent("download");
+  await page.mouse.click(1100 - 20 - 280 + 55, 760 - 20 - 46);
+  const download = await downloading;
+  const picture = await readFile(await download.path());
+  if (evidence)
+    await writeFile(resolve(evidence, "saved-image.png"), picture);
+  const savedPixels = await trailPixelCount(page, picture);
+  assert.ok(
+    savedPixels > 500,
+    `expected trails in the saved image, saw ${savedPixels} colored pixels`,
+  );
+  console.log(`ok save image: ${savedPixels} trail pixels in the picture`);
+
+  // 4. Hiding the controls leaves only the trails.
   await page.keyboard.press("d");
   await page.keyboard.press("d");
   await page.waitForFunction(
@@ -251,7 +267,7 @@ try {
     });
   console.log("ok hide ui: double-tap d");
 
-  // 4. The hash can ask for hidden controls up front, and switching back to "mine" works.
+  // 5. The hash can ask for hidden controls up front, and switching back to "mine" works.
   const clean = await context.newPage();
   await clean.goto(`${origin}${PAGE_PATH}#wwo-trails=everyone&wwo-ui=hidden`);
   await clean.waitForFunction(() => {

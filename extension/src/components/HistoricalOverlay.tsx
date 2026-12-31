@@ -29,7 +29,7 @@ import { PaperGrainLayer } from "./PaperGrainLayer";
 import { usePhoneLayout } from "../entrypoints/scraps/phoneLayout";
 
 // Import visualization components from movement
-import { AnimatedTrails } from "@movement/components/AnimatedTrails";
+import { InkTrails } from "@movement/components/InkTrails";
 import {
   AnimatedClicks,
   type ScheduledClick,
@@ -122,6 +122,8 @@ export function HistoricalOverlay({
   // Whose trails `events` holds, so a source switch never reports the old
   // source's events as the new one's.
   const [loadedSource, setLoadedSource] = useState<TrailSource | null>(null);
+  /** Which request the events answer. */
+  const [loadedKey, setLoadedKey] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   // Hides the overlay controls while the tab is captured so the saved image
@@ -256,6 +258,7 @@ export function HistoricalOverlay({
     const loadData = async () => {
       if (cached) {
         setEvents(cached);
+        setLoadedKey(cacheKey);
         setLoadedSource(source);
         setError(null);
         setLoading(false);
@@ -285,6 +288,7 @@ export function HistoricalOverlay({
         if (!cached || !sameTrails(cached, historicalEvents)) {
           setEvents(historicalEvents);
         }
+        setLoadedKey(cacheKey);
         setLoadedSource(source);
         setLoading(false);
       } catch (err) {
@@ -654,8 +658,8 @@ export function HistoricalOverlay({
   // Always use position: fixed to avoid:
   // 1. Extending the page's scrollable area (position: absolute inflates scroll height)
   // 2. Containment issues when an ancestor has position/overflow set
-  // In doc mode, AnimatedTrails updates its SVG viewBox imperatively each frame
-  // to track window.scrollX/scrollY, making trails appear glued to the page.
+  // In doc mode, InkTrails follows window.scrollX/scrollY each frame, making
+  // trails appear glued to the page.
   const overlayStyles: React.CSSProperties = {
     position: "fixed",
     top: 0,
@@ -1149,7 +1153,10 @@ export function HistoricalOverlay({
       {!loading && events.length > 0 && (
         <>
           {settings.showCursorTrails && (
-            <AnimatedTrails
+            <InkTrails
+              // Drawn trails stay, so other people's or another page's need a
+              // canvas of their own.
+              key={loadedKey}
               trailStates={trailStates}
               timeRange={timeRange}
               showClickRipples={!settings.showCursorClicks}

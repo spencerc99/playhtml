@@ -29,7 +29,7 @@ export function selectArchiveTrailHandoffAction(
 export function createCompletedTrailResidue(
   trailStates: TrailState[],
   limit: number,
-  completionFadeMs: number,
+  elapsedMs: number,
 ): TrailState[] {
   if (limit <= 0) return [];
 
@@ -41,7 +41,12 @@ export function createCompletedTrailResidue(
     .slice(-limit)
     .map((trailState) => ({
       ...trailState,
-      startOffsetMs: -trailState.durationMs - completionFadeMs,
+      // When it was drawn, on the next batch's clock, so its fade and its place
+      // among the others carry on where they were.
+      startOffsetMs: Math.min(
+        trailState.startOffsetMs - elapsedMs,
+        -trailState.durationMs,
+      ),
     }));
 }
 
@@ -60,7 +65,8 @@ export function useArchiveTrailHandoff(
   contextKey: string,
   enabled: boolean,
   residueLimit: number,
-  completionFadeMs: number,
+  /** How far into its loop the batch on the page has played. */
+  getElapsedMs: () => number,
 ): TrailState[] {
   const cycleKeyRef = useRef(cycleKey);
   const contextKeyRef = useRef(contextKey);
@@ -97,7 +103,7 @@ export function useArchiveTrailHandoff(
       residueRef.current = createCompletedTrailResidue(
         activeTrailStatesRef.current,
         residueLimit,
-        completionFadeMs,
+        getElapsedMs(),
       );
       contextResetPendingRef.current = false;
       cycleKeyRef.current = cycleKey;

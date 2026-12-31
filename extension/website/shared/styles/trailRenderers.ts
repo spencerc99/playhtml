@@ -1,6 +1,8 @@
 // ABOUTME: Trail visual style renderers -- encapsulate all per-frame styling logic.
 // ABOUTME: Each renderer is a plain object with init and update methods called by the animation loop.
 
+import type { InkStyle } from "../ink/InkCanvas";
+
 export interface TrailStyleParams {
   pathEl: SVGPathElement;
   haloEl?: SVGPathElement | null;
@@ -13,7 +15,7 @@ export interface TrailStyleParams {
   fixedMonoStrokeWidth: number;
 }
 
-function parseColor(input: string): [number, number, number] | null {
+export function parseColor(input: string): [number, number, number] | null {
   const s = input.trim().toLowerCase();
   if (s === "white") return [1, 1, 1];
   if (s === "black") return [0, 0, 0];
@@ -21,7 +23,10 @@ function parseColor(input: string): [number, number, number] | null {
   if (s.startsWith("#")) {
     let hex = s.slice(1);
     if (hex.length === 3 || hex.length === 4) {
-      hex = hex.split("").map((c) => c + c).join("");
+      hex = hex
+        .split("")
+        .map((c) => c + c)
+        .join("");
     }
     // #rrggbbaa: see-through person colors. Alpha doesn't affect the
     // background-distance or plate math, so only the RGB part is read.
@@ -67,6 +72,12 @@ function parseColor(input: string): [number, number, number] | null {
   }
 
   return null;
+}
+
+// The alpha of a see-through person color (#rrggbbaa); 1 for anything else.
+function parseAlpha(input: string): number {
+  const hex = input.trim();
+  return /^#[0-9a-f]{8}$/i.test(hex) ? parseInt(hex.slice(7), 16) / 255 : 1;
 }
 
 // --bg warm linen. Trails close to this color in RGB space disappear.
@@ -146,6 +157,14 @@ export interface TrailRenderer {
   getCursorColor(trailColor: string, cursorType?: string): string;
   // Returns the color for click/hold ripples
   getClickColor(trailColor: string): string;
+  // The same look as updatePath, as numbers for the GPU ink renderer.
+  /** How visible its ink is on the GPU, against the trail opacity setting. */
+  inkOpacity: number;
+  getInkStyle(
+    trailColor: string,
+    strokeWidth: number,
+    fixedMonoStrokeWidth: number,
+  ): InkStyle;
 }
 
 // Cursor-type-to-monochrome-style mapping for black & white rendering mode
@@ -165,7 +184,10 @@ interface AppliedAttributes {
   strokeWidth?: string;
 }
 
-const appliedAttributesByPath = new WeakMap<SVGPathElement, AppliedAttributes>();
+const appliedAttributesByPath = new WeakMap<
+  SVGPathElement,
+  AppliedAttributes
+>();
 
 function setPathAttribute(
   pathEl: SVGPathElement,
@@ -236,7 +258,14 @@ export const colorRenderer: TrailRenderer = {
   getStrokeSize(strokeWidth) {
     return strokeWidth;
   },
-  updatePath({ pathEl, haloEl, pathData, trailOpacity, strokeWidth, trailColor }) {
+  updatePath({
+    pathEl,
+    haloEl,
+    pathData,
+    trailOpacity,
+    strokeWidth,
+    trailColor,
+  }) {
     setPathAttribute(pathEl, "d", pathData);
     setPathAttribute(pathEl, "fill", trailColor);
     setPathAttribute(pathEl, "opacity", String(trailOpacity));
@@ -277,6 +306,26 @@ export const colorRenderer: TrailRenderer = {
   getClickColor(trailColor) {
     return trailColor;
   },
+  inkOpacity: 1,
+  getInkStyle(trailColor, strokeWidth) {
+    const distance = getDistanceFromBg(trailColor);
+    const plateColor =
+      distance < PLATE_DISTANCE_THRESHOLD
+        ? parseColor(getPlateColor(trailColor, distance) ?? "")
+        : null;
+    return {
+      color: parseColor(trailColor) ?? [0, 0, 0],
+      alpha: parseAlpha(trailColor),
+      width: strokeWidth,
+      plate: plateColor && {
+        color: plateColor,
+        opacity: PLATE_OPACITY_FACTOR,
+        // The SVG plate strokes the outline's edge, so half of it shows.
+        growth: (strokeWidth * (PLATE_STROKE_MULTIPLIER - 1)) / 2,
+      },
+      textured: false,
+    };
+  },
 };
 
 export const monochromeRenderer: TrailRenderer = {
@@ -304,6 +353,16 @@ export const monochromeRenderer: TrailRenderer = {
   },
   getClickColor() {
     return "#000";
+  },
+  inkOpacity: 0.8,
+  getInkStyle(_trailColor, _strokeWidth, fixedMonoStrokeWidth) {
+    return {
+      color: [0, 0, 0],
+      alpha: 1,
+      width: fixedMonoStrokeWidth,
+      plate: null,
+      textured: true,
+    };
   },
 };
 

@@ -19,6 +19,7 @@ import {
   TrailPath,
   TrailCursor,
   COMPLETED_OPACITY,
+  strokeVariant,
   type ImperativeTrailHandle,
   type ImperativeTrailCursorHandle,
 } from "./trailPrimitives";
@@ -182,15 +183,6 @@ export function createLiveSoundFrame(
   };
 }
 
-/** Tiny deterministic hash of a string to a small int, for per-trail variation. */
-function hashKey(key: string): number {
-  let h = 0;
-  for (let i = 0; i < key.length; i++) {
-    h = (h * 31 + key.charCodeAt(i)) | 0;
-  }
-  return Math.abs(h);
-}
-
 /** A trail LiveTrails is keeping on screen, including its current arrival or
  * departure transition. */
 interface KeptTrail {
@@ -198,7 +190,7 @@ interface KeptTrail {
   visibility: TrailVisibilityTransition | null;
 }
 
-interface LiveTrailsProps {
+export interface LiveTrailsProps {
   trailStates: TrailState[];
   frozen?: boolean;
   visible?: boolean;
@@ -870,7 +862,7 @@ export const LiveTrails: React.FC<LiveTrailsProps> = memo(
                   else trailHandles.current.delete(key);
                 }}
                 trailState={ts}
-                fixedMonoStrokeWidth={1 + (hashKey(key) % 5)}
+                fixedMonoStrokeWidth={strokeVariant(key)}
                 renderer={renderer}
               />
             );
