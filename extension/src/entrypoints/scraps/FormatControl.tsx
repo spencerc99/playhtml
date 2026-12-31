@@ -4,38 +4,42 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useMenuEscape } from "./useMenuEscape";
 import {
-  COLLAGE_FORMATS,
-  FORMAT_NAMES,
   PAPER_TONES,
   isPaperColor,
-  type CollageFormatName,
   type CollagePaper,
+  type CollageSize,
 } from "./collageFormats";
 
-interface FormatControlProps {
-  format: CollageFormatName;
+interface FormatControlProps<Name extends string> {
+  /** The sizes on offer, one of which is the collage's own. */
+  sizes: readonly CollageSize<Name>[];
+  format: Name;
   paper: CollagePaper;
   /** Zoom the frame is shown at, so the readout can say so. */
   zoom: number;
   /** Switching with pieces already down asks first. */
   pieceCount: number;
-  onFormat: (format: CollageFormatName) => void;
+  /** Other people are on this collage too, so the question says so. */
+  forEveryone?: boolean;
+  onFormat: (format: Name) => void;
   onPaper: (paper: CollagePaper) => void;
 }
 
-export function FormatControl({
+export function FormatControl<Name extends string>({
+  sizes,
   format,
   paper,
   zoom,
   pieceCount,
+  forEveryone = false,
   onFormat,
   onPaper,
-}: FormatControlProps) {
-  const [pending, setPending] = useState<CollageFormatName | null>(null);
+}: FormatControlProps<Name>) {
+  const [pending, setPending] = useState<CollageSize<Name> | null>(null);
   const [open, setOpen] = useState(false);
   const holderRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
-  const current = COLLAGE_FORMATS[format];
+  const current = sizes.find((size) => size.name === format) ?? sizes[0];
   const customColor = !PAPER_TONES.some((tone) => tone.color === paper.color);
 
   const close = () => {
@@ -59,10 +63,10 @@ export function FormatControl({
     return () => window.removeEventListener("pointerdown", onPointerDown);
   }, [open]);
 
-  const choose = (next: CollageFormatName) => {
-    if (next === format) return;
+  const choose = (next: CollageSize<Name>) => {
+    if (next.name === format) return;
     if (pieceCount === 0) {
-      onFormat(next);
+      onFormat(next.name);
       return;
     }
     setPending(next);
@@ -117,14 +121,14 @@ export function FormatControl({
         >
           <p className="collage-studio__label">size</p>
           <div className="collage-format__row">
-            {FORMAT_NAMES.map((name) => (
+            {sizes.map((size) => (
               <button
-                key={name}
+                key={size.name}
                 type="button"
-                className={`collage-chip${name === format ? " collage-chip--active" : ""}`}
-                onClick={() => choose(name)}
+                className={`collage-chip${size.name === format ? " collage-chip--active" : ""}`}
+                onClick={() => choose(size)}
               >
-                {COLLAGE_FORMATS[name].label}
+                {size.label}
               </button>
             ))}
           </div>
@@ -132,14 +136,14 @@ export function FormatControl({
           {pending && (
             <p className="collage-format__confirm">
               <span>
-                change to {COLLAGE_FORMATS[pending].label}? pieces keep their
-                places.
+                change to {pending.label}
+                {forEveryone ? " for everyone" : ""}? pieces keep their places.
               </span>
               <button
                 type="button"
                 className="collage-action"
                 onClick={() => {
-                  onFormat(pending);
+                  onFormat(pending.name);
                   setPending(null);
                 }}
               >

@@ -324,6 +324,30 @@ input {
   font-size: 11px;
 }
 
+// The studio fills the page, with undo at the top left, its views at the top
+// right and its bar along the bottom. The page's own controls sit in the gap
+// between the first two, so they cover neither the collage nor the bar.
+@media (min-width: 701px) {
+  .walking-together[data-stage="collage"] {
+    .walk-chat-dock {
+      top: 15px;
+      right: 232px;
+    }
+
+    .stage-switch {
+      top: 17px;
+      right: 340px;
+      bottom: auto;
+    }
+
+    .admin-panel {
+      top: 15px;
+      right: 402px;
+      bottom: auto;
+    }
+  }
+}
+
 // Alt+A hides every admin control for a clean screen share (adminControls.ts).
 [data-admin-hidden] [data-admin-control] {
   display: none !important;

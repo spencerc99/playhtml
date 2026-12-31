@@ -12,6 +12,7 @@ import "@fontsource/lora/latin-400-italic.css";
 import "@fontsource/lora/latin-600.css";
 import "@fontsource/lora/latin-700.css";
 import "./scraps.scss";
+import { COLLAGE_CHIP_STYLES } from "./collageChipStyles";
 import { groupPhotoEncounters } from "@movement/utils/scrapPhotoGroups";
 import { ExtensionPageNav } from "../../components/ExtensionPageNav";
 import { useDarkMode } from "../../utils/useDarkMode";
@@ -613,26 +614,7 @@ export function ScrapsPage() {
       </div>
 
       <style>{`
-        .collage-chip {
-          padding: 3px 7px;
-          border: 1px solid color-mix(in srgb, var(--wwo-ink, #3d3833) 18%, transparent);
-          border-radius: 3px;
-          background: transparent;
-          color: var(--wwo-text-muted, #827a72);
-          font-family: "Martian Mono", monospace;
-          font-size: 9px;
-          letter-spacing: 0.03em;
-          cursor: pointer;
-        }
-        .collage-chip:hover {
-          border-color: color-mix(in srgb, var(--wwo-ink, #3d3833) 35%, transparent);
-          color: var(--wwo-text, #3d3833);
-        }
-        .collage-chip--active {
-          background: color-mix(in srgb, var(--wwo-ink, #3d3833) 8%, transparent);
-          border-color: color-mix(in srgb, var(--wwo-ink, #3d3833) 40%, transparent);
-          color: var(--wwo-text, #3d3833);
-        }
+        ${COLLAGE_CHIP_STYLES}
         .collage-mode-switch {
           display: inline-flex;
           gap: 3px;
