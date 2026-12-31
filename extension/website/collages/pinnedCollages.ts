@@ -35,4 +35,16 @@ export const PINNED_COLLAGES: readonly PinnedCollage[] = [
   { id: "t5mdEEwfTbAkdMwUHk0J6g", by: DAN },
   // "you can see everything"
   { id: "Nrz8x6uOpGSKdmN2N9gLdA", by: SPENCER },
+  // "america"
+  { id: "IJRKvuSlovSTbNT8X-XN1w", by: SPENCER },
+  // "masking"
+  { id: "ft7mkff8bWnfO6oUY7FpgQ", by: SPENCER },
+  // "rock study"
+  { id: "LOQZKqhgLEYAKYTw9pPaPQ", by: SPENCER },
+  // "gravel study"
+  { id: "R-t5Tdd2GdmmUN2wN7RVfg", by: SPENCER },
+  // "taiwan pottery"
+  { id: "7Uuoq5SI-cRM1bNA5zTpGw", by: SPENCER },
+  // "button study"
+  { id: "DhwOyXn5H4bj7r-yotYbxA", by: SPENCER },
 ];
