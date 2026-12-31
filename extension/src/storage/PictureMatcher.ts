@@ -126,6 +126,7 @@ export class PictureMatcher {
   private async match(copy: {
     hash: string;
     storedAt: number;
+    picture?: string;
   }): Promise<boolean> {
     const known = (this.known ??= await this.readKnown());
     const image = await readSmallestImage(copy.hash);
@@ -138,12 +139,12 @@ export class PictureMatcher {
     }
     // One that cannot be described is still recorded, so it is not tried again.
     if (!look) {
-      await storeLook(copy);
+      await storeLook({ hash: copy.hash, storedAt: copy.storedAt });
       return false;
     }
     const coarse = coarseLook(look);
     const twin = await this.findTwin(look, coarse, known);
-    const picture = twin ?? copy.hash;
+    const picture = copy.picture ?? twin ?? copy.hash;
     const stored = await storeLook(
       { ...copy, picture, aspect: look.aspect, tiles: look.tiles },
       look.luma,

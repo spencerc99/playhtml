@@ -13,6 +13,7 @@ import {
   closeImageCopies,
   dropImageSources,
   listCopiesToLookAt,
+  listEvictedSources,
   listLooks,
   readPictures,
   storeImageCopy,
@@ -129,11 +130,29 @@ describe("PictureMatcher", () => {
     );
   });
 
-  it("forgets the look of a copy let go to save space", async () => {
-    await store("old", 10);
+  it("still knows the picture of copies let go to save space", async () => {
+    await store("thumbnail", 10);
+    await store("original", 10);
     await new PictureMatcher(lookAt).run();
     await trimImageCopies(1);
+    expect((await listLooks()).every((row) => !row.tiles)).toBe(true);
+
+    const lookup = await readPictures();
+    expect(lookup({ src: src("thumbnail") })?.picture).toBe("thumbnail");
+    expect(lookup({ src: "gone", contentHash: "original" })?.picture).toBe(
+      "thumbnail",
+    );
+
+    // Met again, it rejoins its picture though nothing is left to match it to.
+    await store("original", 10);
+    await new PictureMatcher(lookAt).run();
+    expect((await readPictures())({ src: src("original") })?.picture).toBe(
+      "thumbnail",
+    );
+
+    await dropImageSources([src("thumbnail"), src("original")]);
     expect(await listLooks()).toEqual([]);
+    expect(await listEvictedSources()).toEqual([]);
   });
 
   it("goes by the fingerprint when an address has served two pictures", async () => {

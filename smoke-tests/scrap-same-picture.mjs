@@ -310,6 +310,14 @@ try {
     }
     await launch(build);
     // The regular pass over stored pictures, without waiting for its minute.
+    // Set too early, the background's own alarm would replace this one.
+    await expect
+      .poll(() =>
+        worker.evaluate(
+          async () => !!(await chrome.alarms.get("copyScrapImages")),
+        ),
+      )
+      .toBe(true);
     await worker.evaluate(() =>
       chrome.alarms.create("copyScrapImages", { when: Date.now() }),
     );

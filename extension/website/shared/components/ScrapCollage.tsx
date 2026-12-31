@@ -2812,8 +2812,21 @@ export function ScrapCollage({
         : archiveScraps.filter((item) => selectedKeys.has(item.key)),
     [archiveScraps, selectedKeys],
   );
-  const bulkTargets =
-    selectedScraps.length > 0 ? selectedScraps : archiveScraps;
+  // Never the whole archive: a selection that is gone must not widen to it.
+  const bulkTargets = useMemo(
+    () =>
+      selectedKeys.size > 0
+        ? selectedScraps
+        : filtersActive
+          ? archiveScraps
+          : [],
+    [archiveScraps, filtersActive, selectedKeys, selectedScraps],
+  );
+  // A selected scrap that was deleted or folded into another is let go.
+  useEffect(() => {
+    if (selectedScraps.length === selectedKeys.size) return;
+    setSelectedKeys(new Set(selectedScraps.map((item) => item.key)));
+  }, [selectedKeys, selectedScraps]);
   // A selection belongs to one view of the archive; changing what it shows lets go.
   useEffect(() => {
     setSelectedKeys((current) => (current.size === 0 ? current : new Set()));
@@ -2822,8 +2835,22 @@ export function ScrapCollage({
   useEffect(() => {
     setBulkDeleteStep("idle");
   }, [selectedKind, shape, places, search, when, selectedKeys]);
+  // The same goes for scraps that arrive, leave or regroup while it is open.
+  const confirmedKeysRef = useRef<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    const confirmed = confirmedKeysRef.current;
+    if (
+      bulkTargets.length !== confirmed.size ||
+      bulkTargets.some((item) => !confirmed.has(item.key))
+    )
+      setBulkDeleteStep((step) => (step === "confirm" ? "idle" : step));
+  }, [bulkTargets]);
+  const askToDeleteBulk = () => {
+    confirmedKeysRef.current = new Set(bulkTargets.map((item) => item.key));
+    setBulkDeleteStep("confirm");
+  };
   const deleteFiltered = () => {
-    if (!onDeleteScraps) return;
+    if (!onDeleteScraps || bulkTargets.length === 0) return;
     setBulkDeleteStep("deleting");
     onDeleteScraps(bulkTargets)
       .then(() => {
@@ -4032,7 +4059,7 @@ export function ScrapCollage({
                           <button
                             type="button"
                             className="scrap-collage__text-action"
-                            onClick={() => setBulkDeleteStep("confirm")}
+                            onClick={askToDeleteBulk}
                           >
                             delete{" "}
                             {bulkTargets.length === 1

@@ -12,6 +12,7 @@ import {
   listCollagePins,
   listDeletedSources,
   listImageSources,
+  listEvictedSources,
   listImageSourcesStoredBefore,
   listWaitingSources,
   noteDeletedSources,
@@ -171,7 +172,11 @@ export class ImageCopier {
 
   /** The same for a cleared history: every copy no collage holds goes. */
   async forgetAll(): Promise<void> {
-    await this.forgetDeleted((await listImageSources()).map((row) => row.src));
+    const [sources, evicted] = await Promise.all([
+      listImageSources(),
+      listEvictedSources(),
+    ]);
+    await this.forgetDeleted([...sources.map((row) => row.src), ...evicted]);
   }
 
   /** Drops copies noted as deleted, between downloads so the two never overlap. */

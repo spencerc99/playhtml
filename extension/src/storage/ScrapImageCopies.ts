@@ -30,6 +30,7 @@ const META = "meta";
 
 /** Which picture each copy shows, by content hash; copies that look the same share one. */
 const LOOKS = "looks";
+const LOOKS_BY_EVICTED_SRC = "evictedSrcs";
 /** The larger half of each description, read only for pairs that might match. */
 const LOOK_DETAILS = "look_details";
 
@@ -82,7 +83,10 @@ function openDatabase(): Promise<IDBDatabase> {
         db.createObjectStore(PINS, { keyPath: "collageId" });
       }
       if (!db.objectStoreNames.contains(LOOKS)) {
-        db.createObjectStore(LOOKS, { keyPath: "hash" });
+        const looks = db.createObjectStore(LOOKS, { keyPath: "hash" });
+        looks.createIndex(LOOKS_BY_EVICTED_SRC, "evictedSrcs", {
+          multiEntry: true,
+        });
       }
       if (!db.objectStoreNames.contains(LOOK_DETAILS)) {
         db.createObjectStore(LOOK_DETAILS, { keyPath: "hash" });
@@ -455,10 +459,24 @@ export async function trimImageCopies(
         transaction.objectStore(COPIES).delete(hash);
         transaction.objectStore(BLOBS).delete(hash);
         transaction.objectStore(PREVIEWS).delete(hash);
-        transaction.objectStore(LOOKS).delete(hash);
         transaction.objectStore(LOOK_DETAILS).delete(hash);
         const keys = await requestResult(byHash.getAllKeys(hash));
         for (const key of keys) sources.delete(key);
+        // Its scraps are still listed, so they stay with their picture.
+        const looks = transaction.objectStore(LOOKS);
+        const look = (await requestResult(looks.get(hash))) as
+          | LookRow
+          | undefined;
+        if (look?.picture === undefined) {
+          looks.delete(hash);
+        } else {
+          looks.put({
+            hash,
+            storedAt: look.storedAt,
+            picture: look.picture,
+            evictedSrcs: keys as string[],
+          } satisfies LookRow);
+        }
       }
       const evictedSet = new Set(evicted);
       const totalBytes = budgetCopies
@@ -498,6 +516,11 @@ export interface LookRow {
   picture?: string;
   aspect?: number;
   tiles?: Uint8Array;
+  /**
+   * Set once the copy itself was let go to save space: the image URLs that
+   * pointed at it. Only which picture it showed is still known then.
+   */
+  evictedSrcs?: string[];
 }
 
 interface LookDetailRow {
@@ -505,16 +528,28 @@ interface LookDetailRow {
   luma: Uint8Array;
 }
 
-/** Copies nothing has looked at yet, oldest first. */
+/**
+ * Copies nothing has looked at yet, oldest first. One let go earlier and
+ * stored again comes with the picture it was known to show.
+ */
 export async function listCopiesToLookAt(): Promise<
-  Pick<ImageCopy, "hash" | "storedAt">[]
+  Pick<LookRow, "hash" | "storedAt" | "picture">[]
 > {
   return transact([COPIES, LOOKS], "readonly", async (transaction) => {
-    const [held, looked] = await Promise.all([
+    const looks = transaction.objectStore(LOOKS);
+    const [held, looked, evicted] = await Promise.all([
       requestResult(transaction.objectStore(COPIES).getAllKeys()),
-      requestResult(transaction.objectStore(LOOKS).getAllKeys()),
+      requestResult(looks.getAllKeys()),
+      requestResult(looks.index(LOOKS_BY_EVICTED_SRC).getAll()) as Promise<
+        LookRow[]
+      >,
     ]);
     const done = new Set(looked);
+    const pictures = new Map<IDBValidKey, string | undefined>();
+    for (const { hash, picture } of evicted) {
+      done.delete(hash);
+      pictures.set(hash, picture);
+    }
     const waiting = await Promise.all(
       held
         .filter((hash) => !done.has(hash))
@@ -526,7 +561,10 @@ export async function listCopiesToLookAt(): Promise<
         ),
     );
     return waiting
-      .map(({ hash, storedAt }) => ({ hash, storedAt }))
+      .map(({ hash, storedAt }) => {
+        const picture = pictures.get(hash);
+        return { hash, storedAt, ...(picture ? { picture } : {}) };
+      })
       .sort((first, second) => first.storedAt - second.storedAt);
   });
 }
@@ -606,7 +644,10 @@ export async function readPictures(): Promise<CopyLookup> {
   const byHash = new Map<string, CopyLook>();
   for (const { hash, storedAt, picture } of looks)
     if (picture !== undefined) byHash.set(hash, { hash, storedAt, picture });
-  const bySrc = new Map(sources.map((row) => [row.src, byHash.get(row.hash)]));
+  const bySrc = new Map<string, CopyLook | undefined>();
+  for (const { hash, evictedSrcs = [] } of looks)
+    for (const src of evictedSrcs) bySrc.set(src, byHash.get(hash));
+  for (const { src, hash } of sources) bySrc.set(src, byHash.get(hash));
   return ({ src, contentHash }) =>
     contentHash ? byHash.get(contentHash) : bySrc.get(src);
 }
@@ -724,6 +765,32 @@ export async function settleWaitingSources(
   });
 }
 
+/** Forgets which picture an image URL showed, for a copy already let go. */
+async function forgetEvicted(
+  transaction: IDBTransaction,
+  src: string,
+): Promise<void> {
+  const looks = transaction.objectStore(LOOKS);
+  const rows = (await requestResult(
+    looks.index(LOOKS_BY_EVICTED_SRC).getAll(src),
+  )) as LookRow[];
+  for (const row of rows) {
+    const evictedSrcs = row.evictedSrcs?.filter((other) => other !== src);
+    if (evictedSrcs?.length) looks.put({ ...row, evictedSrcs });
+    else looks.delete(row.hash);
+  }
+}
+
+/** Every image URL whose copy was let go while its picture is still known. */
+export async function listEvictedSources(): Promise<string[]> {
+  return transact([LOOKS], "readonly", async (transaction) => {
+    const rows = (await requestResult(
+      transaction.objectStore(LOOKS).index(LOOKS_BY_EVICTED_SRC).getAll(),
+    )) as LookRow[];
+    return [...new Set(rows.flatMap((row) => row.evictedSrcs ?? []))];
+  });
+}
+
 /**
  * Drops the copies of these image URLs, bytes and preview included, and
  * returns the URLs dropped. One a saved collage still holds is left alone, and
@@ -748,6 +815,7 @@ export async function dropImageSources(
       for (const src of new Set(srcs)) {
         if (pinned.has(src)) continue;
         dropped.push(src);
+        await forgetEvicted(transaction, src);
         const row = (await requestResult(sources.get(src))) as
           | SourceRow
           | undefined;

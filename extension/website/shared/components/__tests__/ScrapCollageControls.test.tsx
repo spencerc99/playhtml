@@ -636,4 +636,79 @@ describe("ScrapCollage controls", () => {
     expect(count("are.na")).toBe("1");
     expect(count("example.com")).toBe("0");
   });
+
+  describe("deleting several scraps", () => {
+    const button = (text: string) =>
+      [
+        ...container.querySelectorAll<HTMLButtonElement>(
+          ".scrap-collage__bulk-delete button",
+        ),
+      ].find((candidate) => candidate.textContent?.trim() === text);
+    const onDelete = vi.fn(async (_items: ScrapItem[]) => {});
+    const show = (items: ScrapItem[]) =>
+      act(() => {
+        root.render(
+          <ScrapCollage
+            items={items}
+            seed={1}
+            showKindFilter
+            onDeleteScraps={onDelete}
+          />,
+        );
+      });
+    const select = (key: string) =>
+      act(() => {
+        container
+          .querySelector(`[data-scrap-key="${key}"]`)!
+          .dispatchEvent(
+            new MouseEvent("click", { bubbles: true, shiftKey: true }),
+          );
+      });
+    /** Two images picked up at different sizes that turn out to be one picture. */
+    const regrouped = (items: ScrapItem[]) =>
+      items.map((item) =>
+        item.key === "s0" ? { ...item, key: "picture" } : item,
+      );
+
+    beforeEach(() => {
+      onDelete.mockClear();
+      localStorage.setItem("scraps-drift-layout", "archive");
+    });
+
+    it("never widens to the whole archive when the selected scrap regroups", () => {
+      const items = buildItems(6);
+      show(items);
+      act(() =>
+        [...container.querySelectorAll("button")]
+          .find((candidate) => candidate.textContent === "archive")!
+          .click(),
+      );
+      select("s0");
+      act(() => button("delete this scrap")!.click());
+      expect(button("delete")).toBeDefined();
+
+      show(regrouped(items));
+      expect(container.querySelector(".scrap-collage__bulk-delete")).toBeNull();
+      expect(onDelete).not.toHaveBeenCalled();
+    });
+
+    it("keeps what is still selected, and asks again", async () => {
+      const items = buildItems(6);
+      show(items);
+      act(() =>
+        [...container.querySelectorAll("button")]
+          .find((candidate) => candidate.textContent === "archive")!
+          .click(),
+      );
+      select("s0");
+      select("s2");
+      act(() => button("delete these 2")!.click());
+      show(regrouped(items));
+      expect(button("delete")).toBeUndefined();
+
+      act(() => button("delete this scrap")!.click());
+      await act(async () => button("delete")!.click());
+      expect(onDelete.mock.calls[0][0].map((item) => item.key)).toEqual(["s2"]);
+    });
+  });
 });
