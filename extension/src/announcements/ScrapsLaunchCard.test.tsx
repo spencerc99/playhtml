@@ -351,6 +351,12 @@ describe("ScrapsLaunchCard notice views", () => {
       noticeShown: () =>
         container.querySelector(".scraps-launch__text") !== null,
       scrollToNotice: () => react.act(async () => scrollNoticeIntoView?.()),
+      dismiss: () =>
+        react.act(async () =>
+          container
+            .querySelector<HTMLButtonElement>(".scraps-launch__dismiss")
+            ?.click(),
+        ),
       remount: async () => {
         react.act(() => root.unmount());
         root = createPageRoot(container);
@@ -376,6 +382,29 @@ describe("ScrapsLaunchCard notice views", () => {
       next.container.querySelector(".scraps-launch--compact"),
     ).not.toBeNull();
     next.close();
+  });
+
+  it("keeps the notice for the rest of the page open that reached the limit", async () => {
+    stored[VIEWS_KEY] = 2;
+    const page = await openPage();
+    await page.scrollToNotice();
+    expect(stored[SEEN_KEY]).toBe("dismissed");
+    await page.remount();
+    expect(page.noticeShown()).toBe(true);
+
+    await page.dismiss();
+    await page.remount();
+    expect(page.noticeShown()).toBe(false);
+    page.close();
+  });
+
+  it("honors a dismissal made in another tab when the period changes", async () => {
+    const page = await openPage();
+    await page.scrollToNotice();
+    stored[SEEN_KEY] = "dismissed";
+    await page.remount();
+    expect(page.noticeShown()).toBe(false);
+    page.close();
   });
 
   it("does not count a page open where the notice stayed off screen", async () => {

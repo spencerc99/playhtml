@@ -10,7 +10,13 @@ import {
   type ScrapItem,
 } from "@movement/components/ScrapCollage";
 import { groupScrapEncounters } from "@movement/utils/scrapPhotoGroups";
-import { getState, recordPostcardView, setState } from "./announcement-storage";
+import {
+  getPostcardViews,
+  getState,
+  POSTCARD_VIEW_LIMIT,
+  recordPostcardView,
+  setState,
+} from "./announcement-storage";
 import { scrapsAvailable } from "../scraps-availability";
 import {
   toScrapItem,
@@ -27,9 +33,13 @@ export const PILE_CAPACITY = 50;
 /** How many scraps sit ashore in the card at once while the rest drift in. */
 const PILE_ASHORE_COUNT = 30;
 
-/** Whether this page load has counted a view of the notice. The card remounts as
- * the reader moves between periods, and that is still one viewing. */
-let noticeViewCounted = false;
+/**
+ * What has happened to the notice since this page loaded. The card remounts as
+ * the reader moves between periods, and that is still one viewing: it counts
+ * once, and a notice that just reached its last view stays until the page is
+ * opened again unless the reader dismisses it.
+ */
+let noticeOnThisPage: "unseen" | "counted" | "dismissed" = "unseen";
 
 interface ScrapsResponse {
   scraps?: ScrapRecord[];
@@ -162,14 +172,14 @@ export function ScrapsLaunchCard({
   // view counts only once the notice is on screen. The view that reaches the
   // limit still shows it; the next time the page opens it is gone.
   useEffect(() => {
-    if (!notice || noticeViewCounted) return;
+    if (!notice || noticeOnThisPage !== "unseen") return;
     if (typeof IntersectionObserver === "undefined") return;
     const observer = new IntersectionObserver(
       (entries) => {
         if (!entries.some((entry) => entry.isIntersecting)) return;
         observer.disconnect();
-        if (noticeViewCounted) return;
-        noticeViewCounted = true;
+        if (noticeOnThisPage !== "unseen") return;
+        noticeOnThisPage = "counted";
         recordPostcardView(SCRAPS_LAUNCH_CARD_ID).catch((error: unknown) => {
           console.error(
             "[ScrapsLaunchCard] Could not count a view of the notice:",
@@ -191,9 +201,18 @@ export function ScrapsLaunchCard({
         scrapsAvailable(),
         getState(SCRAPS_LAUNCH_CARD_ID),
       ]);
+      // A notice this page has shown outlasts the view limit, but not a
+      // dismissal made by hand in another tab before the limit was reached.
+      const retiredByViews =
+        seenState === "dismissed" &&
+        noticeOnThisPage === "counted" &&
+        (await getPostcardViews(SCRAPS_LAUNCH_CARD_ID)) >= POSTCARD_VIEW_LIMIT;
       if (cancelled) return;
       setAvailable(featureOn);
-      setTextDismissed(seenState === "dismissed");
+      setTextDismissed(
+        noticeOnThisPage === "dismissed" ||
+          (seenState === "dismissed" && !retiredByViews),
+      );
       if (!featureOn) return;
 
       try {
@@ -230,6 +249,7 @@ export function ScrapsLaunchCard({
   }, [startTs, endTs]);
 
   const onDismiss = useCallback(() => {
+    noticeOnThisPage = "dismissed";
     setTextDismissed(true);
     void setState(SCRAPS_LAUNCH_CARD_ID, "dismissed");
   }, []);
