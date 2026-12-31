@@ -1063,12 +1063,28 @@ function layoutArchiveRows(
   return layout;
 }
 
-/** A rectangle in archive field coordinates. */
-export interface ArchiveRect {
+/** A rectangle in the coordinates of a scrolling field, archive or packed. */
+export interface FieldRect {
   x: number;
   y: number;
   width: number;
   height: number;
+}
+
+/** The keys of the scraps in `layout` whose tiles touch `rect`. */
+export function scrapKeysInRect(
+  layout: readonly ScrapLayout[],
+  rect: FieldRect,
+): string[] {
+  return layout
+    .filter(
+      (scrap) =>
+        scrap.x < rect.x + rect.width &&
+        scrap.x + scrap.width > rect.x &&
+        scrap.y < rect.y + rect.height &&
+        scrap.y + scrap.height > rect.y,
+    )
+    .map((scrap) => scrap.item.key);
 }
 
 /**
@@ -1080,7 +1096,7 @@ export function archiveKeysInRect(
   items: ScrapItem[],
   width: number,
   viewportHeight: number,
-  rect: ArchiveRect,
+  rect: FieldRect,
   seed: number,
   sizeBounds = tierBounds(items),
   display: ScrapDisplay = "grid",
@@ -1090,25 +1106,20 @@ export function archiveKeysInRect(
   // Jitter and clamping can push a tile a row past its own cell.
   const firstRow = Math.floor(rect.y / cell.height) - 1;
   const lastRow = Math.ceil((rect.y + rect.height) / cell.height) + 1;
-  return layoutArchiveRows(
-    items,
-    width,
-    viewportHeight,
-    0,
-    seed,
-    sizeBounds,
-    display,
-    firstRow,
-    lastRow,
-  )
-    .filter(
-      (scrap) =>
-        scrap.x < rect.x + rect.width &&
-        scrap.x + scrap.width > rect.x &&
-        scrap.y < rect.y + rect.height &&
-        scrap.y + scrap.height > rect.y,
-    )
-    .map((scrap) => scrap.item.key);
+  return scrapKeysInRect(
+    layoutArchiveRows(
+      items,
+      width,
+      viewportHeight,
+      0,
+      seed,
+      sizeBounds,
+      display,
+      firstRow,
+      lastRow,
+    ),
+    rect,
+  );
 }
 
 /**
@@ -1973,7 +1984,7 @@ export const COLLAGE_STYLES = `
     border-radius: 2px;
   }
 
-  /* A drag across a selectable archive draws a selection, never a text one. */
+  /* A drag across a selectable field draws a selection, never a text one. */
   .scrap-collage__scroll--selectable {
     user-select: none;
     -webkit-user-select: none;
@@ -2509,7 +2520,9 @@ export function ScrapContent({
     case "heading":
       return (
         <ScrapBackdrop
-          color={letteringBacking ? inkBackingFor(item.styles, ground) : undefined}
+          color={
+            letteringBacking ? inkBackingFor(item.styles, ground) : undefined
+          }
           ink
           checker={letteringBacking && !hasOwnFill(item.styles.backgroundColor)}
         >
@@ -2797,11 +2810,12 @@ export function ScrapCollage({
     "idle" | "confirm" | "deleting" | "failed"
   >("idle");
   /**
-   * Scraps picked out of the archive by dragging across them or shift-clicking.
+   * Scraps picked out of the archive or the packed field by dragging across
+   * them or shift-clicking.
    * Only offered where scraps can be deleted, since deleting is all a
    * selection is for.
    */
-  const selectable = archiveMode && !!onDeleteScraps;
+  const selectable = (archiveMode || packed) && !!onDeleteScraps;
   const [selectedKeys, setSelectedKeys] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
@@ -2814,10 +2828,10 @@ export function ScrapCollage({
   );
   const bulkTargets =
     selectedScraps.length > 0 ? selectedScraps : archiveScraps;
-  // A selection belongs to one view of the archive; changing what it shows lets go.
+  // A selection belongs to the view it was made in; changing what shows lets go.
   useEffect(() => {
     setSelectedKeys((current) => (current.size === 0 ? current : new Set()));
-  }, [archiveMode, selectedKind, shape, places, search, when]);
+  }, [archiveMode, packed, selectedKind, shape, places, search, when]);
   // A confirmation names a count for one set of scraps; changing them asks again.
   useEffect(() => {
     setBulkDeleteStep("idle");
@@ -3355,8 +3369,8 @@ export function ScrapCollage({
   };
 
   const fieldRef = useRef<HTMLDivElement>(null);
-  const [marquee, setMarquee] = useState<ArchiveRect | null>(null);
-  /** The drag in progress over the archive, before and after it becomes a marquee. */
+  const [marquee, setMarquee] = useState<FieldRect | null>(null);
+  /** The drag in progress over the field, before and after it becomes a marquee. */
   const dragRef = useRef<{
     pointerId: number;
     startClientX: number;
@@ -3394,14 +3408,18 @@ export function ScrapCollage({
       height: Math.abs(pointerY - drag.originY),
     };
     setMarquee(rect);
-    const touched = archiveKeysInRect(
-      archiveScraps,
-      containerSize.width,
-      containerSize.height,
-      rect,
-      layoutSeed,
-      archiveSizeBounds,
-      display,
+    const touched = (
+      packed
+        ? scrapKeysInRect(packedField.layout, rect)
+        : archiveKeysInRect(
+            archiveScraps,
+            containerSize.width,
+            containerSize.height,
+            rect,
+            layoutSeed,
+            archiveSizeBounds,
+            display,
+          )
     ).filter((key) => !failedScraps.has(key));
     const next = new Set(drag.base);
     for (const key of touched) next.add(key);
@@ -3417,7 +3435,7 @@ export function ScrapCollage({
     }
   };
 
-  /** Scrolls the archive while a marquee is held against its top or bottom edge. */
+  /** Scrolls the field while a marquee is held against its top or bottom edge. */
   const autoScroll = () => {
     autoScrollRef.current = null;
     const drag = dragRef.current;
@@ -3457,7 +3475,7 @@ export function ScrapCollage({
   const selectionHandlers: React.HTMLAttributes<HTMLDivElement> = selectable
     ? {
         onPointerDown: (event) => {
-          // Touch drags scroll the archive; a marquee is for a pointer.
+          // Touch drags scroll the field; a marquee is for a pointer.
           if (event.button !== 0 || event.pointerType === "touch") return;
           const field = fieldRef.current;
           if (!field) return;
@@ -3510,7 +3528,7 @@ export function ScrapCollage({
           event.stopPropagation();
         },
         onClick: (event) => {
-          // A click on the archive's open ground lets go of the selection.
+          // A click on the field's open ground lets go of the selection.
           if (
             selectedKeys.size > 0 &&
             !(event.target as Element).closest("[data-scrap-key]")

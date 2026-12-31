@@ -385,6 +385,79 @@ describe("ScrapCollage controls", () => {
     expect(keys).not.toContain("no-size-icon");
   });
 
+  it("selects packed scraps by dragging, and lets go when the view changes", () => {
+    localStorage.setItem("scraps-drift-layout", "packed");
+    const onDeleteScraps = vi.fn(async (_items: ScrapItem[]) => {});
+    act(() =>
+      root.render(
+        <ScrapCollage
+          items={buildItems(40)}
+          seed={1}
+          showKindFilter
+          onDeleteScraps={onDeleteScraps}
+        />,
+      ),
+    );
+    const scroller = container.querySelector<HTMLElement>(
+      ".scrap-collage__scroll",
+    )!;
+    scroller.setPointerCapture = vi.fn();
+    const point = (type: string, x: number, y: number) =>
+      act(() => {
+        scroller.dispatchEvent(
+          new MouseEvent(type, {
+            bubbles: true,
+            button: 0,
+            clientX: x,
+            clientY: y,
+          }),
+        );
+      });
+    const selected = () =>
+      Array.from(
+        container.querySelectorAll<HTMLElement>(
+          ".scrap-collage__tile--selected",
+        ),
+      ).map((tile) => tile.dataset.scrapKey);
+    const rect = { right: 500, bottom: 300 };
+    const under = Array.from(tiles())
+      .filter(
+        (tile) =>
+          parseFloat(tile.style.left) < rect.right &&
+          parseFloat(tile.style.top) < rect.bottom,
+      )
+      .map((tile) => tile.dataset.scrapKey);
+
+    point("pointerdown", 0, 0);
+    point("pointermove", rect.right, rect.bottom);
+    expect(container.querySelector(".scrap-collage__marquee")).not.toBeNull();
+    point("pointerup", rect.right, rect.bottom);
+    expect(container.querySelector(".scrap-collage__marquee")).toBeNull();
+    expect(under.length).toBeGreaterThan(1);
+    expect(under.length).toBeLessThan(tiles().length);
+    expect(selected()).toEqual(under);
+    expect(
+      container.querySelector(".scrap-collage__selection-hint")?.textContent,
+    ).toBe(`${under.length} selected`);
+
+    const pick = (label: string) =>
+      act(() =>
+        Array.from(
+          container.querySelectorAll<HTMLButtonElement>(
+            '[aria-label="Scrap view"] button',
+          ),
+        )
+          .find((button) => button.textContent === label)!
+          .click(),
+      );
+    pick("drift");
+    expect(
+      container.querySelector(".scrap-collage__selection-hint"),
+    ).toBeNull();
+    pick("packed");
+    expect(selected()).toEqual([]);
+  });
+
   it("always piles scraps, with no pile or grid switch", () => {
     localStorage.setItem("scraps-display", "grid");
     render();
