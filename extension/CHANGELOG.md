@@ -1,5 +1,13 @@
 # @playhtml/extension
 
+## 0.1.33 (2026-12-31)
+
+- Wikipedia fixes
+- Dark mode!
+- More automatic exclusions of sensitive text input for text collecting
+- Bug fixes and performance
+
+
 ## 0.1.32 (2026-12-24)
 
 - Cursor trails on a page now play smoothly in Safari instead of stuttering.
