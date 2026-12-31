@@ -1,7 +1,7 @@
 // ABOUTME: Verifies responsive density and the compact internet-scraps control pane.
 // ABOUTME: Covers browsing modes, layouts, filters, search, popover counts, shuffle, and collapse.
 
-import { act } from "react";
+import { act, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -723,15 +723,23 @@ describe("ScrapCollage controls", () => {
         ),
       ].find((candidate) => candidate.textContent?.trim() === text);
     const onDelete = vi.fn(async (_items: ScrapItem[]) => {});
-    const show = (items: ScrapItem[]) =>
+    /** Runs once its scraps are on the page, before the collage reacts to them. */
+    function OnceShown({ run }: { run?: () => void }) {
+      useLayoutEffect(() => run?.(), [run]);
+      return null;
+    }
+    const show = (items: ScrapItem[], onceShown?: () => void) =>
       act(() => {
         root.render(
-          <ScrapCollage
-            items={items}
-            seed={1}
-            showKindFilter
-            onDeleteScraps={onDelete}
-          />,
+          <>
+            <ScrapCollage
+              items={items}
+              seed={1}
+              showKindFilter
+              onDeleteScraps={onDelete}
+            />
+            <OnceShown run={onceShown} />
+          </>,
         );
       });
     const select = (key: string) =>
@@ -794,5 +802,27 @@ describe("ScrapCollage controls", () => {
         ]);
       },
     );
+
+    it("does not delete a scrap that arrives as delete is pressed", () => {
+      show(buildItems(6));
+      act(() =>
+        [...container.querySelectorAll("button")]
+          .find((candidate) => candidate.textContent?.startsWith("type"))!
+          .click(),
+      );
+      act(() =>
+        container
+          .querySelector<HTMLButtonElement>('[data-scrap-kind="image"]')!
+          .click(),
+      );
+      act(() => button("delete these 3")!.click());
+
+      const press = vi.fn(() => button("delete")!.click());
+      show(buildItems(8), press);
+      expect(press).toHaveBeenCalledOnce();
+      expect(onDelete).not.toHaveBeenCalled();
+      expect(button("delete")).toBeUndefined();
+      expect(button("delete these 4")).toBeDefined();
+    });
   });
 });

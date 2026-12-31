@@ -2873,12 +2873,11 @@ export function ScrapCollage({
   }, [selectedKind, shape, places, search, when, selectedKeys]);
   // The same goes for scraps that arrive, leave or regroup while it is open.
   const confirmedKeysRef = useRef<ReadonlySet<string>>(new Set());
+  const isConfirmed = (targets: ScrapItem[]) =>
+    targets.length === confirmedKeysRef.current.size &&
+    targets.every((item) => confirmedKeysRef.current.has(item.key));
   useEffect(() => {
-    const confirmed = confirmedKeysRef.current;
-    if (
-      bulkTargets.length !== confirmed.size ||
-      bulkTargets.some((item) => !confirmed.has(item.key))
-    )
+    if (!isConfirmed(bulkTargets))
       setBulkDeleteStep((step) => (step === "confirm" ? "idle" : step));
   }, [bulkTargets]);
   const askToDeleteBulk = () => {
@@ -2887,6 +2886,11 @@ export function ScrapCollage({
   };
   const deleteFiltered = () => {
     if (!onDeleteScraps || bulkTargets.length === 0) return;
+    // The button can be pressed after the scraps change but before it closes.
+    if (!isConfirmed(bulkTargets)) {
+      setBulkDeleteStep("idle");
+      return;
+    }
     setBulkDeleteStep("deleting");
     onDeleteScraps(bulkTargets)
       .then(() => {
