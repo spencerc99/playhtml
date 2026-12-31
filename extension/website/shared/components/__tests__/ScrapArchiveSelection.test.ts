@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import {
   archiveKeysInRect,
   buildArchiveWindow,
+  scrapKeysInRect,
   type ScrapItem,
 } from "../ScrapCollage";
 
@@ -22,17 +23,35 @@ function buildItems(count: number): ScrapItem[] {
   }));
 }
 
-function touches(
-  scrap: { x: number; y: number; width: number; height: number },
-  rect: { x: number; y: number; width: number; height: number },
-) {
-  return (
-    scrap.x < rect.x + rect.width &&
-    scrap.x + scrap.width > rect.x &&
-    scrap.y < rect.y + rect.height &&
-    scrap.y + scrap.height > rect.y
-  );
-}
+describe("scrapKeysInRect", () => {
+  const at = (rotation: number, x: number, y: number) =>
+    scrapKeysInRect(
+      [
+        {
+          item: { key: "tile" },
+          x: 100,
+          y: 100,
+          width: 200,
+          height: 100,
+          rotation,
+        },
+      ],
+      { x, y, width: 4, height: 4 },
+    );
+
+  it("matches a tilted tile where it is drawn, not its untilted box", () => {
+    // Turned 10 degrees clockwise about (200, 150), the top left corner moves
+    // to about (110, 83) and the bottom left one to about (93, 182).
+    expect(at(0, 101, 101)).toEqual(["tile"]);
+    expect(at(10, 101, 101)).toEqual([]);
+    expect(at(0, 111, 86)).toEqual([]);
+    expect(at(10, 111, 86)).toEqual(["tile"]);
+    // Turned the other way, that corner moves to about (93, 118).
+    expect(at(0, 95, 121)).toEqual([]);
+    expect(at(-10, 95, 121)).toEqual(["tile"]);
+    expect(at(-10, 101, 101)).toEqual([]);
+  });
+});
 
 describe("archiveKeysInRect", () => {
   it("matches the tiles the archive window draws under the rectangle", () => {
@@ -47,10 +66,7 @@ describe("archiveKeysInRect", () => {
       undefined,
       "pile",
     );
-    const expected = window.layout
-      .filter((scrap) => touches(scrap, rect))
-      .map((scrap) => scrap.item.key)
-      .sort();
+    const expected = scrapKeysInRect(window.layout, rect).sort();
 
     const keys = archiveKeysInRect(
       items,

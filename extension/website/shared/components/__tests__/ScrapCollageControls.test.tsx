@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   responsiveTargetCount,
   ScrapCollage,
+  scrapKeysInRect,
   type ScrapItem,
 } from "../ScrapCollage";
 
@@ -383,6 +384,83 @@ describe("ScrapCollage controls", () => {
     ).toBe(true);
     expect(keys).not.toContain("no-size");
     expect(keys).not.toContain("no-size-icon");
+  });
+
+  it("selects packed scraps by dragging, and lets go when the view changes", () => {
+    localStorage.setItem("scraps-drift-layout", "packed");
+    const onDeleteScraps = vi.fn(async (_items: ScrapItem[]) => {});
+    act(() =>
+      root.render(
+        <ScrapCollage
+          items={buildItems(40)}
+          seed={1}
+          showKindFilter
+          onDeleteScraps={onDeleteScraps}
+        />,
+      ),
+    );
+    const scroller = container.querySelector<HTMLElement>(
+      ".scrap-collage__scroll",
+    )!;
+    scroller.setPointerCapture = vi.fn();
+    const point = (type: string, x: number, y: number) =>
+      act(() => {
+        scroller.dispatchEvent(
+          new MouseEvent(type, {
+            bubbles: true,
+            button: 0,
+            clientX: x,
+            clientY: y,
+          }),
+        );
+      });
+    const selected = () =>
+      Array.from(
+        container.querySelectorAll<HTMLElement>(
+          ".scrap-collage__tile--selected",
+        ),
+      ).map((tile) => tile.dataset.scrapKey);
+    const rect = { x: 0, y: 0, width: 500, height: 300 };
+    const under = scrapKeysInRect(
+      Array.from(tiles()).map((tile) => ({
+        item: { key: tile.dataset.scrapKey! },
+        x: parseFloat(tile.style.left),
+        y: parseFloat(tile.style.top),
+        width: parseFloat(tile.style.width),
+        height: parseFloat(tile.style.height),
+        rotation: parseFloat(tile.style.getPropertyValue("--scrap-rotation")),
+      })),
+      rect,
+    );
+
+    point("pointerdown", 0, 0);
+    point("pointermove", rect.width, rect.height);
+    expect(container.querySelector(".scrap-collage__marquee")).not.toBeNull();
+    point("pointerup", rect.width, rect.height);
+    expect(container.querySelector(".scrap-collage__marquee")).toBeNull();
+    expect(under.length).toBeGreaterThan(1);
+    expect(under.length).toBeLessThan(tiles().length);
+    expect(selected()).toEqual(under);
+    expect(
+      container.querySelector(".scrap-collage__selection-hint")?.textContent,
+    ).toBe(`${under.length} selected`);
+
+    const pick = (label: string) =>
+      act(() =>
+        Array.from(
+          container.querySelectorAll<HTMLButtonElement>(
+            '[aria-label="Scrap view"] button',
+          ),
+        )
+          .find((button) => button.textContent === label)!
+          .click(),
+      );
+    pick("drift");
+    expect(
+      container.querySelector(".scrap-collage__selection-hint"),
+    ).toBeNull();
+    pick("packed");
+    expect(selected()).toEqual([]);
   });
 
   it("always piles scraps, with no pile or grid switch", () => {
