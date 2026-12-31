@@ -80,8 +80,9 @@ export function placementFromStudio(
 }
 
 /**
- * The table's frame in the studio, in frame units. Pieces are stored as
- * fractions of it, so the size only sets the shape everyone shares.
+ * The table's own frame, in frame units. Pieces are always stored as fractions
+ * of this one, whatever size the collage is set to, so changing the size
+ * leaves every piece where it is.
  */
 export const TABLE_FRAME: TableSize = { width: 1600, height: 1000 };
 
