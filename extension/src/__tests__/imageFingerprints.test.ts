@@ -13,7 +13,10 @@ import {
 
 import { indexedDB, IDBKeyRange } from "fake-indexeddb";
 import { LocalEventStore } from "../storage/LocalEventStore";
-import { makeImageCopy, type DownloadedBytes } from "../storage/imageCopyMaking";
+import {
+  makeImageCopy,
+  type DownloadedBytes,
+} from "../storage/imageCopyMaking";
 import type { CollectionEvent } from "../collectors/types";
 
 const svg =
@@ -176,6 +179,56 @@ describe("image fingerprints", () => {
     }
   });
 
+  it("uses the file its page already loaded instead of downloading it", async () => {
+    const store = new LocalEventStore();
+    const bytes = new TextEncoder().encode(svg);
+    const handed: string[] = [];
+    const fingerprints = new ImageFingerprints(
+      store,
+      (src) => handed.push(src),
+      async (src) =>
+        src.endsWith("/loaded")
+          ? { bytes, mimeType: "image/svg+xml" }
+          : undefined,
+    );
+    const event = (path: string): CollectionEvent => ({
+      id: path,
+      type: "element",
+      ts: 1,
+      domain: "example.com",
+      meta: {
+        pid: "test",
+        sid: "test",
+        url: "https://example.com/",
+        vw: 100,
+        vh: 100,
+        tz: "UTC",
+      },
+      data: {
+        kind: "image",
+        src: `${origin}/${path}`,
+        naturalWidth: 100,
+        naturalHeight: 100,
+        pageTitle: "Test",
+      },
+    });
+    try {
+      requests.length = 0;
+      await fingerprints.process(
+        await store.addEvents([event("loaded"), event("a")]),
+      );
+      expect(requests).toEqual(["/a"]);
+      expect(handed.sort()).toEqual([`${origin}/a`, `${origin}/loaded`]);
+      const hashes = (await store.queryByType("element")).map(
+        (item) => (item.data as { contentHash: string }).contentHash,
+      );
+      expect(hashes[0]).toMatch(/^[a-f0-9]{64}$/);
+      expect(hashes[1]).toBe(hashes[0]);
+    } finally {
+      (store as unknown as { db: IDBDatabase }).db?.close();
+    }
+  });
+
   it("shares concurrent requests but fingerprints changed bytes on later visits", async () => {
     const store = new LocalEventStore();
     const fingerprints = new ImageFingerprints(store);
@@ -246,12 +299,16 @@ describe("image fingerprints", () => {
       const body = response.body;
       if (body) {
         const getReader = body.getReader.bind(body);
-        body.getReader = ((...readerArgs: Parameters<typeof body.getReader>) => {
+        body.getReader = ((
+          ...readerArgs: Parameters<typeof body.getReader>
+        ) => {
           const reader = getReader(...readerArgs);
           totalReaders++;
           activeReaders++;
           peakReaders = Math.max(peakReaders, activeReaders);
-          const closed = () => { activeReaders--; };
+          const closed = () => {
+            activeReaders--;
+          };
           void reader.closed.then(closed, closed);
           return reader;
         }) as typeof body.getReader;

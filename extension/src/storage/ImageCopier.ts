@@ -3,11 +3,16 @@
 
 import type { CollectionEvent, ImageScrapData } from "../collectors/types";
 import type { LocalEventStore } from "./LocalEventStore";
-import { makeImageCopy, type DownloadedBytes } from "./imageCopyMaking";
+import {
+  ImageCopyError,
+  makeImageCopy,
+  type DownloadedBytes,
+} from "./imageCopyMaking";
 import { forgetMeaningVectors } from "../entrypoints/scraps/meaning/meaningIndex";
 import { listCollages, loadCollage } from "../entrypoints/scraps/collageStore";
 import {
   dropImageSources,
+  forgetRetries,
   hasImageCopy,
   listCollagePins,
   listDeletedSources,
@@ -15,14 +20,17 @@ import {
   listImageSourcesStoredBefore,
   listWaitingSources,
   noteDeletedSources,
+  noteFailedSource,
   noteWaitingSources,
   pinCollageSources,
   readImageCopyMeta,
   settleDeletedSources,
   settleWaitingSources,
   storeImageCopy,
+  takeDueRetries,
   trimImageCopies,
   writeImageCopyMeta,
+  type NewImageCopy,
 } from "./ScrapImageCopies";
 
 /** Collected images waiting beyond this are left for a later `resumeWaiting`. */
@@ -38,9 +46,13 @@ const TRIM_EVERY = 25;
  */
 const MAX_HANDED_BYTES = 32 * 1024 * 1024;
 
-const BACKFILL_DONE_KEY = "backfill-done";
+/**
+ * Named for downloads that carry the person's sign-in. Passes before that kept
+ * their place under other names, so pictures they were refused are tried again.
+ */
+const BACKFILL_DONE_KEY = "backfill-signed-in-done";
 /** Timestamp of the oldest scrap the backfill has reached, so a restart resumes. */
-const BACKFILL_REACHED_KEY = "backfill-reached-ts";
+const BACKFILL_REACHED_KEY = "backfill-signed-in-reached-ts";
 /** Set once copies left behind by deletions made before copies were dropped are gone. */
 const LEFTOVERS_DROPPED_KEY = "leftovers-dropped";
 /**
@@ -69,7 +81,14 @@ export class ImageCopier {
   /** Images this run of the background has taken on, so they are not resumed too. */
   private expected = new Set<string>();
 
-  constructor(private store: LocalEventStore) {}
+  /**
+   * `readDrawn` gives a picture as its page shows it, for when the download
+   * fails.
+   */
+  constructor(
+    private store: LocalEventStore,
+    private readDrawn?: (src: string) => Promise<DownloadedBytes | undefined>,
+  ) {}
 
   /**
    * Keeps an image's already-downloaded bytes for its copy, so collecting a
@@ -115,7 +134,8 @@ export class ImageCopier {
   }
 
   /**
-   * Queues images an earlier run of the background never got to. Each is
+   * Queues images an earlier run of the background never got to, and those
+   * whose download failed and are due another try. Each of the first is
    * taken off the list first, so one that stops the background is tried again
    * only once. Those there is no room for stay on it for a later call.
    */
@@ -127,6 +147,13 @@ export class ImageCopier {
       await settleWaitingSources(left);
       // New scraps may have filled the queue meanwhile.
       await noteWaitingSources(this.enqueue(left));
+      const due = await takeDueRetries(
+        Math.max(0, MAX_QUEUED - this.queue.length),
+      );
+      // A scrap deleted since its picture failed has nothing left to copy.
+      const used = await this.store.imageSrcsInUse(due);
+      await forgetRetries(due.filter((src) => !used.has(src)));
+      await noteWaitingSources(this.enqueue([...used]));
     } catch (error) {
       console.warn("[ImageCopier] waiting pictures not resumed:", error);
     }
@@ -268,12 +295,16 @@ export class ImageCopier {
     })();
   }
 
-  /** Copies one image unless it is already held. Returns whether bytes were stored. */
-  private async copy(src: string): Promise<boolean> {
+  /**
+   * Copies one image unless it is already held, planning another try if its
+   * download failed. Returns whether bytes were stored.
+   */
+  private async copy(src: string, retry = true): Promise<boolean> {
     const handed = this.takeHanded(src);
     try {
       if (await hasImageCopy(src)) return false;
-      const copy = await makeImageCopy(src, handed);
+      const copy = await this.make(src, handed);
+      await forgetRetries([src]);
       // Deleted while its picture was downloading: nothing is kept of it.
       if (!(await this.store.imageSrcsInUse([src])).has(src)) return false;
       const stored = await storeImageCopy(copy);
@@ -284,7 +315,31 @@ export class ImageCopier {
         "[ImageCopier]",
         error instanceof Error ? error.message : String(error),
       );
+      if (retry) await this.planRetry(src, error);
       return false;
+    }
+  }
+
+  private async make(
+    src: string,
+    handed: DownloadedBytes | undefined,
+  ): Promise<NewImageCopy> {
+    try {
+      return await makeImageCopy(src, handed);
+    } catch (error) {
+      const drawn = await this.readDrawn?.(src).catch(() => undefined);
+      if (!drawn) throw error;
+      return makeImageCopy(src, drawn);
+    }
+  }
+
+  private async planRetry(src: string, error: unknown): Promise<void> {
+    if (!(error instanceof ImageCopyError)) return;
+    try {
+      if (error.lasting) await forgetRetries([src]);
+      else await noteFailedSource(src);
+    } catch (failure) {
+      console.warn("[ImageCopier] another try not planned:", failure);
     }
   }
 
@@ -327,7 +382,8 @@ export class ImageCopier {
             setTimeout(resolve, BACKFILL_PAUSE_MS),
           );
         }
-        if (await this.copy(src)) {
+        // Old links that fail are mostly gone for good, so each gets one try.
+        if (await this.copy(src, false)) {
           await new Promise((resolve) =>
             setTimeout(resolve, BACKFILL_PAUSE_MS),
           );

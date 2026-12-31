@@ -11,7 +11,7 @@ import type { CollectionEvent } from "../collectors/types";
 import { saveCollage } from "../entrypoints/scraps/collageStore";
 import type { LocalEventStore } from "../storage/LocalEventStore";
 import { ImageCopier } from "../storage/ImageCopier";
-import { makeImageCopy } from "../storage/imageCopyMaking";
+import { ImageCopyError, makeImageCopy } from "../storage/imageCopyMaking";
 import {
   closeImageCopies,
   listDeletedSources,
@@ -19,16 +19,20 @@ import {
   listWaitingSources,
   pinCollageSources,
   readImageCopy,
+  RETRY_DELAYS_MS,
   settleWaitingSources,
   storeImageCopy,
+  takeDueRetries,
   unpinCollage,
 } from "../storage/ScrapImageCopies";
 
-vi.mock("../storage/imageCopyMaking", () => ({ makeImageCopy: vi.fn() }));
+vi.mock("../storage/imageCopyMaking", async (importActual) => ({
+  ...(await importActual<typeof import("../storage/imageCopyMaking")>()),
+  makeImageCopy: vi.fn(),
+}));
 vi.mock("../storage/ScrapImageCopies", async (importActual) => {
-  const actual = await importActual<
-    typeof import("../storage/ScrapImageCopies")
-  >();
+  const actual =
+    await importActual<typeof import("../storage/ScrapImageCopies")>();
   return {
     ...actual,
     settleWaitingSources: vi.fn(actual.settleWaitingSources),
@@ -235,6 +239,100 @@ describe("ImageCopier picking up after a stop", () => {
     );
     expect(await copied()).toEqual(["https://a.test/fine.png"]);
     quiet.mockRestore();
+  });
+
+  describe("when a download fails", () => {
+    const src = "https://a.test/flaky.png";
+    const start = Date.UTC(2026, 11, 31);
+    /** Waiting moves the faked clock on a little, so due times are passed with room. */
+    const SLACK_MS = 60_000;
+    let quiet: { mockRestore: () => void };
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["Date"], now: start });
+      quiet = vi.spyOn(console, "warn").mockImplementation(() => {});
+      vi.mocked(makeImageCopy).mockReset();
+      held.add(src);
+    });
+    afterEach(() => {
+      quiet.mockRestore();
+      vi.useRealTimers();
+    });
+
+    /** Waits until the copier has made this many tries and written down the last. */
+    const tried = async (times: number) => {
+      await vi.waitFor(() =>
+        expect(makeImageCopy).toHaveBeenCalledTimes(times),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    };
+    const refuse = () =>
+      vi.mocked(makeImageCopy).mockImplementation(async (url) => {
+        throw new ImageCopyError(url, "fetch returned 503");
+      });
+
+    it("tries again later and keeps the picture once it loads", async () => {
+      refuse();
+      new ImageCopier(store).noteCollected([scrap(src)]);
+      await tried(1);
+
+      // A fresh copier, as after the browser stopped the background.
+      const later = new ImageCopier(store);
+      await later.resumeWaiting();
+      await tried(1);
+
+      vi.setSystemTime(start + RETRY_DELAYS_MS[0] + SLACK_MS);
+      vi.mocked(makeImageCopy).mockImplementation(async (url) => copyOf(url));
+      await later.resumeWaiting();
+      await vi.waitFor(async () => expect(await copied()).toEqual([src]));
+      await vi.waitFor(async () =>
+        expect(await takeDueRetries(10, Infinity)).toEqual([]),
+      );
+    });
+
+    it("keeps the picture as its page shows it, when the page still can", async () => {
+      const drawn = { bytes: new Uint8Array([1]), mimeType: "image/webp" };
+      vi.mocked(makeImageCopy).mockImplementation(async (url, bytes) => {
+        if (!bytes) throw new ImageCopyError(url, "fetch returned 403");
+        return copyOf(url);
+      });
+      new ImageCopier(store, async () => drawn).noteCollected([scrap(src)]);
+      await tried(2);
+      expect(makeImageCopy).toHaveBeenLastCalledWith(src, drawn);
+      expect(await copied()).toEqual([src]);
+      expect(await takeDueRetries(10, Infinity)).toEqual([]);
+    });
+
+    it("gives up after its last try", async () => {
+      refuse();
+      const copier = new ImageCopier(store);
+      copier.noteCollected([scrap(src)]);
+      let now = start;
+      for (let index = 0; index < RETRY_DELAYS_MS.length; index += 1) {
+        await tried(index + 1);
+        now += RETRY_DELAYS_MS[index] + SLACK_MS;
+        vi.setSystemTime(now);
+        await copier.resumeWaiting();
+      }
+      await tried(RETRY_DELAYS_MS.length + 1);
+      expect(await takeDueRetries(10, Infinity)).toEqual([]);
+    });
+
+    it("does not try again for a deleted scrap or a picture that can never be kept", async () => {
+      const huge = "https://a.test/huge.png";
+      held.add(huge);
+      vi.mocked(makeImageCopy).mockImplementation(async (url) => {
+        throw new ImageCopyError(url, "no", url === huge);
+      });
+      const copier = new ImageCopier(store);
+      copier.noteCollected([scrap(src), scrap(huge)]);
+      await tried(2);
+      held.delete(src);
+      vi.setSystemTime(start + RETRY_DELAYS_MS[0] + SLACK_MS);
+      await copier.resumeWaiting();
+      await tried(2);
+      expect(await takeDueRetries(10, Infinity)).toEqual([]);
+    });
   });
 
   it("keeps waiting on pictures the queue has no room for", async () => {

@@ -6,7 +6,11 @@ import type { Alarms } from 'webextension-polyfill'
 import { scrapEncounterDay } from '@movement/utils/scrapEncounterDay'
 import type { ScrapSource } from '@movement/utils/scrapPhotoGroups'
 import { LocalEventStore } from '../storage/LocalEventStore'
-import { ImageFingerprints } from '../storage/imageFingerprints'
+import {
+  ImageFingerprints,
+  MAX_FINGERPRINT_BYTES,
+} from '../storage/imageFingerprints'
+import { PagePictures } from '../storage/PagePictures'
 import { ImageCopier } from '../storage/ImageCopier'
 import { WalkingRecordLoader } from '../history/WalkingRecordLoader'
 import type { WalkingRecordProgressMessage } from '../history/loadWalkingRecord'
@@ -322,11 +326,17 @@ const walkingRecords = new WalkingRecordLoader(
       .catch(() => {})
   },
 )
-const imageCopier = new ImageCopier(store)
+const pagePictures = new PagePictures()
+const imageCopier = new ImageCopier(store, (src) =>
+  pagePictures.read(src, 'redrawn', MAX_FINGERPRINT_BYTES),
+)
 // The fingerprint pass hands its downloads to the copier, so a new image
-// scrap is downloaded once for both.
-const imageFingerprints = new ImageFingerprints(store, (src, image) =>
-  imageCopier.handDownload(src, image),
+// scrap is downloaded once for both, and not at all when its page can give the
+// file it already loaded.
+const imageFingerprints = new ImageFingerprints(
+  store,
+  (src, image) => imageCopier.handDownload(src, image),
+  (src) => pagePictures.read(src, 'original', MAX_FINGERPRINT_BYTES),
 )
 
 /** Tells every open scraps page to list the scraps again. */
@@ -979,6 +989,7 @@ export default defineBackground(() => {
       const events = (message.events || []) as CollectionEvent[]
       storeCollectedEvents(events)
         .then((inserted) => {
+          pagePictures.noteCollected(inserted, sender.tab?.id)
           void imageCopier.expect(inserted)
           // Copies are queued once fingerprinting has handed over its
           // downloads, whether or not it succeeded.
