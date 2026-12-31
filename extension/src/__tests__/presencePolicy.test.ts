@@ -25,6 +25,7 @@ const customSiteDeps = {
   createPresenceRoom: vi.fn(),
   presence: {} as any,
   cursorClient: {},
+  savedData: Promise.resolve(),
   playerColor: "#4a9a8a",
 };
 
