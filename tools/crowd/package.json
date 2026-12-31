@@ -1,0 +1,14 @@
+{
+  "name": "playhtml-crowd",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "crowd": "bun src/cli.ts",
+    "survey": "bun src/town/survey.ts",
+    "test": "bun test",
+    "check": "bunx tsc --noEmit"
+  },
+  "dependencies": {
+    "puppeteer-core": "^26.3.0"
+  }
+}
