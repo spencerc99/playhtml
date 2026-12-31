@@ -1,4 +1,4 @@
-// ABOUTME: Maps the public Are.na sites channel into catalogue entries.
+// ABOUTME: Maps the public Are.na sites channel and submitted sites into catalogue entries.
 // ABOUTME: Provides URL deduplication and text filtering for the examples index.
 
 import type { CatalogueExampleSummary } from "./examples";
@@ -7,7 +7,7 @@ export const ARENA_CONTENTS_URL =
   "https://api.are.na/v3/channels/playhtml-sites/contents?per=100";
 
 export type SiteSummary = {
-  id: `arena-${number}`;
+  id: `arena-${number}` | `site-${string}`;
   title: string;
   description: string;
   author?: string;
@@ -15,6 +15,19 @@ export type SiteSummary = {
   hostname: string;
   imageUrl?: string;
   imageAlt?: string;
+  // ISO date, used to slot submitted sites in among the Are.na ones.
+  addedAt?: string;
+};
+
+// A site sent in through the gallery form, kept as a JSON file in the repo.
+export type SubmittedSite = {
+  slug: string;
+  title: string;
+  author?: string;
+  description?: string;
+  href: string;
+  addedAt: string;
+  imageUrl?: string;
 };
 
 type UnknownRecord = Record<string, unknown>;
@@ -178,6 +191,7 @@ function mapArenaBlock(value: unknown): SiteSummary | undefined {
       (smallImage ? readString(smallImage.src) : undefined) ??
       (image ? readString(image.src) : undefined),
     imageAlt: image ? readString(image.alt_text) : undefined,
+    addedAt: readString(value.created_at),
   };
 }
 
@@ -190,6 +204,53 @@ export function mapArenaSites(response: unknown): SiteSummary[] {
 
   // Are.na returns channel contents newest first, so first occurrence wins.
   return deduplicateSitesByUrl(mapped);
+}
+
+function mapSubmittedSite(site: SubmittedSite): SiteSummary | undefined {
+  const destination = parsePublicUrl(site.href);
+  if (!destination) return undefined;
+  return {
+    id: `site-${site.slug}`,
+    title: site.title,
+    description: site.description ?? "",
+    ...(site.author ? { author: site.author } : {}),
+    href: destination.href,
+    hostname: destination.hostname.replace(/^www\./, ""),
+    imageUrl: site.imageUrl,
+    addedAt: site.addedAt,
+  };
+}
+
+/**
+ * Puts each submitted site ahead of the first Are.na site older than it, and
+ * leaves the channel's own hand-arranged order alone. A site that is also on
+ * Are.na shows once, as its Are.na block.
+ */
+export function mergeSubmittedSites(
+  arenaSites: readonly SiteSummary[],
+  submitted: readonly SubmittedSite[],
+): SiteSummary[] {
+  const onArena = new Set(
+    arenaSites.map((site) => normalizeSiteUrl(site.href)),
+  );
+  const newestFirst = submitted
+    .map(mapSubmittedSite)
+    .filter((site): site is SiteSummary => site !== undefined)
+    .filter((site) => !onArena.has(normalizeSiteUrl(site.href)))
+    .sort((a, b) => Date.parse(b.addedAt!) - Date.parse(a.addedAt!));
+
+  const merged: SiteSummary[] = [];
+  for (const arenaSite of arenaSites) {
+    const arenaTime = Date.parse(arenaSite.addedAt ?? "");
+    while (
+      newestFirst.length > 0 &&
+      Date.parse(newestFirst[0].addedAt!) > arenaTime
+    ) {
+      merged.push(newestFirst.shift()!);
+    }
+    merged.push(arenaSite);
+  }
+  return deduplicateSitesByUrl([...merged, ...newestFirst]);
 }
 
 function includesQuery(values: Array<string | undefined>, query: string) {

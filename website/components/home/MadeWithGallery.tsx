@@ -17,7 +17,7 @@ const PlaceholderColors = [
 export function MadeWithGallery() {
   const state = useGallerySites();
   const sites =
-    state.status === "ready"
+    state.status !== "loading"
       ? state.items
           .filter((item) => !item.fromStudio && item.imageUrl)
           .slice(0, SitesShown)
@@ -34,10 +34,7 @@ export function MadeWithGallery() {
     }
   }, [moreCount]);
 
-  if (
-    state.status === "failed" ||
-    (state.status === "ready" && !sites.length)
-  ) {
+  if (state.status !== "loading" && !sites.length) {
     return (
       <p className="ph-made__fallback">
         Couldn't load the gallery right now.{" "}

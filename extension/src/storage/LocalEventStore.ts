@@ -127,7 +127,7 @@ export interface StatsRebuildProgress {
 
 type StatsRebuildListener = (progress: StatsRebuildProgress) => void;
 
-/** Events read at a time while rebuilding stats. */
+/** Events read at a time while walking the history. */
 const STATS_WALK_PAGE = 1_000;
 
 /** Events between progress reports during a rebuild. */
@@ -1289,6 +1289,14 @@ export class LocalEventStore {
   private async backfillSessionStats(): Promise<void> {
     if (!this.db) return;
 
+    // Counting reads every page's totals, so only do it when nothing says
+    // whether the backfill has run.
+    if (
+      (await this.readBackfillState(STATS_BACKFILL_STATE_KEY)) === "complete"
+    ) {
+      return;
+    }
+
     const backfillState = await new Promise<{
       state: StatsBackfillState | null;
       statsCount: number;
@@ -1342,13 +1350,22 @@ export class LocalEventStore {
   }
 
   /**
-   * Hands every stored event to `visit` in time order, ties by id. It reads a
-   * page at a time because a cursor costs a round trip per event, and stays in
-   * one transaction so an event stored meanwhile waits until the walk is done.
+   * Hands stored events, all of them unless bounded, to `visit` in time order,
+   * ties by id. It reads a page at a time because a cursor costs a round trip
+   * per event, and stays in one transaction so an event stored meanwhile waits
+   * until the walk is done.
    */
   private walkEventsInTimeOrder(
     visit: (event: CollectionEvent) => void,
-    onProgress?: StatsRebuildListener,
+    {
+      onProgress,
+      startTs = -Infinity,
+      endTs = Infinity,
+    }: {
+      onProgress?: StatsRebuildListener;
+      startTs?: number;
+      endTs?: number;
+    } = {},
   ): Promise<void> {
     return new Promise<void>((resolve, reject) => {
       const tx = this.db!.transaction([STORE_NAME], "readonly");
@@ -1369,7 +1386,7 @@ export class LocalEventStore {
       let seenAtBoundary = new Set<string>();
       const readPage = (from: number | null, count: number) => {
         const request = index.getAll(
-          from === null ? null : IDBKeyRange.lowerBound(from),
+          IDBKeyRange.bound(from ?? startTs, endTs),
           count,
         );
         request.onsuccess = () => {
@@ -1396,6 +1413,44 @@ export class LocalEventStore {
         };
       };
       readPage(null, STATS_WALK_PAGE);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+  }
+
+  /** Hands one type's events within the bounds to `visit` in time order, a page at a time. */
+  private walkEventsOfType(
+    type: CollectionEventType,
+    startTs: number,
+    endTs: number,
+    visit: (event: StoredCollectionEvent) => void,
+  ): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      if (!this.db) {
+        reject(new Error("Database not initialized"));
+        return;
+      }
+      const tx = this.db.transaction([STORE_NAME], "readonly");
+      const index = tx.objectStore(STORE_NAME).index("typeTsId");
+      // An array sorts after every string, so this includes every id at endTs.
+      const end: IDBValidKey = [type, endTs, []];
+      const readPage = (start: IDBValidKey) => {
+        const request = index.getAll(
+          IDBKeyRange.bound(start, end, true),
+          STATS_WALK_PAGE,
+        );
+        request.onsuccess = () => {
+          const page = request.result as StoredCollectionEvent[];
+          const last = page.at(-1);
+          // The next page is fetched while this one is visited.
+          if (last && page.length === STATS_WALK_PAGE) {
+            readPage([type, last.ts, last.id]);
+          }
+          for (const event of page) visit(event);
+        };
+      };
+      readPage([type, startTs]);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
       tx.onabort = () => reject(tx.error);
@@ -1444,18 +1499,21 @@ export class LocalEventStore {
     };
 
     const days = new Map<string, AggregateDay>();
-    await this.walkEventsInTimeOrder((evt) => {
-      if (this.eventIdsPendingStatsAfterBackfill.has(evt.id)) return;
-      size = serializedSize(evt);
-      addTo(GLOBAL_STATS_KEY, "", evt);
-      const dom = evt.domain || extractDomain(evt.meta?.url);
-      if (dom) {
-        addTo(domainStatsKey(dom), dom, evt);
-        const nUrl = evt.normalizedUrl || normalizeUrl(evt.meta?.url ?? "");
-        if (nUrl) addTo(pageStatsKey(dom, nUrl), dom, evt);
-      }
-      LocalEventStore.addAggregateDay(days, evt);
-    }, onProgress);
+    await this.walkEventsInTimeOrder(
+      (evt) => {
+        if (this.eventIdsPendingStatsAfterBackfill.has(evt.id)) return;
+        size = serializedSize(evt);
+        addTo(GLOBAL_STATS_KEY, "", evt);
+        const dom = evt.domain || extractDomain(evt.meta?.url);
+        if (dom) {
+          addTo(domainStatsKey(dom), dom, evt);
+          const nUrl = evt.normalizedUrl || normalizeUrl(evt.meta?.url ?? "");
+          if (nUrl) addTo(pageStatsKey(dom, nUrl), dom, evt);
+        }
+        LocalEventStore.addAggregateDay(days, evt);
+      },
+      { onProgress },
+    );
     if (!groups.has(GLOBAL_STATS_KEY)) {
       groups.set(GLOBAL_STATS_KEY, {
         agg: LocalEventStore.emptyAggregate(GLOBAL_STATS_KEY, ""),
@@ -2210,7 +2268,6 @@ export class LocalEventStore {
 
       const transaction = this.db.transaction([STATS_STORE_NAME], "readonly");
       const statsStore = transaction.objectStore(STATS_STORE_NAME);
-      const request = statsStore.openCursor();
       const domains: Array<{
         domain: string;
         eventCount: number;
@@ -2225,46 +2282,47 @@ export class LocalEventStore {
         recentFocusVisits: number[];
       }> = [];
 
-      request.onsuccess = (event) => {
-        const cursor = (event.target as IDBRequest<IDBCursorWithValue>).result;
+      const add = (aggregate: DomainStatsAggregate | undefined) => {
+        if (!aggregate?.domain) return;
+        const eventCounts = aggregate.eventsByType ?? {};
+        const eventCount = Object.values(eventCounts).reduce(
+          (sum, count) => sum + count,
+          0,
+        );
+        domains.push({
+          domain: aggregate.domain,
+          eventCount,
+          lastVisit: aggregate.lastVisit,
+          firstVisit: aggregate.firstVisit,
+          totalTimeMs: aggregate.totalTimeMs,
+          uniquePageCount: aggregate.uniqueUrlCount,
+          sessionCount: aggregate.sessionCount,
+          activeDayCount: aggregate.activeDayCount ?? 0,
+          eventCounts,
+          ...(aggregate.latestFaviconUrl
+            ? { latestFaviconUrl: aggregate.latestFaviconUrl }
+            : {}),
+          recentFocusVisits: aggregate.recentFocusVisits ?? [],
+        });
+      };
 
-        if (cursor) {
-          const aggregate = cursor.value as DomainStatsAggregate;
-          if (
-            aggregate.key !== GLOBAL_STATS_KEY &&
-            aggregate.domain &&
-            !aggregate.key.includes("::")
-          ) {
-            const eventCounts = aggregate.eventsByType ?? {};
-            const eventCount = Object.values(eventCounts).reduce(
-              (sum, count) => sum + count,
-              0,
-            );
-            domains.push({
-              domain: aggregate.domain,
-              eventCount,
-              lastVisit: aggregate.lastVisit,
-              firstVisit: aggregate.firstVisit,
-              totalTimeMs: aggregate.totalTimeMs,
-              uniquePageCount: aggregate.uniqueUrlCount,
-              sessionCount: aggregate.sessionCount,
-              activeDayCount: aggregate.activeDayCount ?? 0,
-              eventCounts,
-              ...(aggregate.latestFaviconUrl
-                ? { latestFaviconUrl: aggregate.latestFaviconUrl }
-                : {}),
-              recentFocusVisits: aggregate.recentFocusVisits ?? [],
-            });
-          }
-
-          cursor.continue();
-        } else {
-          domains.sort((a, b) => b.lastVisit - a.lastVisit);
-          resolve(domains);
+      // Most rows are single pages, so only the sites' own rows are read.
+      const keysRequest = statsStore.getAllKeys();
+      keysRequest.onsuccess = () => {
+        for (const key of keysRequest.result as string[]) {
+          if (key === GLOBAL_STATS_KEY || key.includes("::")) continue;
+          const request = statsStore.get(key);
+          request.onsuccess = () =>
+            add(request.result as DomainStatsAggregate | undefined);
         }
       };
 
-      request.onerror = () => reject(request.error);
+      transaction.oncomplete = () => {
+        domains.sort((a, b) => b.lastVisit - a.lastVisit);
+        resolve(domains);
+      };
+      transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
     });
   }
 
@@ -2511,166 +2569,142 @@ export class LocalEventStore {
 
     const sampleIntervalMs = 5 * 60_000;
     const activityWindowMs = 30_000;
-    return new Promise((resolve, reject) => {
-      if (!this.db) {
-        reject(new Error("Database not initialized"));
-        return;
-      }
+    const events: CollectionEvent[] = [];
+    const sampledCursorWindows = new Set<string>();
+    const activityWindowsByUrl = new Map<string, Set<number>>();
+    const screenTime = new ScreenTimeSessions();
+    const favicons = new Map<string, string>();
+    let previousCursorEvent: CollectionEvent | null = null;
+    let cursorDistancePx = 0;
 
-      const transaction = this.db.transaction([STORE_NAME], "readonly");
-      const store = transaction.objectStore(STORE_NAME);
-      const tsIndex = store.index("ts");
-      // Screen time also needs the page events around the period, so a page
-      // open across its first or last midnight keeps its time.
-      const range = IDBKeyRange.bound(
-        startTs - MAX_SESSION_MS,
-        endTs + MAX_SESSION_MS,
-      );
-      const request = tsIndex.openCursor(range);
-      const events: CollectionEvent[] = [];
-      const sampledCursorWindows = new Set<string>();
-      const activityWindowsByUrl = new Map<string, Set<number>>();
-      const screenTime = new ScreenTimeSessions();
-      const favicons = new Map<string, string>();
-      let previousCursorEvent: CollectionEvent | null = null;
-      let cursorDistancePx = 0;
+    const recordActivity = (event: CollectionEvent) => {
+      const url = event.normalizedUrl ?? normalizeUrl(event.meta.url);
+      if (!url) return;
+      const windowStart =
+        startTs +
+        Math.floor((event.ts - startTs) / activityWindowMs) * activityWindowMs;
+      const windows = activityWindowsByUrl.get(url) ?? new Set<number>();
+      windows.add(windowStart);
+      activityWindowsByUrl.set(url, windows);
+    };
 
-      const recordActivity = (event: CollectionEvent) => {
-        const url = event.normalizedUrl ?? normalizeUrl(event.meta.url);
-        if (!url) return;
-        const windowStart =
-          startTs +
-          Math.floor((event.ts - startTs) / activityWindowMs) *
-            activityWindowMs;
-        const windows = activityWindowsByUrl.get(url) ?? new Set<number>();
-        windows.add(windowStart);
-        activityWindowsByUrl.set(url, windows);
-      };
+    // Screen time also needs the page events around the period, so a page
+    // open across its first or last midnight keeps its time.
+    const visit = (event: CollectionEvent) => {
+      if (event.type === "navigation") screenTime.add(event);
+      if (event.ts < startTs || event.ts > endTs) return;
 
-      request.onsuccess = () => {
-        const cursor = request.result;
-        if (!cursor) {
-          const sessions = screenTime.between(startTs, endTs);
-          const visitedDomains = new Set(
-            sessions.map((session) => extractDomain(session.url)),
-          );
-          resolve({
-            events,
-            cursorDistancePx,
-            activity: [...activityWindowsByUrl].map(([url, windowStarts]) => ({
-              url,
-              windowStarts: [...windowStarts].sort((a, b) => a - b),
-            })),
-            sessions,
-            favicons: Object.fromEntries(
-              [...favicons].filter(([domain]) => visitedDomains.has(domain)),
-            ),
-          });
-          return;
-        }
-
-        const storedEvent = cursor.value as StoredCollectionEvent;
-        if (storedEvent.type === "navigation") screenTime.add(storedEvent);
-        if (storedEvent.ts < startTs || storedEvent.ts > endTs) {
-          cursor.continue();
-          return;
-        }
-        const event = toCollectionEvent(storedEvent);
-
-        if (event.type === "navigation") {
-          const data = event.data as NavigationEventData;
-          if (data.event === "focus") {
-            const faviconUrl = data.favicon_url;
-            if (
-              typeof faviconUrl === "string" &&
-              faviconUrl.length > 0 &&
-              faviconUrl.length <= AGGREGATE_FAVICON_URL_LENGTH_LIMIT
-            ) {
-              try {
-                const parsed = new URL(faviconUrl);
-                if (
-                  parsed.protocol === "https:" ||
-                  parsed.protocol === "http:" ||
-                  parsed.protocol === "data:"
-                ) {
-                  favicons.set(extractDomain(event.meta.url), faviconUrl);
-                }
-              } catch {
-                // Ignore malformed favicon metadata from the visited page.
-              }
-            }
-            events.push({
-              ...event,
-              data: { event: data.event },
-            });
-          }
-          if (data.event === "popstate") recordActivity(event);
-        } else if (event.type === "cursor") {
-          const data = event.data as CursorEventData;
+      if (event.type === "navigation") {
+        const data = event.data as NavigationEventData;
+        if (data.event === "focus") {
+          const faviconUrl = data.favicon_url;
           if (
-            data.event === "move" ||
-            data.event === "click" ||
-            data.event === "hold" ||
-            data.event === undefined
+            typeof faviconUrl === "string" &&
+            faviconUrl.length > 0 &&
+            faviconUrl.length <= AGGREGATE_FAVICON_URL_LENGTH_LIMIT
           ) {
-            recordActivity(event);
-          }
-          if (data.event === "move" || data.event === undefined) {
-            if (previousCursorEvent) {
-              const previous = previousCursorEvent.data as CursorEventData;
-              const previousUrl =
-                previousCursorEvent.normalizedUrl ??
-                normalizeUrl(previousCursorEvent.meta.url);
-              const currentUrl =
-                event.normalizedUrl ?? normalizeUrl(event.meta.url);
+            try {
+              const parsed = new URL(faviconUrl);
               if (
-                previousUrl === currentUrl &&
-                event.ts - previousCursorEvent.ts <= 5_000 &&
-                Number.isFinite(previous.x) &&
-                Number.isFinite(previous.y) &&
-                Number.isFinite(data.x) &&
-                Number.isFinite(data.y)
+                parsed.protocol === "https:" ||
+                parsed.protocol === "http:" ||
+                parsed.protocol === "data:"
               ) {
-                const width = event.meta.vw || previousCursorEvent.meta.vw;
-                const height = event.meta.vh || previousCursorEvent.meta.vh;
-                const dx = (data.x - previous.x) * width;
-                const dy = (data.y - previous.y) * height;
-                cursorDistancePx += Math.sqrt(dx * dx + dy * dy);
+                favicons.set(extractDomain(event.meta.url), faviconUrl);
               }
+            } catch {
+              // Ignore malformed favicon metadata from the visited page.
             }
-            previousCursorEvent = event;
           }
-
-          const sampleWindow = Math.floor(
-            (event.ts - startTs) / sampleIntervalMs,
-          );
-          const page = event.normalizedUrl ?? normalizeUrl(event.meta.url);
-          const sampleKey = `cursor:${page}:${sampleWindow}`;
-          if (!sampledCursorWindows.has(sampleKey)) {
-            sampledCursorWindows.add(sampleKey);
-            events.push(event);
-          }
-        } else if (event.type === "viewport") {
-          const data = event.data as {
-            event?: unknown;
-            scrollDistancePx?: unknown;
-          };
-          if (
-            data.event === "scroll" &&
-            typeof data.scrollDistancePx === "number" &&
-            data.scrollDistancePx > 0
-          ) {
-            recordActivity(event);
-          }
-        } else if (event.type === "keyboard") {
+          events.push({
+            ...event,
+            data: { event: data.event },
+          });
+        }
+        if (data.event === "popstate") recordActivity(event);
+      } else if (event.type === "cursor") {
+        const data = event.data as CursorEventData;
+        if (
+          data.event === "move" ||
+          data.event === "click" ||
+          data.event === "hold" ||
+          data.event === undefined
+        ) {
           recordActivity(event);
         }
+        if (data.event === "move" || data.event === undefined) {
+          if (previousCursorEvent) {
+            const previous = previousCursorEvent.data as CursorEventData;
+            const previousUrl =
+              previousCursorEvent.normalizedUrl ??
+              normalizeUrl(previousCursorEvent.meta.url);
+            const currentUrl =
+              event.normalizedUrl ?? normalizeUrl(event.meta.url);
+            if (
+              previousUrl === currentUrl &&
+              event.ts - previousCursorEvent.ts <= 5_000 &&
+              Number.isFinite(previous.x) &&
+              Number.isFinite(previous.y) &&
+              Number.isFinite(data.x) &&
+              Number.isFinite(data.y)
+            ) {
+              const width = event.meta.vw || previousCursorEvent.meta.vw;
+              const height = event.meta.vh || previousCursorEvent.meta.vh;
+              const dx = (data.x - previous.x) * width;
+              const dy = (data.y - previous.y) * height;
+              cursorDistancePx += Math.sqrt(dx * dx + dy * dy);
+            }
+          }
+          previousCursorEvent = event;
+        }
 
-        cursor.continue();
-      };
+        const sampleWindow = Math.floor(
+          (event.ts - startTs) / sampleIntervalMs,
+        );
+        const page = event.normalizedUrl ?? normalizeUrl(event.meta.url);
+        const sampleKey = `cursor:${page}:${sampleWindow}`;
+        if (!sampledCursorWindows.has(sampleKey)) {
+          sampledCursorWindows.add(sampleKey);
+          events.push(event);
+        }
+      } else if (event.type === "viewport") {
+        const data = event.data as {
+          event?: unknown;
+          scrollDistancePx?: unknown;
+        };
+        if (
+          data.event === "scroll" &&
+          typeof data.scrollDistancePx === "number" &&
+          data.scrollDistancePx > 0
+        ) {
+          recordActivity(event);
+        }
+      } else if (event.type === "keyboard") {
+        recordActivity(event);
+      }
+    };
 
-      request.onerror = () => reject(request.error);
+    await this.walkEventsInTimeOrder(visit, {
+      startTs: startTs - MAX_SESSION_MS,
+      endTs: endTs + MAX_SESSION_MS,
     });
+
+    const sessions = screenTime.between(startTs, endTs);
+    const visitedDomains = new Set(
+      sessions.map((session) => extractDomain(session.url)),
+    );
+    return {
+      events,
+      cursorDistancePx,
+      activity: [...activityWindowsByUrl].map(([url, windowStarts]) => ({
+        url,
+        windowStarts: [...windowStarts].sort((a, b) => a - b),
+      })),
+      sessions,
+      favicons: Object.fromEntries(
+        [...favicons].filter(([domain]) => visitedDomains.has(domain)),
+      ),
+    };
   }
 
   async getWalkingRecordFavicons(
@@ -2781,74 +2815,13 @@ export class LocalEventStore {
       ]),
     );
 
-    return new Promise((resolve, reject) => {
-      if (!this.db) {
-        reject(new Error("Database not initialized"));
-        return;
-      }
-
-      const transaction = this.db.transaction([STORE_NAME], "readonly");
-      const store = transaction.objectStore(STORE_NAME);
-      const tsIndex = store.index("ts");
-      let remainingCollectors = collectors.size;
-
-      const finish = () => {
-        const completed = [...collectors.values()].map((collector) => {
-          if (collector.currentPath.length >= 2) {
-            collector.paths.push(collector.currentPath);
-          }
-
-          const rankedPaths = collector.paths
-            .map((points, index) => ({
-              points,
-              index,
-              distance: tracePathDistance(points),
-            }))
-            .filter(({ points }) => points.length >= 2)
-            .sort((a, b) => b.distance - a.distance);
-
-          const selectedPaths = rankedPaths
-            .slice(0, 3)
-            .sort((a, b) => a.index - b.index);
-          const paths = selectedPaths.map(({ points }) =>
-            simplifyTracePath(points),
-          );
-          const landscapePaths = evenlySpacedPaths(
-            rankedPaths
-              .slice(0, LANDSCAPE_SOURCE_PATH_LIMIT)
-              .sort((a, b) => a.index - b.index)
-              .flatMap(({ points }) => splitLandscapePath(points)),
-            LANDSCAPE_SEGMENTS_PER_TARGET,
-          ).map((points) => points.map(({ event }) => event));
-
-          return {
-            trace: { targetId: collector.target.id, paths },
-            landscapePaths,
-          };
-        });
-        resolve({
-          traces: completed.map(({ trace }) => trace),
-          landscapePaths: completed
-            .flatMap(({ landscapePaths }) => landscapePaths)
-            .filter((path) => path.length >= 2),
-        });
-      };
-
-      for (const collector of collectors.values()) {
-        const request = tsIndex.openCursor(
-          IDBKeyRange.bound(collector.target.startTs, collector.target.endTs),
-        );
-
-        request.onsuccess = () => {
-          const cursor = request.result;
-          if (!cursor) {
-            remainingCollectors -= 1;
-            if (remainingCollectors === 0) finish();
-            return;
-          }
-
-          const event = cursor.value as StoredCollectionEvent;
-          if (event.type === "cursor") {
+    await Promise.all(
+      [...collectors.values()].map((collector) =>
+        this.walkEventsOfType(
+          "cursor",
+          collector.target.startTs,
+          collector.target.endTs,
+          (event) => {
             const data = event.data as CursorEventData;
             const eventUrl =
               event.normalizedUrl ?? normalizeUrl(event.meta.url);
@@ -2896,14 +2869,50 @@ export class LocalEventStore {
                 }
               }
             }
-          }
+          },
+        ),
+      ),
+    );
 
-          cursor.continue();
-        };
-
-        request.onerror = () => reject(request.error);
+    const completed = [...collectors.values()].map((collector) => {
+      if (collector.currentPath.length >= 2) {
+        collector.paths.push(collector.currentPath);
       }
+
+      const rankedPaths = collector.paths
+        .map((points, index) => ({
+          points,
+          index,
+          distance: tracePathDistance(points),
+        }))
+        .filter(({ points }) => points.length >= 2)
+        .sort((a, b) => b.distance - a.distance);
+
+      const selectedPaths = rankedPaths
+        .slice(0, 3)
+        .sort((a, b) => a.index - b.index);
+      const paths = selectedPaths.map(({ points }) =>
+        simplifyTracePath(points),
+      );
+      const landscapePaths = evenlySpacedPaths(
+        rankedPaths
+          .slice(0, LANDSCAPE_SOURCE_PATH_LIMIT)
+          .sort((a, b) => a.index - b.index)
+          .flatMap(({ points }) => splitLandscapePath(points)),
+        LANDSCAPE_SEGMENTS_PER_TARGET,
+      ).map((points) => points.map(({ event }) => event));
+
+      return {
+        trace: { targetId: collector.target.id, paths },
+        landscapePaths,
+      };
     });
+    return {
+      traces: completed.map(({ trace }) => trace),
+      landscapePaths: completed
+        .flatMap(({ landscapePaths }) => landscapePaths)
+        .filter((path) => path.length >= 2),
+    };
   }
 
   /**
@@ -2953,14 +2962,13 @@ export class LocalEventStore {
 
     const { startTs, endTs } = options;
     // Pages open across either bound pair up with events beyond it.
-    const navEvents = await this.queryByType("navigation", {
-      ...(startTs === undefined ? {} : { startTs: startTs - MAX_SESSION_MS }),
-      ...(endTs === undefined ? {} : { endTs: endTs + MAX_SESSION_MS }),
-    });
-    navEvents.sort((a, b) => a.ts - b.ts);
-
     const screenTime = new ScreenTimeSessions();
-    for (const event of navEvents) screenTime.add(event);
+    await this.walkEventsOfType(
+      "navigation",
+      (startTs ?? -Infinity) - MAX_SESSION_MS,
+      (endTs ?? Infinity) + MAX_SESSION_MS,
+      (event) => screenTime.add(event),
+    );
     const sessions = screenTime.between(startTs, endTs);
 
     const totalMs = sessions.reduce((sum, s) => sum + s.durationMs, 0);
