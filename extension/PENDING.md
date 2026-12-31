@@ -18,8 +18,3 @@ extension/website/public/changelog/media/ and reference them here:
 ![Screenshot title](/changelog/media/file.png)
 ![video: Demo title](/changelog/media/file.mp4)
 -->
-
-- Wikipedia fixes
-- Dark mode!
-- More automatic exclusions of sensitive text input for text collecting
-- Bug fixes and performance
