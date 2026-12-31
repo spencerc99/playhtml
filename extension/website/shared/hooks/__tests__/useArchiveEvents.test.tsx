@@ -6,7 +6,6 @@ import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useArchiveEvents, type ArchiveEventsState } from "../useArchiveEvents";
-import { ARCHIVE_BATCH_SIZE } from "../../utils/archiveEventBatches";
 import type { CollectionEvent } from "../../types";
 
 const VISUALIZATIONS = ["trails", "typing"];
@@ -17,14 +16,7 @@ function event(id: string, type: CollectionEvent["type"]): CollectionEvent {
     ts: 100,
     type,
     data: {},
-    meta: {
-      pid: "p",
-      sid: "s",
-      url: "https://a.test/",
-      vw: 1,
-      vh: 1,
-      tz: "UTC",
-    },
+    meta: { pid: "p", sid: "s", url: "https://a.test/", vw: 1, vh: 1, tz: "UTC" },
   } as CollectionEvent;
 }
 
@@ -33,9 +25,8 @@ function okResponse(body: unknown) {
 }
 
 let latest: ArchiveEventsState | null = null;
-const Probe = ({ batchPlayback = false }: { batchPlayback?: boolean }) => {
+const Probe = () => {
   latest = useArchiveEvents({
-    batchPlayback,
     selectedDays: null,
     timeOfDay: null,
     serverDomain: "",
@@ -70,8 +61,7 @@ it("fetches an event type again after every attempt for it failed", async () => 
       if (type === "cursor") return okResponse([event("c1", "cursor")]);
       if (type === "keyboard") {
         keyboardCalls++;
-        if (keyboardCalls <= 3)
-          return { ok: false, status: 503, json: async () => [] };
+        if (keyboardCalls <= 3) return { ok: false, status: 503, json: async () => [] };
         return okResponse([event("k1", "keyboard")]);
       }
       return okResponse([]);
@@ -129,42 +119,5 @@ it("retries a response whose body fails to parse", async () => {
   expect(cursorCalls).toBe(2);
   expect(latest!.events.map((e) => e.id).sort()).toEqual(["c1", "k1"]);
   expect(console.warn).not.toHaveBeenCalled();
-  await act(async () => root.unmount());
-});
-
-it("tells the first batch of a query from the ones that follow", async () => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (url: string) => {
-      if (typeOf(url) !== "cursor") return okResponse([]);
-      const older = new URL(url).searchParams.has("to");
-      return okResponse(
-        Array.from({ length: ARCHIVE_BATCH_SIZE }, (_, i) => ({
-          ...event(`${older ? "b" : "a"}${i}`, "cursor"),
-          ts: (older ? 10_000 : 20_000) + i,
-        })),
-      );
-    }),
-  );
-
-  const root = createRoot(document.createElement("div"));
-  await act(async () => root.render(<Probe batchPlayback />));
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(0);
-  });
-  expect(latest!.events[0].id).toMatch(/^a/);
-  expect(latest!.isOpeningBatch).toBe(true);
-
-  await act(async () => {
-    expect(latest!.advanceBatch()).toBe(true);
-  });
-  expect(latest!.events[0].id).toMatch(/^b/);
-  expect(latest!.isOpeningBatch).toBe(false);
-
-  await act(async () => latest!.refresh());
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(0);
-  });
-  expect(latest!.isOpeningBatch).toBe(true);
   await act(async () => root.unmount());
 });
