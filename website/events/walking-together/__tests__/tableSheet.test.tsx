@@ -33,14 +33,18 @@ describe("sizeOf", () => {
 describe("paperOf", () => {
   it("uses the usual paper for a room with none, or one it cannot read", () => {
     expect(paperOf({})).toEqual(DEFAULT_PAPER);
-    expect(paperOf({ paper: { color: "url(x)", grain: true } })).toEqual(
-      DEFAULT_PAPER,
-    );
+    expect(paperOf({ paperColor: "url(x)" })).toEqual(DEFAULT_PAPER);
   });
 
-  it("reads the paper the room chose", () => {
-    const paper = { color: "#c9a678", grain: false };
-    expect(paperOf({ paper })).toEqual(paper);
+  it("reads the color and the grain on their own", () => {
+    expect(paperOf({ paperColor: "#c9a678" })).toEqual({
+      color: "#c9a678",
+      grain: DEFAULT_PAPER.grain,
+    });
+    expect(paperOf({ paperGrain: false })).toEqual({
+      color: DEFAULT_PAPER.color,
+      grain: false,
+    });
   });
 });
 

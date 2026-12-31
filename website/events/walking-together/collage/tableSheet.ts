@@ -4,7 +4,7 @@
 import {
   DEFAULT_PAPER,
   FORMAT_SIZES,
-  parsePaper,
+  isPaperColor,
   type CollagePaper,
   type CollageSize,
 } from "@extension/entrypoints/scraps/collageFormats";
@@ -28,12 +28,12 @@ export function sizeOf(data: Partial<CollageData> | undefined): CollageSize {
   return TABLE_SIZES.find((size) => size.name === data?.size) ?? TABLE_SIZE;
 }
 
-/** The paper the table is set to, or the usual paper when none was picked. */
+/** The paper the table is set to, with the usual paper for whatever was not picked. */
 export function paperOf(data: Partial<CollageData> | undefined): CollagePaper {
-  if (!data?.paper) return DEFAULT_PAPER;
-  try {
-    return parsePaper(data.paper);
-  } catch {
-    return DEFAULT_PAPER;
-  }
+  const color = data?.paperColor;
+  const grain = data?.paperGrain;
+  return {
+    color: isPaperColor(color) ? color : DEFAULT_PAPER.color,
+    grain: typeof grain === "boolean" ? grain : DEFAULT_PAPER.grain,
+  };
 }

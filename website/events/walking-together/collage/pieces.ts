@@ -58,10 +58,13 @@ export interface CollageData {
    * stagger the glide so the collage assembles piece by piece. */
   arrangedAt?: number;
   /** The collage's title, size and paper. All optional: a room from before
-   * they could be changed has none, and shows the table as it always was. */
+   * they could be changed has none, and shows the table as it always was.
+   * The paper's color and grain are separate fields, so two people changing
+   * one each both keep their change. */
   title?: string;
   size?: string;
-  paper?: { color: string; grain: boolean };
+  paperColor?: string;
+  paperGrain?: boolean;
 }
 
 /** Smallest and largest width a scrap can be resized to. */

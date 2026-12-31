@@ -8,6 +8,7 @@ import { useMe } from "../../../utils/useMe";
 import { CollageStudio } from "@extension/entrypoints/scraps/CollageStudio";
 import { COLLAGE_STYLES } from "@movement/components/ScrapCollage";
 import { COLLAGE_STUDIO_STYLES } from "@extension/entrypoints/scraps/collageStudioStyles";
+import type { CollagePaper } from "@extension/entrypoints/scraps/collageFormats";
 import type { CollagePiece } from "@extension/entrypoints/scraps/collageRecord";
 import type {
   PiecesChange,
@@ -84,11 +85,24 @@ export function CollageTable({ data, setData, peers, setMyDraft }: Props) {
       draft.title = next;
     }),
   );
-  const [paper, setPaper] = useSettled(paperOf(data), (next) =>
+  const storedPaper = paperOf(data);
+  const [paperColor, setPaperColor] = useSettled(storedPaper.color, (next) =>
     setData((draft) => {
-      draft.paper = { ...next };
+      draft.paperColor = next;
     }),
   );
+  const [paperGrain, setPaperGrain] = useSettled(storedPaper.grain, (next) =>
+    setData((draft) => {
+      draft.paperGrain = next;
+    }),
+  );
+  const paper: CollagePaper = { color: paperColor, grain: paperGrain };
+  // Only the part this person changed is written, so someone else's change to
+  // the other part survives.
+  const setPaper = (next: CollagePaper) => {
+    if (next.color !== paperColor) setPaperColor(next.color);
+    if (next.grain !== paperGrain) setPaperGrain(next.grain);
+  };
   const setSize = (next: string) =>
     setData((draft) => {
       draft.size = next;
