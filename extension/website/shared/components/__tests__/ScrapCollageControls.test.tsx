@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   responsiveTargetCount,
   ScrapCollage,
+  scrapKeysInRect,
   type ScrapItem,
 } from "../ScrapCollage";
 
@@ -419,19 +420,23 @@ describe("ScrapCollage controls", () => {
           ".scrap-collage__tile--selected",
         ),
       ).map((tile) => tile.dataset.scrapKey);
-    const rect = { right: 500, bottom: 300 };
-    const under = Array.from(tiles())
-      .filter(
-        (tile) =>
-          parseFloat(tile.style.left) < rect.right &&
-          parseFloat(tile.style.top) < rect.bottom,
-      )
-      .map((tile) => tile.dataset.scrapKey);
+    const rect = { x: 0, y: 0, width: 500, height: 300 };
+    const under = scrapKeysInRect(
+      Array.from(tiles()).map((tile) => ({
+        item: { key: tile.dataset.scrapKey! },
+        x: parseFloat(tile.style.left),
+        y: parseFloat(tile.style.top),
+        width: parseFloat(tile.style.width),
+        height: parseFloat(tile.style.height),
+        rotation: parseFloat(tile.style.getPropertyValue("--scrap-rotation")),
+      })),
+      rect,
+    );
 
     point("pointerdown", 0, 0);
-    point("pointermove", rect.right, rect.bottom);
+    point("pointermove", rect.width, rect.height);
     expect(container.querySelector(".scrap-collage__marquee")).not.toBeNull();
-    point("pointerup", rect.right, rect.bottom);
+    point("pointerup", rect.width, rect.height);
     expect(container.querySelector(".scrap-collage__marquee")).toBeNull();
     expect(under.length).toBeGreaterThan(1);
     expect(under.length).toBeLessThan(tiles().length);

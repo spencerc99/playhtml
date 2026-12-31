@@ -1071,19 +1071,41 @@ export interface FieldRect {
   height: number;
 }
 
+/** Whether `rect` touches a tile as it is drawn, turned about its middle. */
+function touchesTile(
+  tile: FieldRect & { rotation: number },
+  rect: FieldRect,
+): boolean {
+  const angle = (tile.rotation * Math.PI) / 180;
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  const tileX = tile.width / 2;
+  const tileY = tile.height / 2;
+  const rectX = rect.width / 2;
+  const rectY = rect.height / 2;
+  const dx = rect.x + rectX - (tile.x + tileX);
+  const dy = rect.y + rectY - (tile.y + tileY);
+  const spanCos = Math.abs(cos);
+  const spanSin = Math.abs(sin);
+  // Two boxes are apart when a line along either one's sides fits between them.
+  return (
+    Math.abs(dx) < rectX + tileX * spanCos + tileY * spanSin &&
+    Math.abs(dy) < rectY + tileX * spanSin + tileY * spanCos &&
+    Math.abs(dx * cos + dy * sin) < tileX + rectX * spanCos + rectY * spanSin &&
+    Math.abs(dy * cos - dx * sin) < tileY + rectX * spanSin + rectY * spanCos
+  );
+}
+
 /** The keys of the scraps in `layout` whose tiles touch `rect`. */
 export function scrapKeysInRect(
-  layout: readonly ScrapLayout[],
+  layout: readonly (FieldRect & {
+    rotation: number;
+    item: Pick<ScrapItem, "key">;
+  })[],
   rect: FieldRect,
 ): string[] {
   return layout
-    .filter(
-      (scrap) =>
-        scrap.x < rect.x + rect.width &&
-        scrap.x + scrap.width > rect.x &&
-        scrap.y < rect.y + rect.height &&
-        scrap.y + scrap.height > rect.y,
-    )
+    .filter((scrap) => touchesTile(scrap, rect))
     .map((scrap) => scrap.item.key);
 }
 

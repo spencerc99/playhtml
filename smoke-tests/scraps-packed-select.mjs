@@ -202,20 +202,23 @@ try {
   const from = { x: box.x + 2, y: box.y + 2 };
   const to = { x: box.x + 520, y: box.y + 330 };
 
-  // A drag selects exactly the scraps its rectangle touches.
-  const under = await tiles.evaluateAll(
-    (all, end) =>
-      all
-        .filter((tile) => {
-          const field = tile.parentElement.getBoundingClientRect();
-          return (
-            tile.offsetLeft < end.x - field.left &&
-            tile.offsetTop < end.y - field.top
-          );
-        })
-        .map((tile) => tile.getAttribute("data-scrap-key"))
-        .sort(),
-    to,
+  // A drag selects exactly the scraps its rectangle touches, as they are drawn:
+  // ask the browser what sits at a grid of points under it.
+  await page.mouse.move(2, 2);
+  const under = await page.evaluate(
+    ({ from, to }) => {
+      const found = new Set();
+      for (let x = from.x; x <= to.x; x += 2) {
+        for (let y = from.y; y <= to.y; y += 2) {
+          for (const element of document.elementsFromPoint(x, y)) {
+            const tile = element.closest("[data-scrap-key]");
+            if (tile) found.add(tile.getAttribute("data-scrap-key"));
+          }
+        }
+      }
+      return [...found].sort();
+    },
+    { from, to },
   );
   await page.mouse.move(from.x, from.y);
   await page.mouse.down();
