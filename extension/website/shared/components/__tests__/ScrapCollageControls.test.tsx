@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   responsiveTargetCount,
   ScrapCollage,
+  scrapKeysInRect,
   type ScrapItem,
 } from "../ScrapCollage";
 
@@ -385,6 +386,83 @@ describe("ScrapCollage controls", () => {
     expect(keys).not.toContain("no-size-icon");
   });
 
+  it("selects packed scraps by dragging, and lets go when the view changes", () => {
+    localStorage.setItem("scraps-drift-layout", "packed");
+    const onDeleteScraps = vi.fn(async (_items: ScrapItem[]) => {});
+    act(() =>
+      root.render(
+        <ScrapCollage
+          items={buildItems(40)}
+          seed={1}
+          showKindFilter
+          onDeleteScraps={onDeleteScraps}
+        />,
+      ),
+    );
+    const scroller = container.querySelector<HTMLElement>(
+      ".scrap-collage__scroll",
+    )!;
+    scroller.setPointerCapture = vi.fn();
+    const point = (type: string, x: number, y: number) =>
+      act(() => {
+        scroller.dispatchEvent(
+          new MouseEvent(type, {
+            bubbles: true,
+            button: 0,
+            clientX: x,
+            clientY: y,
+          }),
+        );
+      });
+    const selected = () =>
+      Array.from(
+        container.querySelectorAll<HTMLElement>(
+          ".scrap-collage__tile--selected",
+        ),
+      ).map((tile) => tile.dataset.scrapKey);
+    const rect = { x: 0, y: 0, width: 500, height: 300 };
+    const under = scrapKeysInRect(
+      Array.from(tiles()).map((tile) => ({
+        item: { key: tile.dataset.scrapKey! },
+        x: parseFloat(tile.style.left),
+        y: parseFloat(tile.style.top),
+        width: parseFloat(tile.style.width),
+        height: parseFloat(tile.style.height),
+        rotation: parseFloat(tile.style.getPropertyValue("--scrap-rotation")),
+      })),
+      rect,
+    );
+
+    point("pointerdown", 0, 0);
+    point("pointermove", rect.width, rect.height);
+    expect(container.querySelector(".scrap-collage__marquee")).not.toBeNull();
+    point("pointerup", rect.width, rect.height);
+    expect(container.querySelector(".scrap-collage__marquee")).toBeNull();
+    expect(under.length).toBeGreaterThan(1);
+    expect(under.length).toBeLessThan(tiles().length);
+    expect(selected()).toEqual(under);
+    expect(
+      container.querySelector(".scrap-collage__selection-hint")?.textContent,
+    ).toBe(`${under.length} selected`);
+
+    const pick = (label: string) =>
+      act(() =>
+        Array.from(
+          container.querySelectorAll<HTMLButtonElement>(
+            '[aria-label="Scrap view"] button',
+          ),
+        )
+          .find((button) => button.textContent === label)!
+          .click(),
+      );
+    pick("drift");
+    expect(
+      container.querySelector(".scrap-collage__selection-hint"),
+    ).toBeNull();
+    pick("packed");
+    expect(selected()).toEqual([]);
+  });
+
   it("always piles scraps, with no pile or grid switch", () => {
     localStorage.setItem("scraps-display", "grid");
     render();
@@ -670,45 +748,51 @@ describe("ScrapCollage controls", () => {
         item.key === "s0" ? { ...item, key: "picture" } : item,
       );
 
-    beforeEach(() => {
-      onDelete.mockClear();
-      localStorage.setItem("scraps-drift-layout", "archive");
-    });
+    beforeEach(() => onDelete.mockClear());
 
-    it("never widens to the whole archive when the selected scrap regroups", () => {
-      const items = buildItems(6);
-      show(items);
+    const open = (view: string) =>
       act(() =>
         [...container.querySelectorAll("button")]
-          .find((candidate) => candidate.textContent === "archive")!
+          .find((candidate) => candidate.textContent === view)!
           .click(),
       );
-      select("s0");
-      act(() => button("delete this scrap")!.click());
-      expect(button("delete")).toBeDefined();
 
-      show(regrouped(items));
-      expect(container.querySelector(".scrap-collage__bulk-delete")).toBeNull();
-      expect(onDelete).not.toHaveBeenCalled();
-    });
+    it.each(["archive", "packed"])(
+      "never widens to everything in %s when the selected scrap regroups",
+      (view) => {
+        const items = buildItems(6);
+        show(items);
+        open(view);
+        select("s0");
+        act(() => button("delete this scrap")!.click());
+        expect(button("delete")).toBeDefined();
 
-    it("keeps what is still selected, and asks again", async () => {
-      const items = buildItems(6);
-      show(items);
-      act(() =>
-        [...container.querySelectorAll("button")]
-          .find((candidate) => candidate.textContent === "archive")!
-          .click(),
-      );
-      select("s0");
-      select("s2");
-      act(() => button("delete these 2")!.click());
-      show(regrouped(items));
-      expect(button("delete")).toBeUndefined();
+        show(regrouped(items));
+        expect(
+          container.querySelector(".scrap-collage__bulk-delete"),
+        ).toBeNull();
+        expect(onDelete).not.toHaveBeenCalled();
+      },
+    );
 
-      act(() => button("delete this scrap")!.click());
-      await act(async () => button("delete")!.click());
-      expect(onDelete.mock.calls[0][0].map((item) => item.key)).toEqual(["s2"]);
-    });
+    it.each(["archive", "packed"])(
+      "keeps what is still selected in %s, and asks again",
+      async (view) => {
+        const items = buildItems(6);
+        show(items);
+        open(view);
+        select("s0");
+        select("s2");
+        act(() => button("delete these 2")!.click());
+        show(regrouped(items));
+        expect(button("delete")).toBeUndefined();
+
+        act(() => button("delete this scrap")!.click());
+        await act(async () => button("delete")!.click());
+        expect(onDelete.mock.calls[0][0].map((item) => item.key)).toEqual([
+          "s2",
+        ]);
+      },
+    );
   });
 });
