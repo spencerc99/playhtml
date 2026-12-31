@@ -8,6 +8,7 @@ import {
   eventMatchesAnyFilter,
   SCROLL_TIME_COMPRESSION,
   MAX_VIEWPORT_ANIMATION_DURATION,
+  timeBoundsOf,
   type FilterChip,
 } from "../utils/eventUtils";
 import { groupScrollEvents } from "../utils/scrollEventGroups";
@@ -428,7 +429,7 @@ export function useViewportScroll(
     const allTimes = animationsToUse.flatMap((a) => [a.startTime, a.endTime]);
     const timeBounds =
       allTimes.length > 0
-        ? { min: Math.min(...allTimes), max: Math.max(...allTimes) }
+        ? timeBoundsOf(allTimes)
         : { min: 0, max: 0 };
 
     return { animations: animationsToUse, timeBounds };

@@ -343,6 +343,16 @@ function serializedSize(event: CollectionEvent): number {
   return JSON.stringify(event).length;
 }
 
+/** How many of these events, from the first, fit in one extension message. */
+function countWithinMessage(events: CollectionEvent[]): number {
+  let length = 0;
+  for (let index = 0; index < events.length; index++) {
+    length += serializedSize(events[index]);
+    if (index > 0 && length > MAX_EVENTS_MESSAGE_LENGTH) return index;
+  }
+  return events.length;
+}
+
 export interface ScreenTimeResult {
   totalMs: number;
   sessions: ScreenTimeSession[];
@@ -1870,10 +1880,14 @@ export class LocalEventStore {
           const events = (pageRequest.result as StoredCollectionEvent[])
             .reverse()
             .map(toCollectionEvent);
-          const last = events[events.length - 1];
+          const sendable = countWithinMessage(events);
+          const last = events[sendable - 1];
           resolve({
-            events,
-            nextCursor: hasMore ? { ts: last.ts, id: last.id } : null,
+            events: events.slice(0, sendable),
+            nextCursor:
+              hasMore || sendable < events.length
+                ? { ts: last.ts, id: last.id }
+                : null,
           });
         };
         pageRequest.onerror = () => reject(pageRequest.error);

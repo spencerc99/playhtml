@@ -236,6 +236,23 @@ export function getColorForEvent(
 }
 
 /**
+ * The earliest and latest of these times. Spreading them into Math.min would
+ * throw once a long range holds more values than a call can take arguments.
+ */
+export function timeBoundsOf(times: Iterable<number>): {
+  min: number;
+  max: number;
+} {
+  let min = Infinity;
+  let max = -Infinity;
+  for (const time of times) {
+    if (time < min) min = time;
+    if (time > max) max = time;
+  }
+  return { min, max };
+}
+
+/**
  * The earliest `ts` among `events`. A loop rather than Math.min(...spread):
  * event lists grow past 65,536 items, which is Safari's argument-count limit.
  */

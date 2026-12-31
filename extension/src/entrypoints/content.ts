@@ -67,8 +67,7 @@ export default defineContentScript({
   cssInjectionMode: "manifest",
   main(ctx) {
     // Don't run collectors or extension features on extension-internal pages
-    // (portrait, popup, options, etc.) — they generate noise and can trigger
-    // the 64MiB sendMessage limit when the portrait page requests all events.
+    // (portrait, popup, options, etc.) — they generate noise.
     if (isExtensionPageUrl(window.location.href)) {
       return;
     }

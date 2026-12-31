@@ -22,10 +22,15 @@ import { portraitDayFromSearch } from "../../utils/portraitDay";
 import { singleDay, type DayRange } from "@movement/utils/dayRange";
 import { calculateCursorDistance } from "../../utils/cursorDistance";
 import { followTheme } from "../../utils/theme";
+import { loadEvents } from "../../utils/loadEvents";
+
+const SLOW_LOAD_MS = 800;
 
 const PortraitPage = () => {
   const [events, setEvents] = useState<CollectionEvent[]>([]);
   const [loading, setLoading] = useState(true);
+  // Share of the range read so far, once a load is slow enough to show it.
+  const [slowProgress, setSlowProgress] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selectedDays, setSelectedDays] = useState<DayRange | null>(() => {
     const day = portraitDayFromSearch(window.location.search);
@@ -38,56 +43,67 @@ const PortraitPage = () => {
   const [cardMinimized, setCardMinimized] = useState(false);
   const dark = useDarkMode();
 
-  // Each load bumps the generation; a response from an older load is dropped
+  // Each load bumps the generation; an older load stops at its next page
   // so it can't overwrite events from a newer selection.
   const loadGeneration = useRef(0);
-  const loadEvents = useCallback(
+  const loadSelection = useCallback(
     async (days?: DayRange | null) => {
       const generation = ++loadGeneration.current;
       const isCurrent = () => generation === loadGeneration.current;
+      let progress = 0;
       setLoading(true);
+      setSlowProgress(null);
       setError(null);
-      try {
-        const options: Record<string, unknown> = { limit: 10_000 };
-        const requiredTypes = deriveRequiredEventTypes(activeVisualizations);
-        if (requiredTypes.size === 0) {
-          setEvents([]);
-          return;
-        }
-        options.types = Array.from(requiredTypes);
-        if (days) {
-          options.startTs = new Date(days.start + "T00:00:00").getTime();
-          options.endTs = new Date(days.end + "T23:59:59.999").getTime();
-          delete options.limit; // Fetch all events for the selected days
-        }
-        const res: any = await browser.runtime.sendMessage({
-          type: "GET_ALL_EVENTS",
-          options,
-        });
+      // A quick load swaps the trails in place. A slow one clears the earlier
+      // selection's trails and says how far along it is.
+      const slowTimer = window.setTimeout(() => {
         if (!isCurrent()) return;
-        if (!res?.success) throw new Error("GET_ALL_EVENTS failed");
-        setEvents((res.events ?? []) as CollectionEvent[]);
+        setEvents([]);
+        setSlowProgress(progress);
+      }, SLOW_LOAD_MS);
+      try {
+        const loaded = await loadEvents({
+          types: Array.from(deriveRequiredEventTypes(activeVisualizations)),
+          isCurrent,
+          onProgress: (fraction) => {
+            progress = fraction;
+            setSlowProgress((shown) => (shown === null ? null : fraction));
+          },
+          ...(days
+            ? {
+                range: {
+                  startTs: new Date(days.start + "T00:00:00").getTime(),
+                  endTs: new Date(days.end + "T23:59:59.999").getTime(),
+                },
+              }
+            : { limit: 10_000 }),
+        });
+        if (!isCurrent() || !loaded) return;
+        setEvents(loaded);
       } catch (err) {
         if (!isCurrent()) return;
         // The trails on screen belong to an earlier selection.
         setEvents([]);
-        const msg = err instanceof Error ? err.message : String(err);
-        if (msg.includes("64MiB") || msg.includes("maximum allowed size")) {
-          setError("too much to show at once. pick fewer days.");
-        } else {
-          setError("couldn't load your trails");
-        }
+        setError("couldn't load your trails");
         console.error("Error loading local events:", err);
       } finally {
-        if (isCurrent()) setLoading(false);
+        window.clearTimeout(slowTimer);
+        if (isCurrent()) {
+          setLoading(false);
+          setSlowProgress(null);
+        }
       }
     },
     [activeVisualizations],
   );
 
+  const reload = useCallback(
+    () => loadSelection(selectedDays),
+    [loadSelection, selectedDays],
+  );
   useEffect(() => {
-    loadEvents(selectedDays);
-  }, [loadEvents, selectedDays]);
+    reload();
+  }, [reload]);
 
   // Fetch accurate per-day event counts (full scan, not capped like events)
   useEffect(() => {
@@ -184,6 +200,17 @@ const PortraitPage = () => {
   const portraitStats = useMemo((): PortraitCardProps | null => {
     const cursorDistancePx = calculateCursorDistance(events);
 
+    // The distance and pages come from events that are still being read.
+    if (slowProgress !== null) {
+      return {
+        domain: "",
+        totalTimeMs: null,
+        hourBuckets: new Array(24).fill(0),
+        cursorDistancePx,
+        dateRange: null,
+      };
+    }
+
     // Unfiltered: use pre-computed global aggregate
     if (globalStats && !selectedDays) {
       return {
@@ -236,7 +263,7 @@ const PortraitPage = () => {
       cursorDistancePx,
       dateRange: null,
     };
-  }, [events, globalStats, dayScreenTime, selectedDays]);
+  }, [events, globalStats, dayScreenTime, selectedDays, slowProgress]);
 
   return (
     <div
@@ -339,9 +366,9 @@ const PortraitPage = () => {
         </div>
       )}
 
-      {error && !loading && (
+      {(error || slowProgress !== null) && (
         <div
-          role="alert"
+          role={error ? "alert" : "status"}
           style={{
             position: "absolute",
             top: "45%",
@@ -355,7 +382,7 @@ const PortraitPage = () => {
             color: "var(--text-muted)",
           }}
         >
-          {error}
+          {error ?? `loading trails ${Math.floor((slowProgress ?? 0) * 100)}%`}
         </div>
       )}
 
@@ -363,7 +390,7 @@ const PortraitPage = () => {
         events={events}
         loading={loading}
         error={error}
-        fetchEvents={loadEvents}
+        fetchEvents={reload}
         dayCounts={dayCounts}
         selectedDays={selectedDays}
         onSelectDays={setSelectedDays}
