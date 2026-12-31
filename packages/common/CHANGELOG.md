@@ -1,5 +1,14 @@
 # @playhtml/common
 
+## 0.12.1
+
+### Patch Changes
+
+- 3058bc1: A `can-mirror` element now leaves the contents of a nested `can-mirror` to that nested element. The outer element no longer re-sends nested changes (typing inside a nested card synced twice before) or puts an outdated copy of the nested contents back for a moment when it updates, which made outer updates on a board of 50 mirrored cards about twice as fast.
+- aaf6649: Fix names and colors across tabs, people missing because of a slow clock, cursor placement, and unsafe cursor colors.
+- aaf6649: Elements with `data-source` that are added late now sync, follow their source's read-only setting, and no longer break the page when the value is badly written.
+- 16cd238: Fix fields, links, and buttons inside draggable elements, several `can-duplicate` buttons on one page, and lost or mixed-up `can-mirror` content.
+
 ## 0.12.0
 
 ### Minor Changes

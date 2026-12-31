@@ -1,5 +1,29 @@
 # Change Log
 
+## 2.17.2
+
+### Patch Changes
+
+- 6deee18: People who follow a link to another page now leave right away. Browsers can keep the page they left in memory for the Back button, and until now that page stayed connected, so everyone else kept seeing them in the list of people. Going back reconnects them.
+- 3058bc1: A `can-mirror` element now leaves the contents of a nested `can-mirror` to that nested element. The outer element no longer re-sends nested changes (typing inside a nested card synced twice before) or puts an outdated copy of the nested contents back for a moment when it updates, which made outer updates on a board of 50 mirrored cards about twice as fast.
+- 6deee18: An `opacity` returned from `getCursorStyle` now stays applied. It was reset to `1` whenever a cursor moved.
+- b10534a: Load rooms faster on a first visit. The server now sends the room's data as part of connecting, instead of waiting for the page to ask for it.
+- 840f853: Edits made right before leaving a page are no longer lost in Firefox, `dispatchPlayEvent` no longer throws while reconnecting, and `onError` now runs when playhtml cannot connect.
+- 840f853: Navigating while a page is still loading now always moves to the new room and no longer resets its saved state.
+- 840f853: Calling `setData` on page data while the next room is loading no longer replaces what is saved there.
+- d1b33a0: playhtml no longer registers an `unload` listener, so Chrome stops logging "Permissions policy violation: unload is not allowed in this document" on every page. Pages can also be restored from the back/forward cache, and they reconnect and sync when they come back.
+- aaf6649: Fix names and colors across tabs, people missing because of a slow clock, cursor placement, and unsafe cursor colors.
+- b9084dd: `playhtml.createPresenceRoom()` now works as soon as `playhtml.people` does. It used to throw until the page's saved data had loaded, so a page whose data was slow or failed to load could not show who was in its other rooms.
+- 09b6d90: `playhtml` and `@playhtml/react` can be imported and rendered on a server again, so Next.js apps build.
+- aaf6649: Elements with `data-source` that are added late now sync, follow their source's read-only setting, and no longer break the page when the value is badly written.
+- 16cd238: Fix fields, links, and buttons inside draggable elements, several `can-duplicate` buttons on one page, and lost or mixed-up `can-mirror` content.
+- 44f2e36: Adds a short drop-in script URL: `<script type="module" src="https://cdn.jsdelivr.net/npm/playhtml/init.js"></script>` (or the same path on unpkg) loads playhtml and calls `init()` with no options. It loads the single-file browser build, so it keeps working at a version-less URL across releases. Bundlers that import `playhtml/init.js` get the same behavior through the regular build. The longer `dist/init.es.js` path still works.
+- Updated dependencies [3058bc1]
+- Updated dependencies [aaf6649]
+- Updated dependencies [aaf6649]
+- Updated dependencies [16cd238]
+  - @playhtml/common@0.12.1
+
 ## 2.17.1
 
 ### Patch Changes

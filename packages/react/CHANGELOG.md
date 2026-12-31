@@ -1,5 +1,27 @@
 # Change Log
 
+## 3.2.2
+
+### Patch Changes
+
+- 09b6d90: React elements keep syncing when ids move between components, and shared text fields, child refs, and the `toggled` class are no longer disturbed by re-renders.
+- 09b6d90: `playhtml` and `@playhtml/react` can be imported and rendered on a server again, so Next.js apps build.
+- Updated dependencies [6deee18]
+- Updated dependencies [3058bc1]
+- Updated dependencies [6deee18]
+- Updated dependencies [b10534a]
+- Updated dependencies [840f853]
+- Updated dependencies [840f853]
+- Updated dependencies [840f853]
+- Updated dependencies [d1b33a0]
+- Updated dependencies [aaf6649]
+- Updated dependencies [b9084dd]
+- Updated dependencies [09b6d90]
+- Updated dependencies [aaf6649]
+- Updated dependencies [16cd238]
+- Updated dependencies [44f2e36]
+  - playhtml@2.17.2
+
 ## 3.2.1
 
 ### Patch Changes
