@@ -29,9 +29,13 @@ export const COLLAGE_SHEET_STYLES = `
     transform: rotateY(180deg);
   }
 
-  /* The frame's paper comes from the record, so the studio shows what bakes. */
+  /* The frame's paper comes from the record, so the studio shows what bakes.
+     The transform turns nothing. It makes the front one flat side of the
+     sheet, as the back already is. Without it Firefox and Safari leave the
+     pieces in view, mirrored, over the back's writing. */
   .collage-frame {
     position: relative;
+    transform: rotateY(0deg);
     box-shadow: 0 10px 34px color-mix(in srgb, var(--c-shade, var(--c-ink)) 16%, transparent);
     touch-action: none;
     backface-visibility: hidden;

@@ -1,5 +1,5 @@
 // ABOUTME: Verifies the new-tab internet-scraps launch card states, dismissal, and feature gate.
-// ABOUTME: Covers the example pile, the reader's pile, the compact pile after dismissal, and the dark-feature case.
+// ABOUTME: Covers the example pile, the reader's pile, the compact pile after dismissal or enough views, and the dark-feature case.
 
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -229,6 +229,26 @@ describe("ScrapsLaunchCard", () => {
     }
   });
 
+  it("shows the pile as drift even when the scraps page was left on packed", async () => {
+    localStorage.setItem("scraps-drift-layout", "packed");
+    mockScraps([scrapImage("one"), scrapImage("two")]);
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 800, 300),
+    );
+    const { container, root } = await renderCard();
+
+    try {
+      const tiles = container.querySelectorAll(".scrap-collage__tile");
+      expect(tiles).toHaveLength(2);
+      expect(
+        container.querySelector(".scrap-collage__tile--packed"),
+      ).toBeNull();
+    } finally {
+      cleanup(root, container);
+      localStorage.clear();
+    }
+  });
+
   it("lists the pile's sites with the most scraps first", () => {
     const at = (domain: string, ts: number, faviconUrl?: string) => ({
       ...scrapImage(`${domain}-${ts}`),
@@ -249,5 +269,129 @@ describe("ScrapsLaunchCard", () => {
       { domain: "a.com", count: 2, faviconUrl: undefined },
       { domain: "c.com", count: 1, faviconUrl: undefined },
     ]);
+  });
+});
+
+describe("ScrapsLaunchCard notice views", () => {
+  const VIEWS_KEY = "announcement_views_scraps-2026-08-newtab";
+  const SEEN_KEY = "announcement_seen_scraps-2026-08-newtab";
+  let stored: Record<string, unknown>;
+  let scrollNoticeIntoView: (() => void) | null;
+
+  beforeEach(() => {
+    (
+      globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+    ).IS_REACT_ACT_ENVIRONMENT = true;
+    stored = {
+      wwoFeatureAccess: { features: { SCRAPS: { stage: "beta", available: true } }, checkedAt: 1 },
+      wwoFeatureOverrides: { SCRAPS: true },
+    };
+    scrollNoticeIntoView = null;
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(private callback: IntersectionObserverCallback) {}
+        observe(target: Element) {
+          scrollNoticeIntoView = () =>
+            this.callback(
+              [{ target, isIntersecting: true } as IntersectionObserverEntry],
+              this as unknown as IntersectionObserver,
+            );
+        }
+        unobserve() {}
+        disconnect() {
+          scrollNoticeIntoView = null;
+        }
+      },
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.resetModules();
+    document.body.innerHTML = "";
+  });
+
+  // Fresh modules stand in for a new page load; storage carries over.
+  async function openPage() {
+    vi.resetModules();
+    const react = await import("react");
+    const { createRoot: createPageRoot } = await import("react-dom/client");
+    const { default: pageBrowser } = await import("webextension-polyfill");
+    const { ScrapsLaunchCard: Card } = await import("./ScrapsLaunchCard");
+    vi.mocked(pageBrowser.storage.local.get).mockImplementation(
+      async () => ({ ...stored }),
+    );
+    vi.mocked(pageBrowser.storage.local.set).mockImplementation(
+      async (values) => void Object.assign(stored, values),
+    );
+    vi.mocked(pageBrowser.runtime.sendMessage).mockImplementation(
+      async (message: unknown) =>
+        (message as { type: string }).type === "GET_SCRAP_COUNT"
+          ? { total: 1 }
+          : { scraps: [scrapImage("one")] },
+    );
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    let root = createPageRoot(container);
+    const mount = () =>
+      react.act(async () => root.render(<Card range={WEEK} />));
+    await mount();
+    return {
+      container,
+      noticeShown: () =>
+        container.querySelector(".scraps-launch__text") !== null,
+      scrollToNotice: () => react.act(async () => scrollNoticeIntoView?.()),
+      remount: async () => {
+        react.act(() => root.unmount());
+        root = createPageRoot(container);
+        await mount();
+      },
+      close: () => react.act(() => root.unmount()),
+    };
+  }
+
+  it("dismisses itself after three page opens that showed the notice", async () => {
+    for (const view of [1, 2, 3]) {
+      const page = await openPage();
+      await page.scrollToNotice();
+      expect(page.noticeShown()).toBe(true);
+      expect(stored[VIEWS_KEY]).toBe(view);
+      page.close();
+    }
+    expect(stored[SEEN_KEY]).toBe("dismissed");
+
+    const next = await openPage();
+    expect(next.noticeShown()).toBe(false);
+    expect(
+      next.container.querySelector(".scraps-launch--compact"),
+    ).not.toBeNull();
+    next.close();
+  });
+
+  it("does not count a page open where the notice stayed off screen", async () => {
+    const page = await openPage();
+    expect(page.noticeShown()).toBe(true);
+    expect(stored[VIEWS_KEY]).toBeUndefined();
+    page.close();
+  });
+
+  it("counts one view per page open, however often the period changes", async () => {
+    const page = await openPage();
+    await page.scrollToNotice();
+    await page.remount();
+    await page.scrollToNotice();
+    expect(page.noticeShown()).toBe(true);
+    expect(stored[VIEWS_KEY]).toBe(1);
+    page.close();
   });
 });

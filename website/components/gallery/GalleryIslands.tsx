@@ -162,7 +162,8 @@ const GalleryGrid = withSharedState<GalleryData>(
       return grouped;
     }, [data?.traces, studioTraces]);
 
-    const items = sites.status === "ready" ? sites.items : [];
+    const loaded = sites.status !== "loading";
+    const items = loaded ? sites.items : [];
     const ordered = useMemo(() => {
       if (!luckyId) return items;
       const lucky = items.find((item) => item.id === luckyId);
@@ -242,21 +243,21 @@ const GalleryGrid = withSharedState<GalleryData>(
             ))}
           </div>
           <span className="ph-gallery__count">
-            {sites.status === "ready" ? `${items.length} sites` : ""}
+            {loaded ? `${items.length} sites` : ""}
           </span>
           <button
             type="button"
             className="ph-gallery__random"
-            disabled={sites.status !== "ready"}
+            disabled={!loaded}
             onClick={pickRandom}
           >
             random site
           </button>
         </div>
 
-        {sites.status === "failed" ? (
+        {sites.status === "partial" ? (
           <p className="ph-gallery__fallback">
-            Couldn't load the gallery right now. The full list lives on{" "}
+            Couldn't load everyone's sites right now. The full list lives on{" "}
             <a href="https://www.are.na/spencer-chang/playhtml-sites">Are.na</a>
             .
           </p>
@@ -277,7 +278,7 @@ const GalleryGrid = withSharedState<GalleryData>(
           </div>
         ) : null}
 
-        {sites.status === "ready" && view === "gallery" ? (
+        {loaded && view === "gallery" ? (
           <div className="ph-gallery__grid">
             {tiles.map((item) => {
               const isLucky = item.id === luckyId;
@@ -316,7 +317,7 @@ const GalleryGrid = withSharedState<GalleryData>(
           </div>
         ) : null}
 
-        {sites.status === "ready" &&
+        {loaded &&
         view === "gallery" &&
         !showAll &&
         ordered.length > TilesShownAtFirst ? (
@@ -329,7 +330,7 @@ const GalleryGrid = withSharedState<GalleryData>(
           </button>
         ) : null}
 
-        {sites.status === "ready" && view === "index" ? (
+        {loaded && view === "index" ? (
           <div className="ph-gallery__index">
             <div className="ph-gallery__rows">
               {ordered.map((item) => (
@@ -383,7 +384,7 @@ const GalleryGrid = withSharedState<GalleryData>(
 
 function ClassStrip() {
   const sites = useGallerySites();
-  if (sites.status !== "ready" || sites.classSites.length === 0) return null;
+  if (sites.status === "loading" || sites.classSites.length === 0) return null;
   return (
     <>
       {sites.classSites.slice(0, ClassStripTilts.length).map((site, index) => (

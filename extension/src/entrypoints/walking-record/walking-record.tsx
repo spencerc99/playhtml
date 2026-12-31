@@ -32,7 +32,6 @@ import {
 import {
   readWalkingRecordCache,
   walkingRecordCacheKey,
-  writeWalkingRecordCache,
 } from "../../history/walkingRecordCache";
 import type { ScreenTimeSession } from "../../storage/LocalEventStore";
 import { getPublicPlayerIdentity } from "../../storage/playerIdentity";
@@ -199,14 +198,6 @@ function WalkingRecordEntryPage() {
         setMovementLoadingKey((current) =>
           current === recordKey ? null : current,
         );
-        try {
-          await writeWalkingRecordCache(cacheKey, walkingRecord);
-        } catch (cacheError) {
-          console.error(
-            "[WalkingRecord] Could not save the recent record cache:",
-            cacheError,
-          );
-        }
       } catch (loadError: unknown) {
         if (cancelled) return;
         console.error(

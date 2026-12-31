@@ -1,7 +1,7 @@
 // ABOUTME: New-tab card showing a small pile of the scraps from the period the record shows.
-// ABOUTME: Announces the feature until dismissed, then stays as a compact window onto the pile.
+// ABOUTME: Announces the feature until dismissed or seen a few times, then stays as a compact pile.
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type Ref } from "react";
 import browser from "webextension-polyfill";
 import {
   canonicalScrapKey,
@@ -10,7 +10,7 @@ import {
   type ScrapItem,
 } from "@movement/components/ScrapCollage";
 import { groupScrapEncounters } from "@movement/utils/scrapPhotoGroups";
-import { getState, setState } from "./announcement-storage";
+import { getState, recordPostcardView, setState } from "./announcement-storage";
 import { scrapsAvailable } from "../scraps-availability";
 import {
   toScrapItem,
@@ -26,6 +26,10 @@ export const PILE_CAPACITY = 50;
 
 /** How many scraps sit ashore in the card at once while the rest drift in. */
 const PILE_ASHORE_COUNT = 30;
+
+/** Whether this page load has counted a view of the notice. The card remounts as
+ * the reader moves between periods, and that is still one viewing. */
+let noticeViewCounted = false;
 
 interface ScrapsResponse {
   scraps?: ScrapRecord[];
@@ -152,6 +156,32 @@ export function ScrapsLaunchCard({
     scraps: ScrapRecord[];
   } | null>(null);
   const [total, setTotal] = useState(0);
+  const [notice, setNotice] = useState<HTMLDivElement | null>(null);
+
+  // The card sits below the fold on a page that opens with every new tab, so a
+  // view counts only once the notice is on screen. The view that reaches the
+  // limit still shows it; the next time the page opens it is gone.
+  useEffect(() => {
+    if (!notice || noticeViewCounted) return;
+    if (typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return;
+        observer.disconnect();
+        if (noticeViewCounted) return;
+        noticeViewCounted = true;
+        recordPostcardView(SCRAPS_LAUNCH_CARD_ID).catch((error: unknown) => {
+          console.error(
+            "[ScrapsLaunchCard] Could not count a view of the notice:",
+            error,
+          );
+        });
+      },
+      { threshold: 0.5 },
+    );
+    observer.observe(notice);
+    return () => observer.disconnect();
+  }, [notice]);
 
   useEffect(() => {
     let cancelled = false;
@@ -219,6 +249,7 @@ export function ScrapsLaunchCard({
       textDismissed={textDismissed}
       scrapsHref={browser.runtime.getURL("scraps.html")}
       onDismiss={onDismiss}
+      noticeRef={setNotice}
     />
   );
 }
@@ -302,12 +333,14 @@ export function ScrapsLaunchCardView({
   textDismissed,
   scrapsHref,
   onDismiss,
+  noticeRef,
 }: {
   scraps: ScrapRecord[];
   total: number;
   textDismissed: boolean;
   scrapsHref: string;
   onDismiss: () => void;
+  noticeRef?: Ref<HTMLDivElement>;
 }) {
   const hasScraps = scraps.length > 0;
   const items = useMemo(
@@ -326,6 +359,7 @@ export function ScrapsLaunchCardView({
           items={items}
           seed={seed}
           targetCount={Math.min(items.length, PILE_ASHORE_COUNT)}
+          fixedDriftLayout="pile"
         />
       </ScrapGroundContext.Provider>
       {hasScraps ? null : (
@@ -382,7 +416,7 @@ export function ScrapsLaunchCardView({
           </div>
         ) : null}
 
-        <div className="scraps-launch__body">
+        <div className="scraps-launch__body" ref={noticeRef}>
           <div className="scraps-launch__copy">
             <span className="scraps-launch__tag">new</span>
             <p className="scraps-launch__text">{body}</p>

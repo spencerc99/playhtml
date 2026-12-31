@@ -141,6 +141,11 @@ interface ScrapCollageProps {
   /** Which view the collage opens in; the drifting tide unless told otherwise. */
   initialView?: ScrapView;
   /**
+   * Holds the drift to one layout, for a collage shown without the view
+   * switch. Left out, the drift opens in the layout the reader last chose.
+   */
+  fixedDriftLayout?: DriftLayout;
+  /**
    * Permanently removes these scraps. When given, the examine view offers to
    * delete a scrap and the controls offer to delete whatever the filters show.
    */
@@ -2657,6 +2662,7 @@ export function ScrapCollage({
   perDomainCap,
   showKindFilter = false,
   initialView = "drift",
+  fixedDriftLayout,
   onDeleteScraps,
   meaningScore,
   onSearchChange,
@@ -2674,7 +2680,9 @@ export function ScrapCollage({
   const [controlsFocused, setControlsFocused] = useState(false);
   const [view, setView] = useState<ScrapView>(initialView);
   const display = COLLAGE_DISPLAY;
-  const [driftLayout, setDriftLayout] = useState<DriftLayout>(readDriftLayout);
+  const [chosenDriftLayout, setChosenDriftLayout] =
+    useState<DriftLayout>(readDriftLayout);
+  const driftLayout = fixedDriftLayout ?? chosenDriftLayout;
   const [groupBy, setGroupBy] = useState<ScrapGroupBy>(readGroupBy);
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
@@ -3165,7 +3173,7 @@ export function ScrapCollage({
     remember(GROUP_STORAGE_KEY, next);
   };
   const chooseDriftLayout = (next: DriftLayout) => {
-    setDriftLayout(next);
+    setChosenDriftLayout(next);
     remember(DRIFT_LAYOUT_STORAGE_KEY, next);
   };
 
