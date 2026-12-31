@@ -1,6 +1,47 @@
 // ABOUTME: Configures browser API shims and provider fakes for playhtml tests.
 // ABOUTME: Keeps unit tests deterministic without opening real network providers.
+
+import {
+  encodeServerMessage,
+  type ServerToClientMessage,
+} from "@playhtml/common";
 ((globalThis as any).litIssuedWarnings ??= new Set<string>()).add("dev-mode");
+
+// Node 26 defines its own experimental globalThis.localStorage (undefined
+// unless --localstorage-file is passed), and vitest's global population skips
+// keys that already exist — so neither Node nor jsdom provides a working
+// storage. Install a deterministic in-memory one.
+class MemoryStorage implements Storage {
+  private store = new Map<string, string>();
+  get length() {
+    return this.store.size;
+  }
+  clear() {
+    this.store.clear();
+  }
+  getItem(key: string) {
+    return this.store.has(key) ? this.store.get(key)! : null;
+  }
+  key(index: number) {
+    return [...this.store.keys()][index] ?? null;
+  }
+  removeItem(key: string) {
+    this.store.delete(key);
+  }
+  setItem(key: string, value: string) {
+    this.store.set(key, String(value));
+  }
+}
+for (const key of ["localStorage", "sessionStorage"] as const) {
+  const existing = (globalThis as any)[key];
+  if (!existing || typeof existing.getItem !== "function") {
+    Object.defineProperty(globalThis, key, {
+      value: new MemoryStorage(),
+      configurable: true,
+      writable: true,
+    });
+  }
+}
 
 // JSDOM doesn't implement some layout APIs; mock minimal ones we use.
 Object.defineProperty(window, "outerWidth", { value: 1024, writable: true });
@@ -129,8 +170,13 @@ vi.mock("partysocket", () => {
     options: Record<string, unknown>;
     private listeners = new Map<string, Set<(event: unknown) => void>>();
 
+    readonly id: string;
+
     constructor(options: Record<string, unknown>) {
       this.options = options;
+      // PartySocket makes up a connection id when it is given none.
+      this.id =
+        typeof options.id === "string" ? options.id : crypto.randomUUID();
       ((globalThis as any).PLAYHTML_TEST_PRESENCE_SOCKETS ??= []).push(this);
       if (!(globalThis as any).PLAYHTML_TEST_PRESENCE_MANUAL_OPEN) {
         queueMicrotask(() => this.open());
@@ -153,7 +199,10 @@ vi.mock("partysocket", () => {
       this.listeners.set(type, callbacks);
     }
 
-    removeEventListener(type: string, callback: (event: unknown) => void): void {
+    removeEventListener(
+      type: string,
+      callback: (event: unknown) => void,
+    ): void {
       this.listeners.get(type)?.delete(callback);
     }
 
@@ -164,7 +213,12 @@ vi.mock("partysocket", () => {
     }
 
     receive(data: unknown): void {
-      this.dispatch("message", { data: JSON.stringify(data) });
+      for (const text of encodeServerMessage(
+        data as ServerToClientMessage,
+        this.id,
+      )) {
+        this.dispatch("message", { data: text });
+      }
     }
 
     private dispatch(type: string, event: unknown): void {
@@ -190,7 +244,7 @@ console.log = (...args: any[]) => {
     const suppress = args.some(
       (a) =>
         typeof a === "string" &&
-        (a.includes("booting up playhtml") || a.includes("[PLAYHTML]"))
+        (a.includes("booting up playhtml") || a.includes("[PLAYHTML]")),
     );
     if (suppress) return;
   } catch {}

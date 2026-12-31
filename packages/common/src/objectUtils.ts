@@ -126,6 +126,42 @@ function replaceArrayIntoProxy(target: any[], src: any[]): void {
   }
 }
 
+/**
+ * Copies JSON data: objects, arrays, strings, numbers, booleans and null.
+ * Walking the value directly is several times faster than structuredClone,
+ * which matters when a whole element is copied on every update. Anything that
+ * is not plain JSON (a Date, a Map) goes through structuredClone.
+ */
+export function cloneJson<T>(value: T): T {
+  if (typeof value !== "object" || value === null) return value;
+  if (Array.isArray(value)) {
+    const copy = new Array(value.length);
+    for (let index = 0; index < value.length; index += 1) {
+      copy[index] = cloneJson(value[index]);
+    }
+    return copy as T;
+  }
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) {
+    return structuredClone(value);
+  }
+  const copy: Record<string, unknown> = {};
+  for (const key of Object.keys(value)) {
+    const child = (value as Record<string, unknown>)[key];
+    if (key === "__proto__") {
+      Object.defineProperty(copy, key, {
+        value: cloneJson(child),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    } else {
+      copy[key] = cloneJson(child);
+    }
+  }
+  return copy as T;
+}
+
 export function clonePlain<T>(value: T): T {
   // Prefer structuredClone when available; fallback to JSON clone for plain data
   try {
