@@ -1,5 +1,5 @@
 // ABOUTME: Folds repeat encounters of one scrap into a single item, keeping each source page and day.
-// ABOUTME: Photos match by exact fingerprint or URL; other kinds match by the identity the caller passes.
+// ABOUTME: Photos match by the picture they show, exact fingerprint or URL; other kinds match by the identity the caller passes.
 
 import {
   canonicalImageKey,
@@ -28,13 +28,54 @@ type PhotoEncounter = SourcePage & {
   kind: string;
   src?: string;
   contentHash?: string;
+  picture?: string;
+  alt?: string;
+  naturalWidth?: number;
+  naturalHeight?: number;
   sources?: ScrapSource[];
 };
 
 /**
+ * A photo's identity from what is in it rather than where it was: the picture
+ * it was found to show, or else its own fingerprint. The two read alike because
+ * a picture is named after the fingerprint of its first copy.
+ */
+export function photoKey(photo: {
+  picture?: string;
+  contentHash?: string;
+}): string | undefined {
+  const name = photo.picture ?? photo.contentHash;
+  return isImageContentHash(name) ? `image:sha256:${name}` : undefined;
+}
+
+function pixelCount(photo: PhotoEncounter): number {
+  return (photo.naturalWidth ?? 0) * (photo.naturalHeight ?? 0);
+}
+
+/**
+ * The newest record, showing the largest copy of its picture. The same picture
+ * can be met as a thumbnail and as its original in either order.
+ */
+function mergePhoto<T extends PhotoEncounter>(current: T, incoming: T): T {
+  const newest = incoming.ts > current.ts ? incoming : current;
+  if (!current.picture || current.picture !== incoming.picture) return newest;
+  const other = newest === current ? incoming : current;
+  if (pixelCount(other) <= pixelCount(newest)) return newest;
+  const { src, contentHash, alt, naturalWidth, naturalHeight } = other;
+  return {
+    ...newest,
+    src,
+    contentHash,
+    naturalWidth,
+    naturalHeight,
+    ...(alt ? { alt } : {}),
+  };
+}
+
+/**
  * Folds the stored encounters of each scrap into one item: the newest record,
  * with every source page it was met on and the days it was met there. Photos
- * are matched by their fingerprint or URL. Other kinds are matched only when
+ * are matched by the picture they show, their fingerprint or their URL. Other kinds are matched only when
  * `identify` names them, by the identity it returns; without it they pass
  * through untouched.
  */
@@ -49,11 +90,9 @@ export function groupScrapEncounters<T extends PhotoEncounter>(
     let item = original;
     let key: string;
     if (original.kind === "image" && original.src) {
-      const hash = isImageContentHash(original.contentHash)
-        ? original.contentHash
-        : undefined;
-      if (hash) item = { ...original, key: `image:sha256:${hash}` };
-      key = hash ? `image:sha256:${hash}` : canonicalImageKey(original.src);
+      const identity = photoKey(original);
+      if (identity) item = { ...original, key: identity };
+      key = identity ?? canonicalImageKey(original.src);
     } else {
       const identity =
         original.kind === "image" ? undefined : identify?.(original);
@@ -64,7 +103,7 @@ export function groupScrapEncounters<T extends PhotoEncounter>(
       key = `${original.kind}\u0000${identity}`;
     }
     const current = groups.get(key);
-    if (!current || item.ts > current.ts) groups.set(key, item);
+    groups.set(key, current ? mergePhoto(current, item) : item);
     let sources = sourcesByKey.get(key);
     if (!sources) {
       sources = new Map();

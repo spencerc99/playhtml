@@ -40,7 +40,6 @@ import {
   useScrapImageSrc,
 } from "../utils/scrapImageSource";
 import {
-  isImageContentHash,
   canonicalButtonKey,
   canonicalCursorKey,
   canonicalHeadingKey,
@@ -50,6 +49,7 @@ import {
 
 import {
   groupScrapEncounters,
+  photoKey,
   type ScrapSource,
 } from "../utils/scrapPhotoGroups";
 import {
@@ -92,6 +92,8 @@ export type ScrapItem = ScrapItemBase &
         kind: "image";
         src: string;
         contentHash?: string;
+        /** The picture it shows, shared by copies of it at other sizes or addresses. */
+        picture?: string;
         alt?: string;
         naturalWidth: number;
         naturalHeight: number;
@@ -403,9 +405,7 @@ function itemOrder(item: ScrapItem, seed: number): number {
 export function canonicalScrapKey(item: ScrapItem): string {
   switch (item.kind) {
     case "image":
-      return isImageContentHash(item.contentHash)
-        ? `image:sha256:${item.contentHash}`
-        : canonicalImageKey(item.src);
+      return photoKey(item) ?? canonicalImageKey(item.src);
     case "button":
       return canonicalButtonKey(
         item.domain,

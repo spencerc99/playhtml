@@ -63,8 +63,20 @@ describe("selectSessionScraps", () => {
     expect(answer.scraps.map((s) => s.src)).toEqual(["https://example.com/1.jpg"]);
   });
 
+  it("counts copies of one picture at different sizes once", () => {
+    const answer = selectSessionScraps(
+      [
+        scrap(1, { contentHash: "original", picture: "thumbnail" }),
+        scrap(2, { contentHash: "thumbnail", picture: "thumbnail" }),
+        scrap(3, { contentHash: "other", picture: "other" }),
+      ],
+      { now: NOW },
+    );
+    expect(answer.scraps.map((s) => s.id)).toEqual(["scrap-1", "scrap-3"]);
+  });
+
   it("hands over only the public fields", () => {
-    const [only] = selectSessionScraps([scrap(1, { contentHash: "hash" })], { now: NOW }).scraps;
+    const [only] = selectSessionScraps([scrap(1, { contentHash: "hash", picture: "hash" })], { now: NOW }).scraps;
     expect(Object.keys(only).sort()).toEqual(
       ["capturedAt", "height", "id", "pageUrl", "src", "width"].sort(),
     );

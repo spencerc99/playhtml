@@ -69,7 +69,11 @@ export class ImageCopier {
   /** Images this run of the background has taken on, so they are not resumed too. */
   private expected = new Set<string>();
 
-  constructor(private store: LocalEventStore) {}
+  /** `onSettled` runs each time the queue has been worked through. */
+  constructor(
+    private store: LocalEventStore,
+    private onSettled?: () => void,
+  ) {}
 
   /**
    * Keeps an image's already-downloaded bytes for its copy, so collecting a
@@ -264,6 +268,7 @@ export class ImageCopier {
         } while (this.queue.length > 0 || this.dropWanted);
       } finally {
         this.running = false;
+        this.onSettled?.();
       }
     })();
   }

@@ -9,9 +9,10 @@ import {
   type CopyForm,
   type StoredCopySummary,
 } from "./imageCopyPolicy";
+import type { PictureLook } from "./pictureLook";
 
 const DB_NAME = "scrap_image_copies_db";
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
 /** Copy metadata by content hash; small, so budget checks never touch image bytes. */
 const COPIES = "copies";
@@ -25,6 +26,11 @@ const SOURCES = "sources";
 const PINS = "pins";
 /** Small bookkeeping values, such as whether the backfill has finished. */
 const META = "meta";
+
+/** Which picture each copy shows, by content hash; copies that look the same share one. */
+const LOOKS = "looks";
+/** The larger half of each description, read only for pairs that might match. */
+const LOOK_DETAILS = "look_details";
 
 const SOURCES_BY_HASH = "hash";
 
@@ -73,6 +79,12 @@ function openDatabase(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(PINS)) {
         db.createObjectStore(PINS, { keyPath: "collageId" });
+      }
+      if (!db.objectStoreNames.contains(LOOKS)) {
+        db.createObjectStore(LOOKS, { keyPath: "hash" });
+      }
+      if (!db.objectStoreNames.contains(LOOK_DETAILS)) {
+        db.createObjectStore(LOOK_DETAILS, { keyPath: "hash" });
       }
       if (!db.objectStoreNames.contains(META)) {
         db.createObjectStore(META, { keyPath: "key" });
@@ -399,7 +411,7 @@ export async function trimImageCopies(
   budgetBytes: number = IMAGE_COPY_BUDGET_BYTES,
 ): Promise<{ evicted: number; totalBytes: number }> {
   return transact(
-    [COPIES, BLOBS, SOURCES, PINS, PREVIEWS],
+    [COPIES, BLOBS, SOURCES, PINS, PREVIEWS, LOOKS, LOOK_DETAILS],
     "readwrite",
     async (transaction) => {
       const copies = (await requestResult(
@@ -442,6 +454,8 @@ export async function trimImageCopies(
         transaction.objectStore(COPIES).delete(hash);
         transaction.objectStore(BLOBS).delete(hash);
         transaction.objectStore(PREVIEWS).delete(hash);
+        transaction.objectStore(LOOKS).delete(hash);
+        transaction.objectStore(LOOK_DETAILS).delete(hash);
         const keys = await requestResult(byHash.getAllKeys(hash));
         for (const key of keys) sources.delete(key);
       }
@@ -470,6 +484,136 @@ export async function writeImageCopyMeta(
   await transact([META], "readwrite", async (transaction) => {
     transaction.objectStore(META).put({ key, value } satisfies MetaRow);
   });
+}
+
+/** A copy that has been looked at: the picture it shows, and enough to rule out most others. */
+export interface LookRow {
+  hash: string;
+  storedAt: number;
+  /**
+   * The picture this copy shows, named after the first copy seen of it.
+   * Absent for one that cannot be compared: an SVG, or nearly one flat color.
+   */
+  picture?: string;
+  aspect?: number;
+  tiles?: Uint8Array;
+}
+
+interface LookDetailRow {
+  hash: string;
+  luma: Uint8Array;
+}
+
+/** Copies nothing has looked at yet, oldest first. */
+export async function listCopiesToLookAt(): Promise<
+  Pick<ImageCopy, "hash" | "storedAt">[]
+> {
+  return transact([COPIES, LOOKS], "readonly", async (transaction) => {
+    const [held, looked] = await Promise.all([
+      requestResult(transaction.objectStore(COPIES).getAllKeys()),
+      requestResult(transaction.objectStore(LOOKS).getAllKeys()),
+    ]);
+    const done = new Set(looked);
+    const waiting = await Promise.all(
+      held
+        .filter((hash) => !done.has(hash))
+        .map(
+          (hash) =>
+            requestResult(
+              transaction.objectStore(COPIES).get(hash),
+            ) as Promise<ImageCopy>,
+        ),
+    );
+    return waiting
+      .map(({ hash, storedAt }) => ({ hash, storedAt }))
+      .sort((first, second) => first.storedAt - second.storedAt);
+  });
+}
+
+export async function listLooks(): Promise<LookRow[]> {
+  return transact(
+    [LOOKS],
+    "readonly",
+    async (transaction) =>
+      (await requestResult(
+        transaction.objectStore(LOOKS).getAll(),
+      )) as LookRow[],
+  );
+}
+
+/** A copy's full description, unless it has since been deleted. */
+export async function readLook(hash: string): Promise<PictureLook | undefined> {
+  return transact([LOOKS, LOOK_DETAILS], "readonly", async (transaction) => {
+    const [row, detail] = await Promise.all([
+      requestResult(transaction.objectStore(LOOKS).get(hash)) as Promise<
+        LookRow | undefined
+      >,
+      requestResult(transaction.objectStore(LOOK_DETAILS).get(hash)) as Promise<
+        LookDetailRow | undefined
+      >,
+    ]);
+    if (!detail || !row?.tiles || row.aspect === undefined) return undefined;
+    return { aspect: row.aspect, tiles: row.tiles, luma: detail.luma };
+  });
+}
+
+/** Records a look only while its copy is still held. Returns whether it was. */
+export async function storeLook(
+  row: LookRow,
+  luma?: Uint8Array,
+): Promise<boolean> {
+  return transact(
+    [COPIES, LOOKS, LOOK_DETAILS],
+    "readwrite",
+    async (transaction) => {
+      const held = await requestResult(
+        transaction.objectStore(COPIES).getKey(row.hash),
+      );
+      if (held === undefined) return false;
+      transaction.objectStore(LOOKS).put(row);
+      if (luma)
+        transaction
+          .objectStore(LOOK_DETAILS)
+          .put({ hash: row.hash, luma } satisfies LookDetailRow);
+      return true;
+    },
+  );
+}
+
+/** The smallest image held for a copy: its gallery preview, or the copy itself. */
+export async function readSmallestImage(
+  hash: string,
+): Promise<Blob | undefined> {
+  return transact([PREVIEWS, BLOBS], "readonly", async (transaction) => {
+    for (const store of [PREVIEWS, BLOBS]) {
+      const row = (await requestResult(
+        transaction.objectStore(store).get(hash),
+      )) as BlobRow | undefined;
+      if (row) return row.blob;
+    }
+    return undefined;
+  });
+}
+
+/** Names the picture an image scrap shows, when its copy has been looked at. */
+export type PictureLookup = (image: {
+  src: string;
+  contentHash?: string;
+}) => string | undefined;
+
+/**
+ * Reads which picture every copy shows. A scrap is looked up by its
+ * fingerprint, since one address can serve different pictures over time, and
+ * by its address only when it has none.
+ */
+export async function readPictures(): Promise<PictureLookup> {
+  const [looks, sources] = await Promise.all([listLooks(), listImageSources()]);
+  const byHash = new Map(looks.map((row) => [row.hash, row.picture]));
+  const bySrc = new Map(
+    sources.map((row) => [row.src, byHash.get(row.hash)]),
+  );
+  return ({ src, contentHash }) =>
+    contentHash ? byHash.get(contentHash) : bySrc.get(src);
 }
 
 /** Every image URL with a copy, and the content hash it points at. */
@@ -595,7 +739,7 @@ export async function dropImageSources(
 ): Promise<string[]> {
   if (srcs.length === 0) return [];
   return transact(
-    [COPIES, BLOBS, SOURCES, PINS, PREVIEWS],
+    [COPIES, BLOBS, SOURCES, PINS, PREVIEWS, LOOKS, LOOK_DETAILS],
     "readwrite",
     async (transaction) => {
       const pinned = pinnedSources(
@@ -618,6 +762,8 @@ export async function dropImageSources(
         transaction.objectStore(COPIES).delete(row.hash);
         transaction.objectStore(BLOBS).delete(row.hash);
         transaction.objectStore(PREVIEWS).delete(row.hash);
+        transaction.objectStore(LOOKS).delete(row.hash);
+        transaction.objectStore(LOOK_DETAILS).delete(row.hash);
       }
       return dropped;
     },
