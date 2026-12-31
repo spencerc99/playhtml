@@ -26,7 +26,8 @@ async function downloadImageFingerprint(
   )
     return;
   const response = await fetch(url, {
-    credentials: "omit",
+    // As the copier downloads it, which may take these bytes for its copy.
+    credentials: "include",
     cache: "no-store",
     referrerPolicy: "no-referrer",
     redirect: "error",
@@ -39,8 +40,7 @@ async function downloadImageFingerprint(
     ?.split(";")[0]
     .trim()
     .toLowerCase();
-  if (!response.ok || !mimeType?.startsWith("image/") || !response.body)
-    return;
+  if (!response.ok || !mimeType?.startsWith("image/") || !response.body) return;
   const declaredSize = Number(response.headers.get("content-length"));
   if (declaredSize > MAX_FINGERPRINT_BYTES) return;
   const reader = response.body.getReader();
@@ -109,12 +109,21 @@ export class ImageFingerprints {
 
   /**
    * `onDownloaded` receives each image's bytes once they are hashed, so the
-   * local copy can be made without downloading the image again.
+   * local copy can be made without downloading the image again. `readLoaded`
+   * gives the file its page already loaded, when the browser allows it, which
+   * saves this download too.
    */
   constructor(
     private store: LocalEventStore,
     private onDownloaded?: (src: string, image: DownloadedBytes) => void,
+    private readLoaded?: (src: string) => Promise<DownloadedBytes | undefined>,
   ) {}
+
+  private async read(src: string): Promise<FingerprintedImage | undefined> {
+    const loaded = await this.readLoaded?.(src).catch(() => undefined);
+    if (loaded) return { ...loaded, hash: await contentHash(loaded.bytes) };
+    return fetchFingerprintedImage(src);
+  }
 
   private fingerprint(src: string): Promise<string | undefined> {
     const pending = this.pending.get(src);
@@ -124,7 +133,7 @@ export class ImageFingerprints {
     const result = new Promise<string | undefined>((resolve) => {
       const run = () => {
         this.active++;
-        void fetchFingerprintedImage(src).then((image) => {
+        void this.read(src).then((image) => {
           this.pending.delete(src);
           this.active--;
           this.waiting.shift()?.();

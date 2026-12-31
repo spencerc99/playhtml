@@ -191,6 +191,41 @@ describe("packField", () => {
     }
   });
 
+  it("closes up the space of scraps left out, moving nothing ahead of them", () => {
+    const items = mixed(200);
+    // A whole stretch of pages whose pictures are gone.
+    const gone = new Set(items.slice(60, 120).map((item) => item.key));
+    const full = packField(items, field);
+    const closed = packField(items, { ...field, leaveOut: gone });
+    expect(closed.scraps).toHaveLength(140);
+    expect(closed.scraps.slice(0, 60)).toEqual(full.scraps.slice(0, 60));
+    expect(closed).toEqual(
+      packField(
+        items.filter((item) => !gone.has(item.key)),
+        field,
+      ),
+    );
+    expect(closed.height).toBeLessThan(full.height * 0.8);
+  });
+
+  it("packs the same field when it carries on from an earlier one", () => {
+    const items = mixed(400);
+    const gone = new Set([items[37].key, items[38].key, items[210].key]);
+    const grouped = {
+      visitOf: (item: ScrapItem) => Math.floor(-item.ts / 90_000),
+      sizeBlock: 160,
+    };
+    for (const options of [field, { ...field, ...grouped }]) {
+      const previous = packField(items.slice(0, 160), options);
+      expect(packField(items, { ...options, previous })).toEqual(
+        packField(items, options),
+      );
+      expect(
+        packField(items, { ...options, previous, leaveOut: gone }),
+      ).toEqual(packField(items, { ...options, leaveOut: gone }));
+    }
+  });
+
   it("keeps words at the size the page gives them", () => {
     const items = [heading(0, 1), ...mixed(30).slice(1)];
     const { scraps } = packField(items, {

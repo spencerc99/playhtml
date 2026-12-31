@@ -27,6 +27,11 @@ import { CursorCollector } from "../collectors/CursorCollector";
 import { NavigationCollector } from "../collectors/NavigationCollector";
 import { ViewportCollector } from "../collectors/ViewportCollector";
 import { KeyboardCollector } from "../collectors/KeyboardCollector";
+import { readLoadedPicture } from "../collectors/loadedPicture";
+import {
+  READ_LOADED_PICTURE,
+  type ReadLoadedPictureMessage,
+} from "../storage/PagePictures";
 import { ScrapCollector } from "../collectors/ScrapCollector";
 import type { CollectionEventType } from "../collectors/types";
 import {
@@ -1630,6 +1635,12 @@ export default defineContentScript({
         if (message.type === "SHOW_MILESTONE") {
           showMilestoneToast(message.milestone);
           sendResponse({ success: true });
+          return true;
+        }
+
+        if (message.type === READ_LOADED_PICTURE) {
+          const { src, form, maxBytes } = message as ReadLoadedPictureMessage;
+          void readLoadedPicture(src, form, maxBytes).then(sendResponse);
           return true;
         }
 

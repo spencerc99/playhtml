@@ -16,7 +16,15 @@ const DOWNLOAD_TIMEOUT_MS = 20_000;
 
 /** Why an image could not be copied; logged, never fatal. */
 export class ImageCopyError extends Error {
-  constructor(src: string, reason: string) {
+  /**
+   * `lasting` marks a picture that will never copy, however often it is
+   * tried, such as one that is too large. Anything else may pass later.
+   */
+  constructor(
+    src: string,
+    reason: string,
+    readonly lasting = false,
+  ) {
     super(`No local copy of ${src}: ${reason}`);
     this.name = "ImageCopyError";
   }
@@ -41,7 +49,11 @@ export interface DownloadedBytes {
   mimeType: string;
 }
 
-/** Downloads an http(s) image without cookies, refusing anything over `maxBytes`. */
+/**
+ * Downloads an http(s) image as the person sees it, refusing anything over
+ * `maxBytes`. It carries their sign-in, since a picture on a page behind one is
+ * refused, or swapped for a placeholder, without it.
+ */
 export async function downloadImage(
   src: string,
   maxBytes: number,
@@ -50,20 +62,20 @@ export async function downloadImage(
   try {
     url = new URL(src);
   } catch {
-    throw new ImageCopyError(src, "not a URL");
+    throw new ImageCopyError(src, "not a URL", true);
   }
   if (
     !["http:", "https:"].includes(url.protocol) ||
     url.username ||
     url.password
   ) {
-    throw new ImageCopyError(src, "only plain http(s) images are copied");
+    throw new ImageCopyError(src, "only plain http(s) images are copied", true);
   }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), DOWNLOAD_TIMEOUT_MS);
   try {
     const response = await fetch(url, {
-      credentials: "omit",
+      credentials: "include",
       referrerPolicy: "no-referrer",
       signal: controller.signal,
     });
@@ -72,7 +84,11 @@ export async function downloadImage(
     }
     const declared = Number(response.headers.get("content-length"));
     if (declared > maxBytes) {
-      throw new ImageCopyError(src, `${declared} bytes is over the limit`);
+      throw new ImageCopyError(
+        src,
+        `${declared} bytes is over the limit`,
+        true,
+      );
     }
     const reader = response.body.getReader();
     const chunks: Uint8Array[] = [];
@@ -83,7 +99,11 @@ export async function downloadImage(
         if (done) break;
         size += value.byteLength;
         if (size > maxBytes) {
-          throw new ImageCopyError(src, "the download ran over the limit");
+          throw new ImageCopyError(
+            src,
+            "the download ran over the limit",
+            true,
+          );
         }
         chunks.push(value);
       }
@@ -151,7 +171,8 @@ async function drawToFit(
     ) {
       canvas = new OffscreenCanvas(attempt.width, attempt.height);
       const context = canvas.getContext("2d");
-      if (!context) throw new ImageCopyError(src, "no 2d context to draw on");
+      if (!context)
+        throw new ImageCopyError(src, "no 2d context to draw on", true);
       context.imageSmoothingQuality = "high";
       context.drawImage(bitmap, 0, 0, attempt.width, attempt.height);
     }
@@ -162,7 +183,7 @@ async function drawToFit(
     last = { blob, width: attempt.width, height: attempt.height };
     if (blob.size <= IMAGE_COPY_TARGET_BYTES) break;
   }
-  if (!last) throw new ImageCopyError(src, "nothing was drawn");
+  if (!last) throw new ImageCopyError(src, "nothing was drawn", true);
   return last;
 }
 
@@ -173,6 +194,7 @@ async function decode(src: string, original: Blob): Promise<ImageBitmap> {
     throw new ImageCopyError(
       src,
       `could not decode: ${error instanceof Error ? error.message : String(error)}`,
+      true,
     );
   }
 }
@@ -188,7 +210,7 @@ export async function makeImageCopy(
   downloaded?: DownloadedBytes,
 ): Promise<NewImageCopy> {
   if (downloaded && downloaded.bytes.byteLength > COPY_DOWNLOAD_MAX_BYTES) {
-    throw new ImageCopyError(src, "the supplied image is over the limit");
+    throw new ImageCopyError(src, "the supplied image is over the limit", true);
   }
   const { bytes, mimeType } =
     downloaded ?? (await downloadImage(src, COPY_DOWNLOAD_MAX_BYTES));

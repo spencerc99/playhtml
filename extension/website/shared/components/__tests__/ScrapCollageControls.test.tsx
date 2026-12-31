@@ -385,6 +385,44 @@ describe("ScrapCollage controls", () => {
     expect(keys).not.toContain("no-size-icon");
   });
 
+  it("closes up the packed field around pictures that no longer load", () => {
+    vi.useFakeTimers();
+    try {
+      localStorage.setItem("scraps-drift-layout", "packed");
+      const pictures = buildItems(24).filter((item) => item.kind === "image");
+      act(() => root.render(<ScrapCollage items={pictures} seed={7} />));
+      const bottom = () =>
+        Math.max(
+          ...Array.from(tiles()).map(
+            (tile) =>
+              Number.parseFloat(tile.style.top) +
+              Number.parseFloat(tile.style.height),
+          ),
+        );
+      const before = bottom();
+      const dead = Array.from(tiles()).slice(0, 8);
+      act(() => {
+        for (const tile of dead) {
+          tile
+            .querySelector(".scrap-collage__image")
+            ?.dispatchEvent(new Event("error"));
+        }
+      });
+      act(() => vi.advanceTimersByTime(500));
+      expect(tiles()).toHaveLength(pictures.length - dead.length);
+      expect(bottom()).toBeLessThan(before);
+      expect(
+        Math.min(
+          ...Array.from(tiles()).map((tile) =>
+            Number.parseFloat(tile.style.top),
+          ),
+        ),
+      ).toBeLessThan(30);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("always piles scraps, with no pile or grid switch", () => {
     localStorage.setItem("scraps-display", "grid");
     render();

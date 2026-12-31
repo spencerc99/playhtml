@@ -450,7 +450,12 @@ try {
   await reopened.reload();
   await reopened.getByRole("button", { name: "archive", exact: true }).click();
   await expect(reopened.locator(".scrap-collage__tile")).toHaveCount(10);
-  assert.ok(downloads.every((request) => !request.cookie && !request.referer));
+  assert.ok(
+    downloads.every(
+      (request) => request.cookie === "photoTest=private" && !request.referer,
+    ),
+    "downloads carry the sign-in and never say where they came from",
+  );
   assert.ok(peak <= 2);
   await reopened.getByRole("button", { name: /^Found on/ }).click();
   await reopened

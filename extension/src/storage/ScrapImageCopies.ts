@@ -585,6 +585,91 @@ export async function settleWaitingSources(
   });
 }
 
+/** Pictures whose download failed, and when each is tried again. */
+const RETRY_SOURCES_KEY = "retry-sources";
+const MINUTE_MS = 60_000;
+/** How long after each failed try a picture waits for the next one. */
+export const RETRY_DELAYS_MS = [
+  5 * MINUTE_MS,
+  60 * MINUTE_MS,
+  24 * 60 * MINUTE_MS,
+] as const;
+
+interface RetryRow {
+  /** Tries made so far, counted as each one starts. */
+  tries: number;
+  /** When the next try is due; null while the last one is under way. */
+  dueAt: number | null;
+}
+
+function retryAfter(tries: number, now: number): RetryRow {
+  const delay = RETRY_DELAYS_MS[tries - 1];
+  return { tries, dueAt: delay === undefined ? null : now + delay };
+}
+
+async function updateRetries<T>(
+  change: (retries: Map<string, RetryRow>) => T,
+): Promise<T> {
+  return transact([META], "readwrite", async (transaction) => {
+    const meta = transaction.objectStore(META);
+    const row = (await requestResult(meta.get(RETRY_SOURCES_KEY))) as
+      | MetaRow
+      | undefined;
+    const retries = new Map(
+      (row?.value as [string, RetryRow][] | undefined) ?? [],
+    );
+    const result = change(retries);
+    meta.put({
+      key: RETRY_SOURCES_KEY,
+      value: [...retries],
+    } satisfies MetaRow);
+    return result;
+  });
+}
+
+/** Plans the next try of a picture whose download failed, until none are left. */
+export async function noteFailedSource(
+  src: string,
+  now = Date.now(),
+): Promise<void> {
+  await updateRetries((retries) => {
+    const row = retries.get(src);
+    if (!row) retries.set(src, retryAfter(1, now));
+    else if (row.dueAt === null) retries.delete(src);
+    for (const oldest of retries.keys()) {
+      if (retries.size <= MAX_WAITING_SOURCES) break;
+      retries.delete(oldest);
+    }
+  });
+}
+
+/**
+ * The pictures due another try. The try is counted here, so a picture that
+ * stops the background midway still runs out of tries.
+ */
+export async function takeDueRetries(
+  limit: number,
+  now = Date.now(),
+): Promise<string[]> {
+  return updateRetries((retries) => {
+    const due = [...retries]
+      .filter(([, row]) => row.dueAt !== null && row.dueAt <= now)
+      .slice(0, limit);
+    for (const [src, row] of due) {
+      retries.set(src, retryAfter(row.tries + 1, now));
+    }
+    return due.map(([src]) => src);
+  });
+}
+
+/** Stops trying these pictures again: they were copied, deleted, or never will copy. */
+export async function forgetRetries(srcs: readonly string[]): Promise<void> {
+  if (srcs.length === 0) return;
+  await updateRetries((retries) => {
+    for (const src of srcs) retries.delete(src);
+  });
+}
+
 /**
  * Drops the copies of these image URLs, bytes and preview included, and
  * returns the URLs dropped. One a saved collage still holds is left alone, and
