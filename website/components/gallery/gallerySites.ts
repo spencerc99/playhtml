@@ -1,11 +1,12 @@
-// ABOUTME: Loads the gallery's sites from the Are.na channel and mixes in Spencer's experiments.
+// ABOUTME: Loads the gallery's sites (Are.na channel plus submissions) and mixes in Spencer's experiments.
 // ABOUTME: Also knows which sites came from the Building Benches for the Web class.
 
 import { useEffect, useState } from "react";
 import {
   ARENA_CONTENTS_URL,
-  mapArenaSites,
+  isArenaContentsResponse,
 } from "../../../apps/docs/src/components/examples/catalogue";
+import { loadGallerySites } from "../../../apps/docs/src/components/examples/submittedSites";
 import { experiments } from "../../utils/experimentsCatalog";
 
 export interface GalleryItem {
@@ -22,10 +23,15 @@ export interface GalleryItem {
   fromStudio: boolean;
 }
 
+// "partial" means Are.na couldn't be reached, so only the sites kept in the
+// repo and Spencer's experiments are listed.
 export type GallerySitesState =
   | { status: "loading" }
-  | { status: "ready"; items: GalleryItem[]; classSites: GalleryItem[] }
-  | { status: "failed" };
+  | {
+      status: "ready" | "partial";
+      items: GalleryItem[];
+      classSites: GalleryItem[];
+    };
 
 // Sites made in "Building Benches for the Web" (SFPC, summer 2026).
 const ClassHostnames = new Set([
@@ -102,34 +108,41 @@ export function galleryDescription(description: string): string | undefined {
   return text;
 }
 
-let sitesRequest: Promise<GalleryItem[]> | null = null;
+function communityItems(arenaResponse: unknown): GalleryItem[] {
+  return loadGallerySites(arenaResponse)
+    .filter((site) => !site.hostname.endsWith("playhtml.fun"))
+    .map((site) => ({
+      id: site.id,
+      title: site.title,
+      by: site.author,
+      description: galleryDescription(site.description),
+      href: site.href,
+      hostname: site.hostname,
+      imageUrl: site.imageUrl,
+      imageAlt: site.imageAlt,
+      fromStudio: false,
+    }));
+}
 
-function loadCommunitySites(): Promise<GalleryItem[]> {
-  sitesRequest ??= fetch(ARENA_CONTENTS_URL)
+let arenaRequest: Promise<unknown> | null = null;
+
+function fetchArenaSites(): Promise<unknown> {
+  arenaRequest ??= fetch(ARENA_CONTENTS_URL)
     .then((response) => {
       if (!response.ok) throw new Error(`Are.na ${response.status}`);
       return response.json();
     })
-    .then((body) =>
-      mapArenaSites(body)
-        .filter((site) => !site.hostname.endsWith("playhtml.fun"))
-        .map((site) => ({
-          id: site.id,
-          title: site.title,
-          by: site.author,
-          description: galleryDescription(site.description),
-          href: site.href,
-          hostname: site.hostname,
-          imageUrl: site.imageUrl,
-          imageAlt: site.imageAlt,
-          fromStudio: false,
-        })),
-    )
+    .then((body) => {
+      if (!isArenaContentsResponse(body) || body.data.length === 0) {
+        throw new Error("Are.na returned no sites");
+      }
+      return body;
+    })
     .catch((error) => {
-      sitesRequest = null;
+      arenaRequest = null;
       throw error;
     });
-  return sitesRequest;
+  return arenaRequest;
 }
 
 export function useGallerySites(): GallerySitesState {
@@ -137,24 +150,21 @@ export function useGallerySites(): GallerySitesState {
 
   useEffect(() => {
     let cancelled = false;
-    loadCommunitySites()
-      .then((community) => {
-        if (cancelled) return;
-        if (community.length === 0) {
-          setState({ status: "failed" });
-          return;
-        }
-        setState({
-          status: "ready",
-          items: mixInExperiments(community, studioItems()),
-          classSites: community.filter((site) =>
-            ClassHostnames.has(site.hostname),
-          ),
-        });
-      })
-      .catch(() => {
-        if (!cancelled) setState({ status: "failed" });
+    const show = (status: "ready" | "partial", arenaResponse: unknown) => {
+      if (cancelled) return;
+      const community = communityItems(arenaResponse);
+      setState({
+        status,
+        items: mixInExperiments(community, studioItems()),
+        classSites: community.filter((site) =>
+          ClassHostnames.has(site.hostname),
+        ),
       });
+    };
+    fetchArenaSites().then(
+      (body) => show("ready", body),
+      () => show("partial", null),
+    );
     return () => {
       cancelled = true;
     };
