@@ -291,6 +291,12 @@ kbd,
    5. Header (matches the playhtml.fun homepage header)
    --------------------------------------------------------------------- */
 
+/* Starlight places the sidebar, content and anchors from these. */
+:root {
+  --sl-nav-height: var(--ph-header-height);
+  --sl-nav-pad-x: var(--ph-header-pad-x);
+}
+
 header.header {
   background: color-mix(in srgb, var(--ph-paper) 92%, transparent);
   backdrop-filter: saturate(1.1) blur(6px);
@@ -384,9 +390,6 @@ header.header {
 @media (max-width: 50rem) {
   .ph-header {
     gap: 12px;
-  }
-  .ph-header__wordmark {
-    font-size: 22px;
   }
   .ph-header__menu,
   .ph-header__right {

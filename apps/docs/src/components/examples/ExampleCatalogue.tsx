@@ -1,14 +1,14 @@
 // ABOUTME: Renders the searchable catalogue of canonical examples, plus the newest community
-// ABOUTME: sites from the Are.na channel. The full sites list lives in the playhtml.fun gallery.
+// ABOUTME: sites from the gallery. The full sites list lives in the playhtml.fun gallery.
 
 import { useEffect, useMemo, useState } from "react";
 import {
   ARENA_CONTENTS_URL,
   filterExamples,
   isArenaContentsResponse,
-  mapArenaSites,
   type SiteSummary,
 } from "./catalogue";
+import { loadGallerySites } from "./submittedSites";
 import type { CatalogueExampleSummary } from "./examples";
 import styles from "./examples.module.css";
 
@@ -148,11 +148,13 @@ export function ExampleCatalogue({ examples }: ExampleCatalogueProps) {
           throw new Error("Are.na returned an unexpected response");
         }
         if (!abortController.signal.aborted) {
-          setSites(mapArenaSites(payload));
+          setSites(loadGallerySites(payload));
           setSitesState("loaded");
         }
       } catch {
         if (!abortController.signal.aborted) {
+          // Sites kept in the repo still show without Are.na.
+          setSites(loadGallerySites(null));
           setSitesState("failed");
         }
       }
@@ -174,7 +176,7 @@ export function ExampleCatalogue({ examples }: ExampleCatalogueProps) {
       className={`${styles.catalogue} not-content`}
       aria-label="Examples catalogue"
     >
-      {sitesState === "loaded" && newestSites.length > 0 && (
+      {sitesState !== "loading" && newestSites.length > 0 && (
         <section className={styles.ribbon} aria-labelledby="sites-heading">
           <div className={styles.groupHeader}>
             <h2 id="sites-heading" className={styles.groupTitle}>

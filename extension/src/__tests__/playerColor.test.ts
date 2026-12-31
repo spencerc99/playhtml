@@ -71,7 +71,7 @@ describe("player color sync", () => {
 
     await savePlayerColor("#4a9a8a");
 
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toMatch(new RegExp(`/participants/${identity.publicKey}$`));
     expect(init.method).toBe("PUT");
@@ -105,8 +105,19 @@ describe("player color sync", () => {
       (data[PLAYER_IDENTITY_STORAGE_KEY] as { public: { playerStyle: { colorPalette: string[] } } })
         .public.playerStyle.colorPalette[0],
     ).toBe("#c4724e");
-    expect(warn).toHaveBeenCalledWith("[Sync] Failed to sync participant color:", 401);
+    await vi.waitFor(() =>
+      expect(warn).toHaveBeenCalledWith("[Sync] Failed to sync participant color:", 401),
+    );
     warn.mockRestore();
+  });
+
+  it("does not wait for the Worker once the color is saved", async () => {
+    const { data } = await storeIdentity();
+    vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));
+
+    await savePlayerColor("#c4724e");
+
+    expect(JSON.stringify(data[PLAYER_IDENTITY_STORAGE_KEY])).toContain("#c4724e");
   });
 
   it("resolves the startup sync when the network fails", async () => {

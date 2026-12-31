@@ -2823,7 +2823,8 @@ function createPageData<T>(name: string, defaultValue: T): PageDataChannel<T> {
 }
 
 function createPresenceRoom(name: string): PresenceRoom {
-  if (!hasRoomSynced(lifecycle)) {
+  // Rooms hold no saved data, so they work before the page's data has loaded.
+  if (!presenceFacade) {
     throw new Error(
       "playhtml.createPresenceRoom is not available before init()",
     );

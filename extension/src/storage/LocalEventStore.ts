@@ -14,11 +14,26 @@ import {
   extractDomain as extractDomainUtil,
 } from "../utils/urlNormalization";
 import {
+  getCanonicalScrapKey,
   getScrapEncounterKey,
   scrapIdentityOfEncounterKey,
 } from "../collectors/scrapUtils";
 
-import { isImageContentHash } from "@movement/utils/scrapIdentity";
+import { MAX_EVENTS_MESSAGE_LENGTH } from "../utils/importStream";
+
+import {
+  canonicalImageKey,
+  isImageContentHash,
+} from "@movement/utils/scrapIdentity";
+import { keepAwake } from "./keepAwake";
+
+import {
+  MAX_SESSION_MS,
+  ScreenTimeSessions,
+  beginVisit,
+  endVisit,
+  type ScreenTimeSession,
+} from "./screenTimeSessions";
 
 const DB_NAME = "collection_events_db";
 const DB_VERSION = 16;
@@ -112,7 +127,7 @@ export interface StatsRebuildProgress {
 
 type StatsRebuildListener = (progress: StatsRebuildProgress) => void;
 
-/** Events read at a time while rebuilding stats. */
+/** Events read at a time while walking the history. */
 const STATS_WALK_PAGE = 1_000;
 
 /** Events between progress reports during a rebuild. */
@@ -127,6 +142,19 @@ export interface AggregateDay {
 
 // Aggregate key for cross-domain totals (all browsing activity combined)
 const GLOBAL_STATS_KEY = "__global__";
+
+/** What a scrap deletion removed: the event ids, and the pictures they pointed at. */
+export interface DeletedScraps {
+  ids: string[];
+  imageSrcs: string[];
+}
+
+/** What deleting a site's history removed. */
+export interface DeletedSiteEvents {
+  deleted: number;
+  scrapIds: string[];
+  imageSrcs: string[];
+}
 
 export interface QueryOptions {
   type?: CollectionEventType;
@@ -163,12 +191,7 @@ export interface StorageStats {
   countsByType: Record<string, number>;
 }
 
-export interface ScreenTimeSession {
-  url: string;
-  focusTs: number;
-  blurTs: number;
-  durationMs: number;
-}
+export type { ScreenTimeSession };
 
 /**
  * Pre-computed aggregates, updated incrementally on each event.
@@ -184,6 +207,8 @@ export interface DomainStatsAggregate {
   sessionCount: number;
   /** Pending (unmatched) focus event — set on focus, cleared on blur/beforeunload */
   pendingFocusTs: number | null;
+  /** The visit a newer focus replaced, until its own blur arrives */
+  coveredFocusTs?: number;
   pendingFocusUrl: string;
   /** Running event counts by type */
   eventsByType: Record<string, number>;
@@ -211,6 +236,7 @@ export interface MilestoneActivityAggregate {
   lastCursorPosition: { x: number; y: number } | null;
   screenTimeMs: number;
   pendingFocusTs: number | null;
+  coveredFocusTs?: number;
 }
 
 function domainStatsKey(domain: string): string {
@@ -223,7 +249,9 @@ function pageStatsKey(domain: string, normalizedUrl: string): string {
 
 // Events usually share a timezone. Keep just the last formatter so a backfill
 // can cross timezones without retaining one formatter per historical zone.
-let dayFormatter: { timezone: string; formatter: Intl.DateTimeFormat } | undefined;
+let dayFormatter:
+  | { timezone: string; formatter: Intl.DateTimeFormat }
+  | undefined;
 
 // Local midnight always falls on a quarter hour of UTC, so every timestamp in
 // one quarter hour shares its day. Events arrive close together in time, and
@@ -282,6 +310,27 @@ function prepareStoredEvent(event: CollectionEvent): StoredCollectionEvent {
   if (storedEvent.uploaded) delete storedEvent.uploadState;
   else storedEvent.uploadState = UPLOAD_STATE_PENDING;
   return storedEvent;
+}
+
+/** The image address a stored scrap was saved from, or undefined for anything else. */
+function scrapImageSrc(event: CollectionEvent): string | undefined {
+  if (event.type !== "element") return undefined;
+  const data = event.data as Partial<ImageScrapData> | null;
+  return data?.kind === "image" && typeof data.src === "string"
+    ? data.src
+    : undefined;
+}
+
+/** The content hash of a stored photo scrap, once its image has been read. */
+function scrapFingerprint(event: CollectionEvent): string | undefined {
+  const hash = (event.data as Partial<ImageScrapData> | null)?.contentHash;
+  return isImageContentHash(hash) ? hash : undefined;
+}
+
+/** Every encounter key of one scrap: a JSON array that leads with its identity. */
+function encounterKeyRange(identity: string): IDBKeyRange {
+  const prefix = `${JSON.stringify([identity]).slice(0, -1)},`;
+  return IDBKeyRange.bound(prefix, `${prefix}\uffff`);
 }
 
 function toCollectionEvent(event: StoredCollectionEvent): CollectionEvent {
@@ -510,7 +559,7 @@ export class LocalEventStore {
     if (this.isInitialized) return;
     if (this.initPromise) return this.initPromise;
 
-    this.initPromise = new Promise((resolve, reject) => {
+    const opened = new Promise<void>((resolve, reject) => {
       const request = indexedDB.open(DB_NAME, DB_VERSION);
       let upgradeBlocked = false;
 
@@ -535,14 +584,19 @@ export class LocalEventStore {
           return;
         }
 
+        const forget = () => {
+          if (this.db !== db) return;
+          this.db = null;
+          this.isInitialized = false;
+          this.initPromise = null;
+        };
         db.onversionchange = () => {
           db.close();
-          if (this.db === db) {
-            this.db = null;
-            this.isInitialized = false;
-            this.initPromise = null;
-          }
+          forget();
         };
+        // The browser closes the database itself after a storage failure such
+        // as a full disk. The next use opens it again.
+        db.onclose = forget;
         this.db = db;
         this.isInitialized = true;
         if (VERBOSE) {
@@ -809,6 +863,8 @@ export class LocalEventStore {
       };
     });
 
+    // An upgrade that rewrites a long history starts over when it is cut off.
+    this.initPromise = keepAwake(opened);
     return this.initPromise;
   }
 
@@ -825,17 +881,18 @@ export class LocalEventStore {
     if (this.statsBackfillComplete) return;
 
     if (!this.statsBackfillPromise) {
-      this.statsBackfillPromise = this.backfillSessionStats()
-        .then(async () => {
-          await this.flushEventsPendingStatsAfterBackfill();
-          // Mark complete in the same tick the queue empties, so a live event
-          // stored after this updates stats itself instead of joining the queue.
-          this.statsBackfillComplete = true;
-        })
-        .then(() => this.writeStatsBackfillState("complete"))
-        .finally(() => {
-          this.statsBackfillPromise = null;
-        });
+      this.statsBackfillPromise = keepAwake(
+        this.backfillSessionStats()
+          .then(async () => {
+            await this.flushEventsPendingStatsAfterBackfill();
+            // Mark complete in the same tick the queue empties, so a live event
+            // stored after this updates stats itself instead of joining the queue.
+            this.statsBackfillComplete = true;
+          })
+          .then(() => this.writeStatsBackfillState("complete")),
+      ).finally(() => {
+        this.statsBackfillPromise = null;
+      });
     }
 
     return this.statsBackfillPromise;
@@ -897,6 +954,7 @@ export class LocalEventStore {
       });
       transaction.oncomplete = () => resolve();
       transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
     });
   }
 
@@ -987,6 +1045,7 @@ export class LocalEventStore {
 
       transaction.oncomplete = () => resolve();
       transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
     });
   }
 
@@ -1039,6 +1098,7 @@ export class LocalEventStore {
       };
       transaction.oncomplete = () => resolve();
       transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
     });
 
     for (let index = 0; index < days.length; index += 1_000) {
@@ -1052,6 +1112,7 @@ export class LocalEventStore {
         for (const day of batch) store.put(day);
         transaction.oncomplete = () => resolve();
         transaction.onerror = () => reject(transaction.error);
+        transaction.onabort = () => reject(transaction.error);
       });
     }
   }
@@ -1120,6 +1181,7 @@ export class LocalEventStore {
       statsCursorRequest.onerror = () => reject(statsCursorRequest.error);
       stateRequest.onerror = () => reject(stateRequest.error);
       transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
     });
   }
 
@@ -1198,6 +1260,7 @@ export class LocalEventStore {
       }
       transaction.oncomplete = () => resolve();
       transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
     });
   }
 
@@ -1215,6 +1278,7 @@ export class LocalEventStore {
       });
       transaction.oncomplete = () => resolve();
       transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
     });
   }
 
@@ -1224,6 +1288,14 @@ export class LocalEventStore {
    */
   private async backfillSessionStats(): Promise<void> {
     if (!this.db) return;
+
+    // Counting reads every page's totals, so only do it when nothing says
+    // whether the backfill has run.
+    if (
+      (await this.readBackfillState(STATS_BACKFILL_STATE_KEY)) === "complete"
+    ) {
+      return;
+    }
 
     const backfillState = await new Promise<{
       state: StatsBackfillState | null;
@@ -1278,13 +1350,22 @@ export class LocalEventStore {
   }
 
   /**
-   * Hands every stored event to `visit` in time order, ties by id. It reads a
-   * page at a time because a cursor costs a round trip per event, and stays in
-   * one transaction so an event stored meanwhile waits until the walk is done.
+   * Hands stored events, all of them unless bounded, to `visit` in time order,
+   * ties by id. It reads a page at a time because a cursor costs a round trip
+   * per event, and stays in one transaction so an event stored meanwhile waits
+   * until the walk is done.
    */
   private walkEventsInTimeOrder(
     visit: (event: CollectionEvent) => void,
-    onProgress?: StatsRebuildListener,
+    {
+      onProgress,
+      startTs = -Infinity,
+      endTs = Infinity,
+    }: {
+      onProgress?: StatsRebuildListener;
+      startTs?: number;
+      endTs?: number;
+    } = {},
   ): Promise<void> {
     return new Promise<void>((resolve, reject) => {
       const tx = this.db!.transaction([STORE_NAME], "readonly");
@@ -1305,7 +1386,7 @@ export class LocalEventStore {
       let seenAtBoundary = new Set<string>();
       const readPage = (from: number | null, count: number) => {
         const request = index.getAll(
-          from === null ? null : IDBKeyRange.lowerBound(from),
+          IDBKeyRange.bound(from ?? startTs, endTs),
           count,
         );
         request.onsuccess = () => {
@@ -1332,6 +1413,44 @@ export class LocalEventStore {
         };
       };
       readPage(null, STATS_WALK_PAGE);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+  }
+
+  /** Hands one type's events within the bounds to `visit` in time order, a page at a time. */
+  private walkEventsOfType(
+    type: CollectionEventType,
+    startTs: number,
+    endTs: number,
+    visit: (event: StoredCollectionEvent) => void,
+  ): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      if (!this.db) {
+        reject(new Error("Database not initialized"));
+        return;
+      }
+      const tx = this.db.transaction([STORE_NAME], "readonly");
+      const index = tx.objectStore(STORE_NAME).index("typeTsId");
+      // An array sorts after every string, so this includes every id at endTs.
+      const end: IDBValidKey = [type, endTs, []];
+      const readPage = (start: IDBValidKey) => {
+        const request = index.getAll(
+          IDBKeyRange.bound(start, end, true),
+          STATS_WALK_PAGE,
+        );
+        request.onsuccess = () => {
+          const page = request.result as StoredCollectionEvent[];
+          const last = page.at(-1);
+          // The next page is fetched while this one is visited.
+          if (last && page.length === STATS_WALK_PAGE) {
+            readPage([type, last.ts, last.id]);
+          }
+          for (const event of page) visit(event);
+        };
+      };
+      readPage([type, startTs]);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
       tx.onabort = () => reject(tx.error);
@@ -1380,18 +1499,21 @@ export class LocalEventStore {
     };
 
     const days = new Map<string, AggregateDay>();
-    await this.walkEventsInTimeOrder((evt) => {
-      if (this.eventIdsPendingStatsAfterBackfill.has(evt.id)) return;
-      size = serializedSize(evt);
-      addTo(GLOBAL_STATS_KEY, "", evt);
-      const dom = evt.domain || extractDomain(evt.meta?.url);
-      if (dom) {
-        addTo(domainStatsKey(dom), dom, evt);
-        const nUrl = evt.normalizedUrl || normalizeUrl(evt.meta?.url ?? "");
-        if (nUrl) addTo(pageStatsKey(dom, nUrl), dom, evt);
-      }
-      LocalEventStore.addAggregateDay(days, evt);
-    }, onProgress);
+    await this.walkEventsInTimeOrder(
+      (evt) => {
+        if (this.eventIdsPendingStatsAfterBackfill.has(evt.id)) return;
+        size = serializedSize(evt);
+        addTo(GLOBAL_STATS_KEY, "", evt);
+        const dom = evt.domain || extractDomain(evt.meta?.url);
+        if (dom) {
+          addTo(domainStatsKey(dom), dom, evt);
+          const nUrl = evt.normalizedUrl || normalizeUrl(evt.meta?.url ?? "");
+          if (nUrl) addTo(pageStatsKey(dom, nUrl), dom, evt);
+        }
+        LocalEventStore.addAggregateDay(days, evt);
+      },
+      { onProgress },
+    );
     if (!groups.has(GLOBAL_STATS_KEY)) {
       groups.set(GLOBAL_STATS_KEY, {
         agg: LocalEventStore.emptyAggregate(GLOBAL_STATS_KEY, ""),
@@ -1446,6 +1568,7 @@ export class LocalEventStore {
     await new Promise<void>((resolve, reject) => {
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
     });
     this.daysBackfillComplete = true;
 
@@ -2145,7 +2268,6 @@ export class LocalEventStore {
 
       const transaction = this.db.transaction([STATS_STORE_NAME], "readonly");
       const statsStore = transaction.objectStore(STATS_STORE_NAME);
-      const request = statsStore.openCursor();
       const domains: Array<{
         domain: string;
         eventCount: number;
@@ -2160,46 +2282,47 @@ export class LocalEventStore {
         recentFocusVisits: number[];
       }> = [];
 
-      request.onsuccess = (event) => {
-        const cursor = (event.target as IDBRequest<IDBCursorWithValue>).result;
+      const add = (aggregate: DomainStatsAggregate | undefined) => {
+        if (!aggregate?.domain) return;
+        const eventCounts = aggregate.eventsByType ?? {};
+        const eventCount = Object.values(eventCounts).reduce(
+          (sum, count) => sum + count,
+          0,
+        );
+        domains.push({
+          domain: aggregate.domain,
+          eventCount,
+          lastVisit: aggregate.lastVisit,
+          firstVisit: aggregate.firstVisit,
+          totalTimeMs: aggregate.totalTimeMs,
+          uniquePageCount: aggregate.uniqueUrlCount,
+          sessionCount: aggregate.sessionCount,
+          activeDayCount: aggregate.activeDayCount ?? 0,
+          eventCounts,
+          ...(aggregate.latestFaviconUrl
+            ? { latestFaviconUrl: aggregate.latestFaviconUrl }
+            : {}),
+          recentFocusVisits: aggregate.recentFocusVisits ?? [],
+        });
+      };
 
-        if (cursor) {
-          const aggregate = cursor.value as DomainStatsAggregate;
-          if (
-            aggregate.key !== GLOBAL_STATS_KEY &&
-            aggregate.domain &&
-            !aggregate.key.includes("::")
-          ) {
-            const eventCounts = aggregate.eventsByType ?? {};
-            const eventCount = Object.values(eventCounts).reduce(
-              (sum, count) => sum + count,
-              0,
-            );
-            domains.push({
-              domain: aggregate.domain,
-              eventCount,
-              lastVisit: aggregate.lastVisit,
-              firstVisit: aggregate.firstVisit,
-              totalTimeMs: aggregate.totalTimeMs,
-              uniquePageCount: aggregate.uniqueUrlCount,
-              sessionCount: aggregate.sessionCount,
-              activeDayCount: aggregate.activeDayCount ?? 0,
-              eventCounts,
-              ...(aggregate.latestFaviconUrl
-                ? { latestFaviconUrl: aggregate.latestFaviconUrl }
-                : {}),
-              recentFocusVisits: aggregate.recentFocusVisits ?? [],
-            });
-          }
-
-          cursor.continue();
-        } else {
-          domains.sort((a, b) => b.lastVisit - a.lastVisit);
-          resolve(domains);
+      // Most rows are single pages, so only the sites' own rows are read.
+      const keysRequest = statsStore.getAllKeys();
+      keysRequest.onsuccess = () => {
+        for (const key of keysRequest.result as string[]) {
+          if (key === GLOBAL_STATS_KEY || key.includes("::")) continue;
+          const request = statsStore.get(key);
+          request.onsuccess = () =>
+            add(request.result as DomainStatsAggregate | undefined);
         }
       };
 
-      request.onerror = () => reject(request.error);
+      transaction.oncomplete = () => {
+        domains.sort((a, b) => b.lastVisit - a.lastVisit);
+        resolve(domains);
+      };
+      transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
     });
   }
 
@@ -2387,7 +2510,7 @@ export class LocalEventStore {
   /**
    * Read one page of events in id order, starting after `afterId`. Export
    * walks the whole store this way so no single read or message holds every
-   * event. `nextAfterId` is null once the last page has been read.
+   * event. A page of heavy events ends before `limit`. `nextAfterId` is null once the last page has been read.
    */
   async getEventPage(
     afterId: string | null,
@@ -2406,6 +2529,7 @@ export class LocalEventStore {
         afterId === null ? null : IDBKeyRange.lowerBound(afterId, true);
       const request = store.openCursor(range);
       const events: CollectionEvent[] = [];
+      let pageLength = 0;
 
       request.onsuccess = () => {
         const cursor = request.result;
@@ -2413,11 +2537,16 @@ export class LocalEventStore {
           resolve({ events, nextAfterId: null });
           return;
         }
-        if (events.length >= limit) {
+        const event = toCollectionEvent(cursor.value as StoredCollectionEvent);
+        pageLength += JSON.stringify(event).length;
+        if (
+          events.length >= limit ||
+          (events.length > 0 && pageLength > MAX_EVENTS_MESSAGE_LENGTH)
+        ) {
           resolve({ events, nextAfterId: events[events.length - 1].id });
           return;
         }
-        events.push(toCollectionEvent(cursor.value as StoredCollectionEvent));
+        events.push(event);
         cursor.continue();
       };
       request.onerror = () => reject(request.error);
@@ -2440,171 +2569,142 @@ export class LocalEventStore {
 
     const sampleIntervalMs = 5 * 60_000;
     const activityWindowMs = 30_000;
-    return new Promise((resolve, reject) => {
-      if (!this.db) {
-        reject(new Error("Database not initialized"));
-        return;
-      }
+    const events: CollectionEvent[] = [];
+    const sampledCursorWindows = new Set<string>();
+    const activityWindowsByUrl = new Map<string, Set<number>>();
+    const screenTime = new ScreenTimeSessions();
+    const favicons = new Map<string, string>();
+    let previousCursorEvent: CollectionEvent | null = null;
+    let cursorDistancePx = 0;
 
-      const transaction = this.db.transaction([STORE_NAME], "readonly");
-      const store = transaction.objectStore(STORE_NAME);
-      const tsIndex = store.index("ts");
-      const range = IDBKeyRange.bound(startTs, endTs);
-      const request = tsIndex.openCursor(range);
-      const events: CollectionEvent[] = [];
-      const sampledCursorWindows = new Set<string>();
-      const activityWindowsByUrl = new Map<string, Set<number>>();
-      const sessions: ScreenTimeSession[] = [];
-      const favicons = new Map<string, string>();
-      let previousCursorEvent: CollectionEvent | null = null;
-      let pendingFocus: { ts: number; url: string } | null = null;
-      let cursorDistancePx = 0;
+    const recordActivity = (event: CollectionEvent) => {
+      const url = event.normalizedUrl ?? normalizeUrl(event.meta.url);
+      if (!url) return;
+      const windowStart =
+        startTs +
+        Math.floor((event.ts - startTs) / activityWindowMs) * activityWindowMs;
+      const windows = activityWindowsByUrl.get(url) ?? new Set<number>();
+      windows.add(windowStart);
+      activityWindowsByUrl.set(url, windows);
+    };
 
-      const recordActivity = (event: CollectionEvent) => {
-        const url = event.normalizedUrl ?? normalizeUrl(event.meta.url);
-        if (!url) return;
-        const windowStart =
-          startTs +
-          Math.floor((event.ts - startTs) / activityWindowMs) *
-            activityWindowMs;
-        const windows = activityWindowsByUrl.get(url) ?? new Set<number>();
-        windows.add(windowStart);
-        activityWindowsByUrl.set(url, windows);
-      };
+    // Screen time also needs the page events around the period, so a page
+    // open across its first or last midnight keeps its time.
+    const visit = (event: CollectionEvent) => {
+      if (event.type === "navigation") screenTime.add(event);
+      if (event.ts < startTs || event.ts > endTs) return;
 
-      request.onsuccess = () => {
-        const cursor = request.result;
-        if (!cursor) {
-          const visitedDomains = new Set(
-            sessions.map((session) => extractDomain(session.url)),
-          );
-          resolve({
-            events,
-            cursorDistancePx,
-            activity: [...activityWindowsByUrl].map(([url, windowStarts]) => ({
-              url,
-              windowStarts: [...windowStarts].sort((a, b) => a - b),
-            })),
-            sessions,
-            favicons: Object.fromEntries(
-              [...favicons].filter(([domain]) => visitedDomains.has(domain)),
-            ),
-          });
-          return;
-        }
-
-        const storedEvent = cursor.value as StoredCollectionEvent;
-        const event = toCollectionEvent(storedEvent);
-
-        if (event.type === "navigation") {
-          const data = event.data as NavigationEventData;
-          if (data.event === "focus") {
-            pendingFocus = { ts: event.ts, url: event.meta.url };
-            const faviconUrl = data.favicon_url;
-            if (
-              typeof faviconUrl === "string" &&
-              faviconUrl.length > 0 &&
-              faviconUrl.length <= AGGREGATE_FAVICON_URL_LENGTH_LIMIT
-            ) {
-              try {
-                const parsed = new URL(faviconUrl);
-                if (
-                  parsed.protocol === "https:" ||
-                  parsed.protocol === "http:" ||
-                  parsed.protocol === "data:"
-                ) {
-                  favicons.set(extractDomain(event.meta.url), faviconUrl);
-                }
-              } catch {
-                // Ignore malformed favicon metadata from the visited page.
-              }
-            }
-            events.push({
-              ...event,
-              data: { event: data.event },
-            });
-          } else if (
-            (data.event === "blur" || data.event === "beforeunload") &&
-            pendingFocus
-          ) {
-            const durationMs = event.ts - pendingFocus.ts;
-            if (durationMs >= 1_000 && durationMs <= 8 * 60 * 60_000) {
-              sessions.push({
-                url: pendingFocus.url,
-                focusTs: pendingFocus.ts,
-                blurTs: event.ts,
-                durationMs,
-              });
-            }
-            pendingFocus = null;
-          }
-          if (data.event === "popstate") recordActivity(event);
-        } else if (event.type === "cursor") {
-          const data = event.data as CursorEventData;
+      if (event.type === "navigation") {
+        const data = event.data as NavigationEventData;
+        if (data.event === "focus") {
+          const faviconUrl = data.favicon_url;
           if (
-            data.event === "move" ||
-            data.event === "click" ||
-            data.event === "hold" ||
-            data.event === undefined
+            typeof faviconUrl === "string" &&
+            faviconUrl.length > 0 &&
+            faviconUrl.length <= AGGREGATE_FAVICON_URL_LENGTH_LIMIT
           ) {
-            recordActivity(event);
-          }
-          if (data.event === "move" || data.event === undefined) {
-            if (previousCursorEvent) {
-              const previous = previousCursorEvent.data as CursorEventData;
-              const previousUrl =
-                previousCursorEvent.normalizedUrl ??
-                normalizeUrl(previousCursorEvent.meta.url);
-              const currentUrl =
-                event.normalizedUrl ?? normalizeUrl(event.meta.url);
+            try {
+              const parsed = new URL(faviconUrl);
               if (
-                previousUrl === currentUrl &&
-                event.ts - previousCursorEvent.ts <= 5_000 &&
-                Number.isFinite(previous.x) &&
-                Number.isFinite(previous.y) &&
-                Number.isFinite(data.x) &&
-                Number.isFinite(data.y)
+                parsed.protocol === "https:" ||
+                parsed.protocol === "http:" ||
+                parsed.protocol === "data:"
               ) {
-                const width = event.meta.vw || previousCursorEvent.meta.vw;
-                const height = event.meta.vh || previousCursorEvent.meta.vh;
-                const dx = (data.x - previous.x) * width;
-                const dy = (data.y - previous.y) * height;
-                cursorDistancePx += Math.sqrt(dx * dx + dy * dy);
+                favicons.set(extractDomain(event.meta.url), faviconUrl);
               }
+            } catch {
+              // Ignore malformed favicon metadata from the visited page.
             }
-            previousCursorEvent = event;
           }
-
-          const sampleWindow = Math.floor(
-            (event.ts - startTs) / sampleIntervalMs,
-          );
-          const page = event.normalizedUrl ?? normalizeUrl(event.meta.url);
-          const sampleKey = `cursor:${page}:${sampleWindow}`;
-          if (!sampledCursorWindows.has(sampleKey)) {
-            sampledCursorWindows.add(sampleKey);
-            events.push(event);
-          }
-        } else if (event.type === "viewport") {
-          const data = event.data as {
-            event?: unknown;
-            scrollDistancePx?: unknown;
-          };
-          if (
-            data.event === "scroll" &&
-            typeof data.scrollDistancePx === "number" &&
-            data.scrollDistancePx > 0
-          ) {
-            recordActivity(event);
-          }
-        } else if (event.type === "keyboard") {
+          events.push({
+            ...event,
+            data: { event: data.event },
+          });
+        }
+        if (data.event === "popstate") recordActivity(event);
+      } else if (event.type === "cursor") {
+        const data = event.data as CursorEventData;
+        if (
+          data.event === "move" ||
+          data.event === "click" ||
+          data.event === "hold" ||
+          data.event === undefined
+        ) {
           recordActivity(event);
         }
+        if (data.event === "move" || data.event === undefined) {
+          if (previousCursorEvent) {
+            const previous = previousCursorEvent.data as CursorEventData;
+            const previousUrl =
+              previousCursorEvent.normalizedUrl ??
+              normalizeUrl(previousCursorEvent.meta.url);
+            const currentUrl =
+              event.normalizedUrl ?? normalizeUrl(event.meta.url);
+            if (
+              previousUrl === currentUrl &&
+              event.ts - previousCursorEvent.ts <= 5_000 &&
+              Number.isFinite(previous.x) &&
+              Number.isFinite(previous.y) &&
+              Number.isFinite(data.x) &&
+              Number.isFinite(data.y)
+            ) {
+              const width = event.meta.vw || previousCursorEvent.meta.vw;
+              const height = event.meta.vh || previousCursorEvent.meta.vh;
+              const dx = (data.x - previous.x) * width;
+              const dy = (data.y - previous.y) * height;
+              cursorDistancePx += Math.sqrt(dx * dx + dy * dy);
+            }
+          }
+          previousCursorEvent = event;
+        }
 
-        cursor.continue();
-      };
+        const sampleWindow = Math.floor(
+          (event.ts - startTs) / sampleIntervalMs,
+        );
+        const page = event.normalizedUrl ?? normalizeUrl(event.meta.url);
+        const sampleKey = `cursor:${page}:${sampleWindow}`;
+        if (!sampledCursorWindows.has(sampleKey)) {
+          sampledCursorWindows.add(sampleKey);
+          events.push(event);
+        }
+      } else if (event.type === "viewport") {
+        const data = event.data as {
+          event?: unknown;
+          scrollDistancePx?: unknown;
+        };
+        if (
+          data.event === "scroll" &&
+          typeof data.scrollDistancePx === "number" &&
+          data.scrollDistancePx > 0
+        ) {
+          recordActivity(event);
+        }
+      } else if (event.type === "keyboard") {
+        recordActivity(event);
+      }
+    };
 
-      request.onerror = () => reject(request.error);
+    await this.walkEventsInTimeOrder(visit, {
+      startTs: startTs - MAX_SESSION_MS,
+      endTs: endTs + MAX_SESSION_MS,
     });
+
+    const sessions = screenTime.between(startTs, endTs);
+    const visitedDomains = new Set(
+      sessions.map((session) => extractDomain(session.url)),
+    );
+    return {
+      events,
+      cursorDistancePx,
+      activity: [...activityWindowsByUrl].map(([url, windowStarts]) => ({
+        url,
+        windowStarts: [...windowStarts].sort((a, b) => a - b),
+      })),
+      sessions,
+      favicons: Object.fromEntries(
+        [...favicons].filter(([domain]) => visitedDomains.has(domain)),
+      ),
+    };
   }
 
   async getWalkingRecordFavicons(
@@ -2695,7 +2795,6 @@ export class LocalEventStore {
     for (const target of targets) {
       if (
         !target.id ||
-        !/^https?:\/\//.test(target.url) ||
         !Number.isFinite(target.startTs) ||
         !Number.isFinite(target.endTs) ||
         target.endTs < target.startTs
@@ -2716,74 +2815,13 @@ export class LocalEventStore {
       ]),
     );
 
-    return new Promise((resolve, reject) => {
-      if (!this.db) {
-        reject(new Error("Database not initialized"));
-        return;
-      }
-
-      const transaction = this.db.transaction([STORE_NAME], "readonly");
-      const store = transaction.objectStore(STORE_NAME);
-      const tsIndex = store.index("ts");
-      let remainingCollectors = collectors.size;
-
-      const finish = () => {
-        const completed = [...collectors.values()].map((collector) => {
-          if (collector.currentPath.length >= 2) {
-            collector.paths.push(collector.currentPath);
-          }
-
-          const rankedPaths = collector.paths
-            .map((points, index) => ({
-              points,
-              index,
-              distance: tracePathDistance(points),
-            }))
-            .filter(({ points }) => points.length >= 2)
-            .sort((a, b) => b.distance - a.distance);
-
-          const selectedPaths = rankedPaths
-            .slice(0, 3)
-            .sort((a, b) => a.index - b.index);
-          const paths = selectedPaths.map(({ points }) =>
-            simplifyTracePath(points),
-          );
-          const landscapePaths = evenlySpacedPaths(
-            rankedPaths
-              .slice(0, LANDSCAPE_SOURCE_PATH_LIMIT)
-              .sort((a, b) => a.index - b.index)
-              .flatMap(({ points }) => splitLandscapePath(points)),
-            LANDSCAPE_SEGMENTS_PER_TARGET,
-          ).map((points) => points.map(({ event }) => event));
-
-          return {
-            trace: { targetId: collector.target.id, paths },
-            landscapePaths,
-          };
-        });
-        resolve({
-          traces: completed.map(({ trace }) => trace),
-          landscapePaths: completed
-            .flatMap(({ landscapePaths }) => landscapePaths)
-            .filter((path) => path.length >= 2),
-        });
-      };
-
-      for (const collector of collectors.values()) {
-        const request = tsIndex.openCursor(
-          IDBKeyRange.bound(collector.target.startTs, collector.target.endTs),
-        );
-
-        request.onsuccess = () => {
-          const cursor = request.result;
-          if (!cursor) {
-            remainingCollectors -= 1;
-            if (remainingCollectors === 0) finish();
-            return;
-          }
-
-          const event = cursor.value as StoredCollectionEvent;
-          if (event.type === "cursor") {
+    await Promise.all(
+      [...collectors.values()].map((collector) =>
+        this.walkEventsOfType(
+          "cursor",
+          collector.target.startTs,
+          collector.target.endTs,
+          (event) => {
             const data = event.data as CursorEventData;
             const eventUrl =
               event.normalizedUrl ?? normalizeUrl(event.meta.url);
@@ -2831,14 +2869,50 @@ export class LocalEventStore {
                 }
               }
             }
-          }
+          },
+        ),
+      ),
+    );
 
-          cursor.continue();
-        };
-
-        request.onerror = () => reject(request.error);
+    const completed = [...collectors.values()].map((collector) => {
+      if (collector.currentPath.length >= 2) {
+        collector.paths.push(collector.currentPath);
       }
+
+      const rankedPaths = collector.paths
+        .map((points, index) => ({
+          points,
+          index,
+          distance: tracePathDistance(points),
+        }))
+        .filter(({ points }) => points.length >= 2)
+        .sort((a, b) => b.distance - a.distance);
+
+      const selectedPaths = rankedPaths
+        .slice(0, 3)
+        .sort((a, b) => a.index - b.index);
+      const paths = selectedPaths.map(({ points }) =>
+        simplifyTracePath(points),
+      );
+      const landscapePaths = evenlySpacedPaths(
+        rankedPaths
+          .slice(0, LANDSCAPE_SOURCE_PATH_LIMIT)
+          .sort((a, b) => a.index - b.index)
+          .flatMap(({ points }) => splitLandscapePath(points)),
+        LANDSCAPE_SEGMENTS_PER_TARGET,
+      ).map((points) => points.map(({ event }) => event));
+
+      return {
+        trace: { targetId: collector.target.id, paths },
+        landscapePaths,
+      };
     });
+    return {
+      traces: completed.map(({ trace }) => trace),
+      landscapePaths: completed
+        .flatMap(({ landscapePaths }) => landscapePaths)
+        .filter((path) => path.length >= 2),
+    };
   }
 
   /**
@@ -2886,34 +2960,16 @@ export class LocalEventStore {
   ): Promise<ScreenTimeResult> {
     await this.ensureInitialized();
 
-    const navEvents = await this.queryByType("navigation", options);
-    navEvents.sort((a, b) => a.ts - b.ts);
-
-    // Pair focus → blur into sessions
-    const sessions: ScreenTimeSession[] = [];
-    let pendingFocus: { ts: number; url: string } | null = null;
-
-    for (const evt of navEvents) {
-      const d = evt.data as NavigationEventData;
-      if (d.event === "focus") {
-        pendingFocus = { ts: evt.ts, url: evt.meta.url };
-      } else if (
-        (d.event === "blur" || d.event === "beforeunload") &&
-        pendingFocus
-      ) {
-        const durationMs = evt.ts - pendingFocus.ts;
-        // Discard sessions under 1s (noise) or over 8h (forgot to close tab)
-        if (durationMs >= 1000 && durationMs <= 8 * 60 * 60 * 1000) {
-          sessions.push({
-            url: pendingFocus.url,
-            focusTs: pendingFocus.ts,
-            blurTs: evt.ts,
-            durationMs,
-          });
-        }
-        pendingFocus = null;
-      }
-    }
+    const { startTs, endTs } = options;
+    // Pages open across either bound pair up with events beyond it.
+    const screenTime = new ScreenTimeSessions();
+    await this.walkEventsOfType(
+      "navigation",
+      (startTs ?? -Infinity) - MAX_SESSION_MS,
+      (endTs ?? Infinity) + MAX_SESSION_MS,
+      (event) => screenTime.add(event),
+    );
+    const sessions = screenTime.between(startTs, endTs);
 
     const totalMs = sessions.reduce((sum, s) => sum + s.durationMs, 0);
     return { totalMs, sessions };
@@ -3015,6 +3071,7 @@ export class LocalEventStore {
 
           transaction.oncomplete = () => resolve(insertedEvents);
           transaction.onerror = () => reject(transaction.error);
+          transaction.onabort = () => reject(transaction.error);
 
           const putEvent = (event: StoredCollectionEvent) => {
             evtStore.put(event);
@@ -3329,11 +3386,14 @@ export class LocalEventStore {
    * Store history the other copy of the extension on this iPhone recorded,
    * marked as uploaded because that copy uploads its own. Most passes bring
    * nothing new, so the aggregates are rebuilt only when something was stored.
+   * That copy's file also holds what it took from here, and those events keep
+   * their own upload state.
    */
   async addSyncedEvents(events: CollectionEvent[]): Promise<CollectionEvent[]> {
     await this.ensureSessionStatsBackfilled();
     const stored = await this.addEvents(
       events.map((event) => ({ ...event, uploaded: true })),
+      { keepHeld: true },
     );
     if (stored.length === 0) return stored;
     await this.rebuildSessionStats();
@@ -3444,21 +3504,21 @@ export class LocalEventStore {
             ].slice(0, RECENT_FOCUS_VISIT_LIMIT);
           }
 
-          agg.pendingFocusTs = evt.ts;
+          beginVisit(agg, evt.ts);
           agg.pendingFocusUrl = evt.meta?.url ?? "";
-        } else if (
-          (d.event === "blur" || d.event === "beforeunload") &&
-          agg.pendingFocusTs !== null
-        ) {
-          const durationMs = evt.ts - agg.pendingFocusTs;
-          if (durationMs >= 1000 && durationMs <= 8 * 60 * 60 * 1000) {
-            agg.totalTimeMs += durationMs;
+        } else if (d.event === "blur" || d.event === "beforeunload") {
+          const visit = endVisit(agg, evt.ts);
+          if (
+            visit &&
+            visit.durationMs >= 1000 &&
+            visit.durationMs <= MAX_SESSION_MS
+          ) {
+            agg.totalTimeMs += visit.durationMs;
             agg.sessionCount++;
-            const hour = new Date(agg.pendingFocusTs).getHours();
-            agg.hourBuckets[hour] += durationMs;
+            const hour = new Date(visit.focusTs).getHours();
+            agg.hourBuckets[hour] += visit.durationMs;
           }
-          agg.pendingFocusTs = null;
-          agg.pendingFocusUrl = "";
+          if (agg.pendingFocusTs === null) agg.pendingFocusUrl = "";
         }
       }
     }
@@ -3508,16 +3568,10 @@ export class LocalEventStore {
       } else if (evt.type === "navigation") {
         const data = evt.data as NavigationEventData;
         if (data.event === "focus") {
-          activity.pendingFocusTs = evt.ts;
-        } else if (
-          (data.event === "blur" || data.event === "beforeunload") &&
-          activity.pendingFocusTs !== null
-        ) {
-          activity.screenTimeMs += Math.max(
-            0,
-            evt.ts - activity.pendingFocusTs,
-          );
-          activity.pendingFocusTs = null;
+          beginVisit(activity, evt.ts);
+        } else if (data.event === "blur" || data.event === "beforeunload") {
+          const visit = endVisit(activity, evt.ts);
+          activity.screenTimeMs += Math.max(0, visit?.durationMs ?? 0);
         }
       }
     }
@@ -3577,6 +3631,7 @@ export class LocalEventStore {
 
       transaction.oncomplete = () => resolve();
       transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
 
       // Global, domain and page stats all count the same event.
       const sizes = new Map<CollectionEvent, number>();
@@ -3734,6 +3789,7 @@ export class LocalEventStore {
         resolve();
       };
       transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
     });
   }
 
@@ -3741,39 +3797,157 @@ export class LocalEventStore {
    * Permanently deletes the scrap events with these ids. Ids that name a
    * missing event or one that is not a scrap are left alone, so a stale or
    * mistaken id can never remove other browsing history.
+   *
+   * With `everyEncounter`, every other stored encounter of the same scraps goes
+   * too, including ones kept since the caller last looked. Encounters of a
+   * photo whose fingerprint shows a different picture at the same address stay.
    */
-  async deleteScrapEvents(ids: string[]): Promise<number> {
+  async deleteScrapEvents(
+    ids: string[],
+    options: { everyEncounter?: boolean } = {},
+  ): Promise<DeletedScraps> {
     await this.ensureInitialized();
-    if (ids.length === 0) return 0;
+    if (ids.length === 0) return { ids: [], imageSrcs: [] };
 
-    return new Promise<number>((resolve, reject) => {
+    return new Promise<DeletedScraps>((resolve, reject) => {
       if (!this.db) {
         reject(new Error("Database not initialized"));
         return;
       }
 
-      let deleted = 0;
+      const deleted = new Set<string>();
+      const imageSrcs = new Set<string>();
+      const searched = new Set<string>();
       const transaction = this.db.transaction(
         [STORE_NAME, EVENT_KEYS_STORE_NAME],
         "readwrite",
       );
       const store = transaction.objectStore(STORE_NAME);
       const keysStore = transaction.objectStore(EVENT_KEYS_STORE_NAME);
+      const remove = (evt: StoredCollectionEvent) => {
+        keysStore.delete(evt.id);
+        store.delete(evt.id);
+        deleted.add(evt.id);
+        const src = scrapImageSrc(evt);
+        if (src !== undefined) imageSrcs.add(src);
+      };
+      const identityOf = (evt: StoredCollectionEvent) =>
+        getCanonicalScrapKey(evt.domain ?? "", evt.data);
+      const removeOtherEncounters = (evt: StoredCollectionEvent) => {
+        const identity = identityOf(evt);
+        if (evt.canonicalScrapKey === undefined || identity === undefined)
+          return;
+        const fingerprint = scrapFingerprint(evt);
+        // Older versions stored some pictures under a looser identity, which
+        // different pictures can share, so both are searched and each match is
+        // compared by what it is today.
+        for (const stored of new Set([
+          identity,
+          scrapIdentityOfEncounterKey(evt.canonicalScrapKey),
+        ])) {
+          const search = JSON.stringify([stored, identity, fingerprint]);
+          if (searched.has(search)) continue;
+          searched.add(search);
+          const request = store
+            .index("canonicalScrapKey")
+            .openCursor(encounterKeyRange(stored));
+          request.onsuccess = () => {
+            const cursor = request.result;
+            if (!cursor) return;
+            const other = cursor.value as StoredCollectionEvent;
+            const otherFingerprint = scrapFingerprint(other);
+            if (
+              identityOf(other) === identity &&
+              (otherFingerprint === undefined ||
+                otherFingerprint === fingerprint)
+            ) {
+              remove(other);
+            }
+            cursor.continue();
+          };
+        }
+      };
       for (const id of new Set(ids)) {
         const getRequest = store.get(id);
         getRequest.onsuccess = () => {
           const evt = getRequest.result as StoredCollectionEvent | undefined;
           if (evt?.type !== "element") return;
-          keysStore.delete(id);
-          const deleteRequest = store.delete(id);
-          deleteRequest.onsuccess = () => {
-            deleted++;
-          };
+          remove(evt);
+          if (options.everyEncounter) removeOtherEncounters(evt);
         };
       }
-      transaction.oncomplete = () => resolve(deleted);
+      transaction.oncomplete = () =>
+        resolve({ ids: [...deleted], imageSrcs: [...imageSrcs] });
       transaction.onerror = () => reject(transaction.error);
       transaction.onabort = () => reject(transaction.error);
+    });
+  }
+
+  /**
+   * Which of these image addresses some stored scrap still points at. Pictures
+   * are deleted on this answer, so an address the index does not find is looked
+   * for in every scrap: ones kept by older versions are indexed under the
+   * identity those versions gave them.
+   */
+  async imageSrcsInUse(srcs: readonly string[]): Promise<Set<string>> {
+    await this.ensureInitialized();
+    const used = new Set<string>();
+    const missing = new Set(srcs);
+    if (missing.size === 0) return used;
+
+    const settle = (event: StoredCollectionEvent) => {
+      const src = scrapImageSrc(event);
+      if (src !== undefined && missing.delete(src)) used.add(src);
+    };
+    await this.readEvents((store) => {
+      const index = store.index("canonicalScrapKey");
+      for (const src of srcs) {
+        // Older versions left the whole query string out of the identity.
+        const identities = new Set([
+          canonicalImageKey(src),
+          src.replace(/[?#].*$/, ""),
+        ]);
+        for (const identity of identities) {
+          // One identity can cover several addresses (resized or cache-busted
+          // copies), so each match is checked for this exact one.
+          const request = index.openCursor(encounterKeyRange(identity));
+          request.onsuccess = () => {
+            const cursor = request.result;
+            if (!cursor || !missing.has(src)) return;
+            settle(cursor.value as StoredCollectionEvent);
+            cursor.continue();
+          };
+        }
+      }
+    });
+    if (missing.size > 0) {
+      await this.readEvents((store) => {
+        const request = store
+          .index("type")
+          .openCursor(IDBKeyRange.only("element"));
+        request.onsuccess = () => {
+          const cursor = request.result;
+          if (!cursor || missing.size === 0) return;
+          settle(cursor.value as StoredCollectionEvent);
+          cursor.continue();
+        };
+      });
+    }
+    return used;
+  }
+
+  /** Runs one read of the event store, resolving once everything it asked for is in. */
+  private readEvents(read: (store: IDBObjectStore) => void): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      if (!this.db) {
+        reject(new Error("Database not initialized"));
+        return;
+      }
+      const transaction = this.db.transaction(STORE_NAME, "readonly");
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
+      read(transaction.objectStore(STORE_NAME));
     });
   }
 
@@ -3781,16 +3955,17 @@ export class LocalEventStore {
    * Permanently deletes every event whose page is on one of the sites the
    * matcher accepts (it gets the event's domain, without "www."), then
    * recounts the stats so totals no longer include them. Returns how many
-   * events were removed and the ids of any scraps among them.
+   * events were removed, and the ids and image addresses of any scraps among
+   * them.
    */
   async deleteEventsForSite(
     matchesDomain: (domain: string) => boolean,
-  ): Promise<{ deleted: number; scrapIds: string[] }> {
+  ): Promise<DeletedSiteEvents> {
     await this.ensureInitialized();
     await this.ensureSessionStatsBackfilled();
     await this.ensureAggregateDaysBackfilled();
 
-    const result = await new Promise<{ deleted: number; scrapIds: string[] }>(
+    const result = await new Promise<DeletedSiteEvents>(
       (resolve, reject) => {
         if (!this.db) {
           reject(new Error("Database not initialized"));
@@ -3798,6 +3973,7 @@ export class LocalEventStore {
         }
         let deleted = 0;
         const scrapIds: string[] = [];
+        const imageSrcs = new Set<string>();
         const transaction = this.db.transaction(
           [STORE_NAME, EVENT_KEYS_STORE_NAME],
           "readwrite",
@@ -3816,11 +3992,14 @@ export class LocalEventStore {
             cursor.delete();
             deleted++;
             if (evt.type === "element") scrapIds.push(evt.id);
+            const src = scrapImageSrc(evt);
+            if (src !== undefined) imageSrcs.add(src);
           }
           cursor.continue();
         };
         request.onerror = () => reject(request.error);
-        transaction.oncomplete = () => resolve({ deleted, scrapIds });
+        transaction.oncomplete = () =>
+          resolve({ deleted, scrapIds, imageSrcs: [...imageSrcs] });
         transaction.onerror = () => reject(transaction.error);
         transaction.onabort = () => reject(transaction.error);
       },
@@ -3887,6 +4066,7 @@ export class LocalEventStore {
         resolve(deleted);
       };
       transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
     });
   }
 }

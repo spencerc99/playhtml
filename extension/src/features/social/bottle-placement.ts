@@ -3,6 +3,7 @@
 
 import browser from "webextension-polyfill";
 import type { InventoryAPI } from "../inventory/types";
+import { isSatchelEvent } from "../extensionPageUi";
 import { anchorFromPoint } from "../bottle-anchor";
 import { pouchCount } from "../letter-pouch";
 import type { BottleManager } from "../BottleManager";
@@ -90,7 +91,7 @@ export function initBottlePlacement(
   // handlers act on the click (and preventDefault/stop so it doesn't also
   // follow a link or press a button underneath).
   const onClick = (e: MouseEvent) => {
-    if (!armed) return;
+    if (!armed || isSatchelEvent(e)) return;
     e.preventDefault();
     e.stopPropagation();
     // No letters to write means no bottle to seal — refuse the placement so the

@@ -229,6 +229,7 @@ async function buttonScraps() {
 try {
   await worker.evaluate(async () =>
     chrome.storage.local.set({
+      onboarding_complete: "true",
       wwoFeatureAccess: {
         features: { SCRAPS: { stage: "beta", available: true } },
         checkedAt: Date.now(),

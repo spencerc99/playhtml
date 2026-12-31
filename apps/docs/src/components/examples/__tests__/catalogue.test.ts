@@ -9,9 +9,11 @@ import {
   isArenaContentsResponse,
   isUsefulSiteDescription,
   mapArenaSites,
+  mergeSubmittedSites,
   type SiteSummary,
 } from "../catalogue";
 import { catalogueExamples, type CatalogueExampleSummary } from "../examples";
+import { submittedSites } from "../submittedSites";
 
 const EXAMPLE: CatalogueExampleSummary = {
   id: "shared-transport",
@@ -222,6 +224,81 @@ describe("deduplicateSitesByUrl", () => {
       newest,
       other,
     ]);
+  });
+});
+
+describe("mergeSubmittedSites", () => {
+  const arenaSite = (id: number, addedAt: string): SiteSummary => ({
+    id: `arena-${id}`,
+    title: `Site ${id}`,
+    description: "",
+    href: `https://site-${id}.example/`,
+    hostname: `site-${id}.example`,
+    addedAt,
+  });
+  // The channel is arranged by hand, so its dates aren't in order.
+  const channel = [
+    arenaSite(3, "2026-12-06T00:00:00Z"),
+    arenaSite(1, "2026-07-22T00:00:00Z"),
+    arenaSite(2, "2026-10-25T00:00:00Z"),
+  ];
+  const submitted = {
+    slug: "garden-example",
+    title: "Garden",
+    author: "Ana",
+    href: "https://www.garden.example",
+    addedAt: "2026-12-29T00:00:00Z",
+  };
+
+  it("slots sites in by date without reordering the channel", () => {
+    const older = {
+      ...submitted,
+      slug: "older",
+      href: "https://older.example",
+      addedAt: "2026-11-01T00:00:00Z",
+    };
+    const oldest = {
+      ...submitted,
+      slug: "oldest",
+      href: "https://oldest.example",
+      addedAt: "2026-01-01T00:00:00Z",
+    };
+    expect(
+      mergeSubmittedSites(channel, [oldest, submitted, older]).map(
+        (site) => site.id,
+      ),
+    ).toEqual([
+      "site-garden-example",
+      "arena-3",
+      "site-older",
+      "arena-1",
+      "arena-2",
+      "site-oldest",
+    ]);
+  });
+
+  it("credits the submitter and shows the bare hostname", () => {
+    expect(mergeSubmittedSites([], [submitted])[0]).toMatchObject({
+      title: "Garden",
+      author: "Ana",
+      description: "",
+      hostname: "garden.example",
+    });
+  });
+
+  it("shows a site once when it is also on Are.na", () => {
+    const onArena = { ...submitted, href: "https://site-3.example" };
+    expect(mergeSubmittedSites(channel, [onArena])).toEqual(channel);
+  });
+});
+
+describe("submittedSites", () => {
+  it("has a title, a link and a date for every site", () => {
+    for (const site of submittedSites) {
+      expect(site.title, site.slug).toBeTruthy();
+      expect(site.href, site.slug).toMatch(/^https?:\/\//);
+      expect(Date.parse(site.addedAt), site.slug).not.toBeNaN();
+    }
   });
 });
 

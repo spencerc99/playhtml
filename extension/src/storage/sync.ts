@@ -22,8 +22,10 @@ function sanitizeForUpload(events: CollectionEvent[]): CollectionEvent[] {
     // Navigation events also carry window.location.href in their payload:
     // data.url on popstate and data.from_url on beforeunload.
     if (event.type === 'navigation') {
-      const data = event.data as NavigationEventData;
-      if (typeof data.url === 'string' || typeof data.from_url === 'string') {
+      // Older versions also saved the page's own history state, which can hold
+      // anything the site keeps there, like drafts or tokens.
+      const { state, ...data } = event.data as NavigationEventData & { state?: unknown };
+      if (state !== undefined || typeof data.url === 'string' || typeof data.from_url === 'string') {
         const cleaned: NavigationEventData = { ...data };
         if (typeof data.url === 'string') cleaned.url = stripFragment(data.url);
         if (typeof data.from_url === 'string') cleaned.from_url = stripFragment(data.from_url);
@@ -32,6 +34,43 @@ function sanitizeForUpload(events: CollectionEvent[]): CollectionEvent[] {
     }
     return sanitized;
   });
+}
+
+/**
+ * How long one upload may take. Uploads run one at a time and deletions wait
+ * for them, so a request that is never answered would hold back all of those
+ * until the browser restarts.
+ */
+const UPLOAD_TIMEOUT_MS = 2 * 60 * 1000;
+
+/**
+ * Most bytes sent in one request, under the worker's 5 MB cap. The worker
+ * refuses a larger body whole. Sites that put a picture in their icon's
+ * address make some navigation events far heavier than usual.
+ */
+const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
+
+/** The events as request bodies that each fit; an event too large on its own goes alone. */
+function uploadBodies(
+  events: CollectionEvent[],
+): { count: number; body: string }[] {
+  const encoder = new TextEncoder();
+  const batches: string[][] = [];
+  let bytes = 0;
+  for (const event of events) {
+    const text = JSON.stringify(event);
+    const size = encoder.encode(text).byteLength;
+    if (batches.length === 0 || bytes + size > MAX_UPLOAD_BYTES) {
+      batches.push([]);
+      bytes = 0;
+    }
+    batches[batches.length - 1].push(text);
+    bytes += size;
+  }
+  return batches.map((batch) => ({
+    count: batch.length,
+    body: `{"events":[${batch.join(',')}]}`,
+  }));
 }
 
 /**
@@ -51,8 +90,14 @@ export async function uploadEvents(events: CollectionEvent[]): Promise<void> {
     return;
   }
 
-  const sanitizedEvents = sanitizeForUpload(events);
+  // A later request that fails throws, and the whole batch is sent again; the
+  // server ignores the events it already has.
+  for (const { count, body } of uploadBodies(sanitizeForUpload(events))) {
+    await uploadBody(count, body);
+  }
+}
 
+async function uploadBody(count: number, body: string): Promise<void> {
   let response: Response;
   try {
     response = await fetch(`${WORKER_URL}/events`, {
@@ -60,7 +105,8 @@ export async function uploadEvents(events: CollectionEvent[]): Promise<void> {
       headers: {
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ events: sanitizedEvents }),
+      body,
+      signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
     });
   } catch (error) {
     console.error('[Sync] Failed to reach worker at', WORKER_URL, ':', error);
@@ -76,7 +122,7 @@ export async function uploadEvents(events: CollectionEvent[]): Promise<void> {
       // the failure. Returning lets the caller settle it: the events stay in
       // local history and are not sent again.
       console.warn(
-        `[Sync] Worker rejected ${events.length} events (${response.status}); keeping them local only:`,
+        `[Sync] Worker rejected ${count} events (${response.status}); keeping them local only:`,
         errorText,
       );
       return;

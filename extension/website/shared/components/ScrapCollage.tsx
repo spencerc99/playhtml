@@ -141,6 +141,11 @@ interface ScrapCollageProps {
   /** Which view the collage opens in; the drifting tide unless told otherwise. */
   initialView?: ScrapView;
   /**
+   * Holds the drift to one layout, for a collage shown without the view
+   * switch. Left out, the drift opens in the layout the reader last chose.
+   */
+  fixedDriftLayout?: DriftLayout;
+  /**
    * Permanently removes these scraps. When given, the examine view offers to
    * delete a scrap and the controls offer to delete whatever the filters show.
    */
@@ -728,8 +733,25 @@ function clamp(minimum: number, maximum: number, value: number): number {
   return Math.max(minimum, Math.min(maximum, value));
 }
 
+/** Characters drawn as wide as they are tall: Chinese, Japanese, Korean, emoji. */
+const FULL_WIDTH_CHARACTER =
+  /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\u{1f300}-\u{1faff}\u{20000}-\u{3fffd}]/u;
+/** How many letters of room one full-width character takes. */
+const FULL_WIDTH_LETTERS = 1.55;
+
+/** How much room words take on a line, counted in letters. */
+function letterCount(text: string): number {
+  let letters = 0;
+  for (const character of text) {
+    letters += FULL_WIDTH_CHARACTER.test(character)
+      ? FULL_WIDTH_LETTERS
+      : character.length;
+  }
+  return letters;
+}
+
 function estimateButtonWidth(text: string): number {
-  return clamp(100, 240, 48 + text.trim().length * 8);
+  return clamp(100, 240, 48 + letterCount(text.trim()) * 8);
 }
 
 /**
@@ -766,7 +788,7 @@ export function headingDisplayFontSize(
         )
       : MIN_HEADING_DISPLAY_FONT_SIZE;
 
-  const characterCount = text.trim().length;
+  const characterCount = letterCount(text.trim());
   if (characterCount === 0) return bandedSize;
 
   const widthBudget = Math.max(
@@ -791,7 +813,7 @@ function headingTileSize(item: Extract<ScrapItem, { kind: "heading" }>): {
 } {
   const fontSize = headingDisplayFontSize(item.styles, item.text);
   const textWidth =
-    item.text.trim().length * fontSize * HEADING_CHARACTER_ADVANCE;
+    letterCount(item.text.trim()) * fontSize * HEADING_CHARACTER_ADVANCE;
   const width = clamp(
     90,
     MAX_HEADING_TILE_WIDTH,
@@ -811,7 +833,7 @@ function headingHeightAtWidth(
 ): number {
   const fontSize = headingDisplayFontSize(item.styles, item.text, width);
   const textWidth =
-    item.text.trim().length * fontSize * HEADING_CHARACTER_ADVANCE;
+    letterCount(item.text.trim()) * fontSize * HEADING_CHARACTER_ADVANCE;
   const lineCount = Math.max(
     1,
     Math.ceil(textWidth / Math.max(1, width - HEADING_TILE_PADDING)),
@@ -2619,6 +2641,7 @@ export function ScrapCollage({
   perDomainCap,
   showKindFilter = false,
   initialView = "drift",
+  fixedDriftLayout,
   onDeleteScraps,
   meaningScore,
   onSearchChange,
@@ -2636,7 +2659,9 @@ export function ScrapCollage({
   const [controlsFocused, setControlsFocused] = useState(false);
   const [view, setView] = useState<ScrapView>(initialView);
   const display = COLLAGE_DISPLAY;
-  const [driftLayout, setDriftLayout] = useState<DriftLayout>(readDriftLayout);
+  const [chosenDriftLayout, setChosenDriftLayout] =
+    useState<DriftLayout>(readDriftLayout);
+  const driftLayout = fixedDriftLayout ?? chosenDriftLayout;
   const [groupBy, setGroupBy] = useState<ScrapGroupBy>(readGroupBy);
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
@@ -3087,7 +3112,7 @@ export function ScrapCollage({
     remember(GROUP_STORAGE_KEY, next);
   };
   const chooseDriftLayout = (next: DriftLayout) => {
-    setDriftLayout(next);
+    setChosenDriftLayout(next);
     remember(DRIFT_LAYOUT_STORAGE_KEY, next);
   };
 
@@ -3610,8 +3635,13 @@ export function ScrapCollage({
             <span className="scrap-collage__title">{title}</span>
             <span className="scrap-collage__metadata">
               {scrap.item.kind} · {scrap.item.domain}
-              <br />
-              collected {formatCollectedDate(scrap.item.ts)}
+              {/* Example scraps were never collected, so they have no date. */}
+              {scrap.item.ts > 0 && (
+                <>
+                  <br />
+                  collected {formatCollectedDate(scrap.item.ts)}
+                </>
+              )}
               {scrapEncounters(scrap.item) > 1 &&
                 ` · seen ${scrapEncounters(scrap.item)} times`}
             </span>

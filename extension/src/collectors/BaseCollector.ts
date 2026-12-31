@@ -43,10 +43,20 @@ export abstract class BaseCollector<T = unknown> {
   }
 
   /**
-   * Emit any pending debounced data before this collector stops accepting emissions.
+   * Emit any data still waiting on a timer, without stopping the collector.
    */
   protected drainPendingEvents(): void {}
   
+  /** Emit what is still debounced, so it counts as collected before a change. */
+  flushPending(): void {
+    if (this.enabled) this.drainPendingEvents();
+  }
+
+  /** The page is being left. Emit whatever closes this visit. */
+  leavePage(): void {
+    this.flushPending();
+  }
+
   /**
    * Enable this collector
    */

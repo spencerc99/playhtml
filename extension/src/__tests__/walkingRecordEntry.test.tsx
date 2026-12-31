@@ -18,7 +18,6 @@ interface WalkingRecordPageTestProps {
 const mocks = vi.hoisted(() => ({
   loadWalkingRecord: vi.fn(),
   readWalkingRecordCache: vi.fn(),
-  writeWalkingRecordCache: vi.fn(),
 }));
 
 vi.mock("../components/WalkingRecord", async () => {
@@ -60,7 +59,6 @@ vi.mock("../history/loadWalkingRecord", () => ({
 vi.mock("../history/walkingRecordCache", () => ({
   readWalkingRecordCache: mocks.readWalkingRecordCache,
   walkingRecordCacheKey: (period: WalkingRecordPeriod) => period,
-  writeWalkingRecordCache: mocks.writeWalkingRecordCache,
 }));
 
 const staleRecord: WalkingRecord = {
@@ -110,7 +108,6 @@ describe("walking record entrypoint", () => {
         ? { record: staleRecord, fresh: false }
         : null,
     );
-    mocks.writeWalkingRecordCache.mockReset();
   });
 
   it("retries refreshes after navigation and returning to the page", async () => {
@@ -150,5 +147,30 @@ describe("walking record entrypoint", () => {
       "week",
       "week",
     ]);
+  });
+
+  it("moves on to the new week when a page left open is looked at again", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date(2026, 6, 26, 22));
+      vi.resetModules();
+      await act(async () => {
+        await import("../entrypoints/walking-record/walking-record");
+        await flushEffects();
+      });
+      vi.setSystemTime(new Date(2026, 6, 27, 9));
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        await flushEffects();
+      });
+
+      const weeks = mocks.loadWalkingRecord.mock.calls.map(
+        ([, range]) => new Date(range.startTs),
+      );
+      expect(weeks[0]).toEqual(new Date(2026, 6, 20));
+      expect(weeks.at(-1)).toEqual(new Date(2026, 6, 27));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

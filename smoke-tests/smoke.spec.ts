@@ -1,6 +1,7 @@
 // ABOUTME: Loads each public page from the built site and asserts no playhtml
 // ABOUTME: errors, no uncaught exceptions, and no same-origin asset 404s.
 
+import { fileURLToPath } from "node:url";
 import {
   test,
   expect,
@@ -35,6 +36,24 @@ const PAGES: { path: string; skip?: string }[] = [
   { path: "/events/walking-together/session.html?session=2026-06-06-byod" },
   { path: "/docs/" },
 ];
+
+// Some pages load playhtml from jsDelivr, which sometimes answers CI runners
+// with a bot challenge (403) instead of the script. Serve the library built in
+// this checkout in its place, so the page still runs real playhtml code.
+const PLAYHTML_CDN_URL = "https://cdn.jsdelivr.net/npm/playhtml";
+const PLAYHTML_BROWSER_BUNDLE = fileURLToPath(
+  new URL("../packages/playhtml/dist/playhtml.browser.js", import.meta.url),
+);
+
+async function servePlayhtmlFromBuild(page: Page) {
+  await page.route(PLAYHTML_CDN_URL, (route) =>
+    route.fulfill({
+      path: PLAYHTML_BROWSER_BUNDLE,
+      contentType: "application/javascript; charset=utf-8",
+      headers: { "Access-Control-Allow-Origin": "*" },
+    }),
+  );
+}
 
 // Console messages matching any of these are surfaced as test failures. The
 // list is the load-bearing part of this suite — additions here lock in
@@ -112,6 +131,7 @@ for (const { path, skip } of PAGES) {
   const runner = skip ? test.skip : test;
   runner(`smoke: ${path}${skip ? ` (skipped: ${skip})` : ""}`, async ({ page }) => {
     const errors = await collectErrors(page);
+    await servePlayhtmlFromBuild(page);
 
     const response = await page.goto(path, { waitUntil: "domcontentloaded" });
     expect(response, `no response for ${path}`).not.toBeNull();

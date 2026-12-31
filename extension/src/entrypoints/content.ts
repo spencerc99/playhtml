@@ -12,7 +12,11 @@ import {
   MILESTONE_TOAST_CSS,
   MILESTONE_TOAST_FONT_URL,
 } from "./content/milestone-toast-styles";
-import { injectShadow, injectShadowReact, type InjectedReactUI } from "./content/inject-ui";
+import {
+  injectShadow,
+  injectShadowReact,
+  type InjectedReactUI,
+} from "./content/inject-ui";
 import { detailForPage } from "./content/pageDetail";
 import {
   MilestoneToast,
@@ -32,6 +36,7 @@ import {
 import {
   collectionModeStorageKey,
   normalizeCollectionMode,
+  settleCollectionModes,
 } from "../collectors/modes";
 import { VERBOSE } from "../config";
 import { getFaviconUrl, getPageTitle } from "../utils/pageMetadata";
@@ -53,16 +58,24 @@ import { watchInstallationContent } from "./content/installationContent";
 import { MILESTONE_TOASTS_ENABLED_KEY } from "../milestones/state";
 import { getSiteLevel, watchSiteLevel } from "../storage/siteSettings";
 import { createLiveCursorClient } from "../features/liveCursorClient";
+import { PLAYER_IDENTITY_STORAGE_KEY } from "../storage/playerIdentity";
 
-// Scraps are local-only, so normalize any unsupported stored mode before the
-// collector starts.
-async function ensureScrapCollectionMode(): Promise<void> {
-  const key = collectionModeStorageKey("element");
-  const result = await browser.storage.local.get(key);
-  const stored = result[key];
-  const normalized = normalizeCollectionMode("element", stored);
-  if (stored !== normalized) {
-    await browser.storage.local.set({ [key]: normalized });
+// Longer than nearly every page takes to load its saved data.
+const SAVED_DATA_WAIT_MS = 5_000;
+
+/** Whether the promise resolves in time. Rejects when it does. */
+async function settlesWithin(
+  promise: Promise<unknown>,
+  ms: number,
+): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => resolve(false), ms);
+  });
+  try {
+    return await Promise.race([promise.then(() => true), timeout]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -100,24 +113,22 @@ export default defineContentScript({
       private liveCursorCleanup: (() => void) | null = null;
       // The extension's own playhtml instance, lazily inited. Shared between the
       // cursor-site path and the headless every-page path for social experiments.
-      private playhtmlInstance: typeof import("playhtml").playhtml | null = null;
+      private playhtmlInstance: typeof import("playhtml").playhtml | null =
+        null;
       // Whether the page runs its own playhtml, resolved once per page so the
       // presence path and the social-experiment path share one detection wait.
       private nativePlayhtmlDetection: Promise<boolean> | null = null;
+      // Settles when the shared instance has loaded this page's saved data.
+      private savedData: Promise<unknown> = Promise.resolve();
+      // Changes on every teardown, so late work knows its page visit is over.
+      private visit = 0;
+      private pageChangeListeners = new Set<() => void>();
 
       async init() {
         if (this.isInitialized) return;
 
         try {
-          // Get public player identity from background script
-          const publicPlayerIdentity = await browser.runtime.sendMessage({
-            type: "GET_PUBLIC_PLAYER_IDENTITY",
-          });
-          const presenceIdentity = toPublicPlayerIdentity(publicPlayerIdentity);
-          this.presencePlayerIdentity = presenceIdentity?.playerStyle
-            .colorPalette[0]
-            ? presenceIdentity
-            : undefined;
+          await this.loadPresenceIdentity();
 
           // Notify background about site discovery, unless the person
           // turned this site off.
@@ -128,8 +139,10 @@ export default defineContentScript({
             });
           }
 
-          // Initialize extension features
-          this.setupPresenceDetection();
+          // Initialize extension features. From here on a bfcache restore can
+          // redo this setup.
+          this.isInitialized = true;
+          void this.startCollaboration();
 
           if (await isFeatureEnabled("PAGE_COLLECTION")) {
             // Check if this is a new site discovery
@@ -138,11 +151,31 @@ export default defineContentScript({
             // Set up collection detection for can-collect elements
             this.setupCollectionDetection();
           }
-
-          this.isInitialized = true;
         } catch (error) {
           console.error("Failed to initialize PlayHTML Extension:", error);
         }
+      }
+
+      private async loadPresenceIdentity() {
+        // Get public player identity from background script
+        const publicPlayerIdentity = await browser.runtime.sendMessage({
+          type: "GET_PUBLIC_PLAYER_IDENTITY",
+        });
+        const presenceIdentity = toPublicPlayerIdentity(publicPlayerIdentity);
+        this.presencePlayerIdentity = presenceIdentity?.playerStyle
+          .colorPalette[0]
+          ? presenceIdentity
+          : undefined;
+      }
+
+      // Shows a color picked in Settings on pages that are already open.
+      async refreshPresenceIdentity() {
+        if (!this.isInitialized) return;
+        await this.loadPresenceIdentity();
+        if (!this.presencePlayerIdentity) return;
+        this.playhtmlInstance?.cursorClient?.configure({
+          playerIdentity: this.presencePlayerIdentity,
+        });
       }
 
       public checkPlayHTMLStatus() {
@@ -1035,9 +1068,8 @@ export default defineContentScript({
       private async ensureGlobalFeatures() {
         if (this.globalCleanup) return; // already running on this page
 
-        const { anyGlobalFeatureActive, initGlobalFeatures } = await import(
-          "../features/global"
-        );
+        const { anyGlobalFeatureActive, initGlobalFeatures } =
+          await import("../features/global");
         if (!(await anyGlobalFeatureActive())) return;
 
         if (!this.playhtmlInstance) {
@@ -1077,9 +1109,14 @@ export default defineContentScript({
         try {
           this.globalCleanup = await initGlobalFeatures({
             createPageData: this.playhtmlInstance.createPageData,
+            getRoomId: () => this.playhtmlInstance?.roomId ?? "",
             presence: this.playhtmlInstance.presence,
             playerColor: color,
             playerPid: pid,
+            onPageChange: (callback) => {
+              this.pageChangeListeners.add(callback);
+              return () => this.pageChangeListeners.delete(callback);
+            },
           });
         } catch (err) {
           console.error("[we-were-online] initGlobalFeatures failed:", err);
@@ -1091,24 +1128,42 @@ export default defineContentScript({
         // experiments run on every page. Set up presence first (which may init
         // our own playhtml for cursor sites), then always give the experiments
         // a chance to run — ensureGlobalFeatures is idempotent and self-gating.
-        await this.setupPresence();
-        await this.ensureGlobalFeatures();
+        const visit = this.visit;
+        const savedDataLoaded = await this.setupPresence();
+        if (savedDataLoaded) {
+          await this.ensureGlobalFeatures();
+        } else {
+          // Don't hold up the rest of the page for data that may never load.
+          // Joins the setup queue, so leaving and coming back clears it first.
+          this.savedData
+            .then(() => {
+              this.collaborationSetup = this.collaborationSetup
+                .then(async () => {
+                  if (visit === this.visit) await this.ensureGlobalFeatures();
+                })
+                .catch((error) =>
+                  console.error("[we-were-online] bottles failed:", error),
+                );
+            })
+            .catch((error) =>
+              console.error("[we-were-online] saved data failed:", error),
+            );
+        }
 
         // Surface any pending announcements as a toast (no-op if all seen / no match)
         try {
-          const { maybeInjectAnnouncementToast } = await import(
-            "../announcements/inject-toast"
-          );
+          const { maybeInjectAnnouncementToast } =
+            await import("../announcements/inject-toast");
           await maybeInjectAnnouncementToast();
         } catch (err) {
           console.error("[we-were-online] announcement toast failed:", err);
         }
       }
 
-      private async setupPresence() {
-        const { getCustomSiteSettings, initCustomSite } = await import(
-          "../custom-sites"
-        );
+      /** Returns whether features that need saved data can start right away. */
+      private async setupPresence(): Promise<boolean> {
+        const { getCustomSiteRoom, getCustomSiteSettings, initCustomSite } =
+          await import("../custom-sites");
         const customSiteSettings = getCustomSiteSettings();
         if (
           !shouldInitializeCopresence({
@@ -1128,7 +1183,7 @@ export default defineContentScript({
           ) {
             this.injectIdentityIntoMainWorld();
           }
-          return;
+          return true;
         }
 
         // On pages that already run playhtml, defer presence/cursors to the
@@ -1139,7 +1194,7 @@ export default defineContentScript({
           if (VERBOSE) console.log("[we-were-online] Native playhtml detected");
           this.injectIdentityIntoMainWorld();
           this.listenForPresenceCount();
-          return;
+          return true;
         }
 
         // Initialize PlayHTML only for sites with explicit extension cursor support.
@@ -1150,12 +1205,13 @@ export default defineContentScript({
             cursorsEnabled: enableCursors,
           })
         ) {
-          return;
+          return true;
         }
 
         const { playhtml } = await import("playhtml");
         const startPath = window.location.pathname;
-        await playhtml.init({
+        const initialized = playhtml.init({
+          room: getCustomSiteRoom,
           defaultRoomOptions: customSiteSettings?.defaultRoomOptions,
           cursors: {
             enabled: enableCursors,
@@ -1163,13 +1219,23 @@ export default defineContentScript({
             coordinateMode: "absolute",
           },
         });
-        // Wikipedia redirects rewrite the address soon after load. playhtml
-        // only starts watching the address once it has connected, so a change
-        // before then would leave us in a different room from everyone who
-        // came by the article's real address.
-        if (window.location.pathname !== startPath) {
-          await playhtml.handleNavigation();
-        }
+        this.savedData = initialized.then(async () => {
+          // Wikipedia redirects rewrite the address soon after load. playhtml
+          // only starts watching the address once it has connected, so a change
+          // before then would leave us in a different room from everyone who
+          // came by the article's real address.
+          if (window.location.pathname !== startPath) {
+            await playhtml.handleNavigation();
+          }
+        });
+        // Cursors, the people count and chat don't need the page's saved data,
+        // so a page that can't load it still shows who is here.
+        const savedDataLoaded = await settlesWithin(
+          this.savedData,
+          SAVED_DATA_WAIT_MS,
+        );
+        // Without a cursor client playhtml has not connected at all yet.
+        if (!savedDataLoaded && !playhtml.cursorClient) await this.savedData;
         this.playhtmlInstance = playhtml;
         this.listenForPresenceCount();
 
@@ -1187,6 +1253,7 @@ export default defineContentScript({
             this.customSiteCleanup = await initCustomSite({
               createPageData: playhtml.createPageData,
               createPresenceRoom: playhtml.createPresenceRoom,
+              savedData: this.savedData,
               presence: playhtml.presence,
               cursorClient,
               playerColor:
@@ -1216,9 +1283,8 @@ export default defineContentScript({
           // on every tap, so rotating into it works without a reload.
           if (cursorClient && typeof window.matchMedia === "function") {
             try {
-              const { initPeerTapMenu } = await import(
-                "../features/PeerTapMenu"
-              );
+              const { initPeerTapMenu } =
+                await import("../features/PeerTapMenu");
               this.peerTapCleanup = initPeerTapMenu({
                 cursorClient,
                 emotesEnabled,
@@ -1228,6 +1294,7 @@ export default defineContentScript({
             }
           }
         }
+        return savedDataLoaded;
       }
 
       // Registered once per page; a bfcache restore re-runs presence setup and
@@ -1246,11 +1313,30 @@ export default defineContentScript({
         emit(); // read initial value
       }
 
+      // Someone can leave and come back while the first setup is still waiting
+      // (native playhtml detection alone takes 1.5s). Setups run one after
+      // another, each clearing what the last one built, so the page never ends
+      // up with two pills, chats, or lobby sockets.
+      private collaborationSetup: Promise<void> = Promise.resolve();
+
+      private startCollaboration(): Promise<void> {
+        this.collaborationSetup = this.collaborationSetup.then(async () => {
+          this.teardown();
+          try {
+            await this.setupPresenceDetection();
+          } catch (error) {
+            console.error("[we-were-online] presence setup failed:", error);
+          }
+        });
+        return this.collaborationSetup;
+      }
+
       // Release the collaborative-feature resources this instance owns (custom
       // site presence-room socket + listeners, emote wheel, global features) so
       // they don't leak across page navigation or extension invalidation. Safe
       // to call more than once; each cleanup is cleared after running.
       teardown() {
+        this.visit++;
         this.customSiteCleanup?.();
         this.customSiteCleanup = null;
         this.liveCursorCleanup?.();
@@ -1263,6 +1349,11 @@ export default defineContentScript({
         this.globalCleanup = null;
       }
 
+      /** The page changed address without loading (a single-page app). */
+      handlePageChange() {
+        for (const callback of this.pageChangeListeners) callback();
+      }
+
       // Recreate the collaborative-feature resources torn down before the page
       // entered bfcache. Called from the pageshow-restore path. The underlying
       // playhtml instance is never torn down (only the presence-room socket and
@@ -1271,7 +1362,7 @@ export default defineContentScript({
       // by teardown, so re-running rebuilds exactly what was released.
       async reinitCollaboration() {
         if (!this.isInitialized) return;
-        await this.setupPresenceDetection();
+        await this.startCollaboration();
       }
     }
 
@@ -1343,10 +1434,11 @@ export default defineContentScript({
       }
     };
 
-    // Re-render the overlay with the new URL when the page navigates without
-    // loading: back/forward arrives as popstate, pushState/replaceState as a
+    // Tell page features and the overlay about the new URL when the page
+    // navigates without loading: back/forward arrives as popstate, pushState/replaceState as a
     // message from the background (SAME_DOCUMENT_NAVIGATION_MESSAGE).
     const handleNavigation = onEachNewUrl(() => {
+      extensionInstance?.handlePageChange();
       if (overlayVisible && overlayUI) {
         overlayUI.render({
           visible: true,
@@ -1392,7 +1484,9 @@ export default defineContentScript({
         collectorManager.registerCollector(keyboardCollector);
 
         if (await isFeatureEnabled("SCRAPS")) {
-          await ensureScrapCollectionMode();
+          // Scraps are local-only, so an unsupported saved mode is replaced
+          // before the collector starts.
+          await settleCollectionModes(["element"]);
           const scrapCollector = new ScrapCollector();
           collectorManager.registerCollector(scrapCollector);
           watchScrapsDebugOverlay(scrapCollector);
@@ -1400,11 +1494,9 @@ export default defineContentScript({
 
         // A site the person turned off starts nothing, so check before init.
         const manager = collectorManager;
-        await manager.setSiteOff(
-          (await getSiteLevel(window.location.hostname)) === "off",
-        );
+        await manager.setSiteLevel(await getSiteLevel(window.location.hostname));
         watchSiteLevel(window.location.hostname, (level) => {
-          void manager.setSiteOff(level === "off").catch(console.error);
+          void manager.setSiteLevel(level).catch(console.error);
         });
 
         // Initialize manager (loads saved enabled state)
@@ -1416,15 +1508,26 @@ export default defineContentScript({
         }
 
         // Best-effort final flush; browsers may not wait for async unload work.
+        // beforeunload also fires for download and mail links and when the
+        // person chooses to stay, so only pagehide stops collecting. A page
+        // that comes back from the bfcache starts again with current settings.
         window.addEventListener("beforeunload", () => {
-          void collectorManager?.stopAll().catch(console.error);
-        }, { once: true });
+          void manager.flushAll().catch(console.error);
+        });
+        window.addEventListener("pagehide", () => {
+          void manager.stopAll().catch(console.error);
+        });
+        window.addEventListener("pageshow", (event: PageTransitionEvent) => {
+          if (!event.persisted) return;
+          void getSiteLevel(window.location.hostname)
+            .then((level) => manager.resume(level))
+            .catch(console.error);
+        });
         if (VERBOSE) {
           console.log(
             "[Collections] Collector manager initialized successfully",
           );
         }
-
       } catch (error) {
         console.error(
           "[Collections] Failed to initialize collector manager:",
@@ -1437,17 +1540,13 @@ export default defineContentScript({
       document.addEventListener("DOMContentLoaded", () => {
         extensionInstance = new PlayHTMLExtension();
         extensionInstance.init();
-        initializeCollectors()
-          .catch(console.error)
-          .then(openTrailsFromHash);
+        initializeCollectors().catch(console.error).then(openTrailsFromHash);
         setupModeChangeListener();
       });
     } else {
       extensionInstance = new PlayHTMLExtension();
       extensionInstance.init();
-      initializeCollectors()
-        .catch(console.error)
-        .then(openTrailsFromHash);
+      initializeCollectors().catch(console.error).then(openTrailsFromHash);
       setupModeChangeListener();
     }
 
@@ -1466,11 +1565,10 @@ export default defineContentScript({
     // pageshow with event.persisted === true means the page was restored from
     // the bfcache with its script state intact but its resources released on
     // pagehide; re-establish the collaborative features so the resumed page
-    // isn't left with dead collaboration. teardown is idempotent, so a
-    // beforeunload+pagehide pair before a real unload is harmless.
+    // isn't left with dead collaboration. beforeunload is not used: it also
+    // fires for download and mail links, where the page stays.
     const teardownExtension = () => extensionInstance?.teardown();
     window.addEventListener("pagehide", teardownExtension);
-    window.addEventListener("beforeunload", teardownExtension);
     window.addEventListener("pageshow", (event: PageTransitionEvent) => {
       if (event.persisted) {
         void extensionInstance?.reinitCollaboration();
@@ -1480,6 +1578,11 @@ export default defineContentScript({
     // Once the extension context is gone the background is unreachable, so
     // collectors stop listening and buffered events are dropped, not retried.
     ctx?.onInvalidated(() => collectorManager?.shutdown());
+
+    browser.storage.onChanged.addListener((changes, area) => {
+      if (area !== "local" || !changes[PLAYER_IDENTITY_STORAGE_KEY]) return;
+      void extensionInstance?.refreshPresenceIdentity().catch(console.error);
+    });
 
     // Keyboard shortcut for overlay (Cmd/Ctrl+Shift+H)
     document.addEventListener("keydown", (e) => {
@@ -1527,8 +1630,7 @@ export default defineContentScript({
           autoHideMs: MILESTONE_DURATION_MS,
         },
         {
-          hostStyle:
-            "position:fixed;bottom:20px;left:20px;z-index:2147483647;",
+          hostStyle: "position:fixed;bottom:20px;left:20px;z-index:2147483647;",
           css: MILESTONE_TOAST_CSS,
           fontUrl: MILESTONE_TOAST_FONT_URL,
         },
@@ -1538,7 +1640,8 @@ export default defineContentScript({
 
     browser.storage.onChanged.addListener((changes, area) => {
       if (area !== "local" || !changes[MILESTONE_TOASTS_ENABLED_KEY]) return;
-      milestoneToastsEnabled = changes[MILESTONE_TOASTS_ENABLED_KEY].newValue !== false;
+      milestoneToastsEnabled =
+        changes[MILESTONE_TOASTS_ENABLED_KEY].newValue !== false;
       if (!milestoneToastsEnabled) {
         milestoneToastUI?.destroy();
         milestoneToastUI = null;
@@ -1674,11 +1777,7 @@ export default defineContentScript({
             // Only collectors registered on this page can change mode here.
             if (!collectorManager.getCollector(type)) continue;
             const mode = normalizeCollectionMode(type, changes[key]?.newValue);
-            if (mode === "off") {
-              collectorManager.disableCollector(type).catch(console.error);
-            } else {
-              collectorManager.enableCollector(type).catch(console.error);
-            }
+            collectorManager.setMode(type, mode).catch(console.error);
           }
         });
       } catch (e) {
@@ -1707,7 +1806,8 @@ function watchScrapsDebugOverlay(collector: ScrapCollector): void {
   browser.storage.onChanged.addListener((changes, areaName) => {
     if (areaName !== "local") return;
     if (!changes[DEV_MODE_KEY] && !changes[SCRAPS_DEBUG_KEY]) return;
-    if (changes[DEV_MODE_KEY]) devMode = Boolean(changes[DEV_MODE_KEY].newValue);
+    if (changes[DEV_MODE_KEY])
+      devMode = Boolean(changes[DEV_MODE_KEY].newValue);
     if (changes[SCRAPS_DEBUG_KEY]) {
       overlay = Boolean(changes[SCRAPS_DEBUG_KEY].newValue);
     }

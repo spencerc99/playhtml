@@ -1,6 +1,7 @@
 // ABOUTME: Stylesheet for the scrap collage studio, tray, and history surfaces.
 // ABOUTME: Warm paper chrome that stays quiet behind the collaged material.
 
+import { COLLAGE_CHIP_STYLES } from "./collageChipStyles";
 import { COLLAGE_PIECE_TOOL_STYLES } from "./collagePieceToolStyles";
 import { COLLAGE_VIEW_STYLES } from "./collageViewStyles";
 import { EXPORT_MENU_STYLES } from "./exportMenuStyles";
@@ -264,21 +265,21 @@ export const COLLAGE_STUDIO_STYLES = `
     display: none;
   }
 
-  .collage-studio--phone .collage-mat__caption {
+  .collage-studio--slim .collage-mat__caption {
     bottom: 4px;
     min-width: 0;
   }
 
-  /* When the drawer is raised the frame gets small, so the caption keeps to
+  /* A slim mat goes with a frame that can get small, so the caption keeps to
      one line inside the mat and trims its end rather than spilling out. */
-  .collage-studio--phone .collage-mat__caption .collage-studio__label {
+  .collage-studio--slim .collage-mat__caption .collage-studio__label {
     min-width: 0;
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
   }
 
-  .collage-studio--phone .collage-title-input {
+  .collage-studio--slim .collage-title-input {
     min-width: 0;
   }
 
@@ -697,6 +698,25 @@ ${COLLAGE_PIECE_TOOL_STYLES}
     background: color-mix(in srgb, var(--c-surface) 94%, transparent);
   }
 
+  /* The views sit across from these tools. On a narrow phone the two rows
+     meet, so words an icon or an arrow already says give way, and the views
+     never cover undo and redo. */
+  @media (max-width: 410px) {
+    .collage-leave {
+      padding: 4px 8px;
+    }
+
+    .collage-leave__word {
+      display: none;
+    }
+  }
+
+  @media (max-width: 370px) {
+    .collage-studio .collage-view svg + span {
+      display: none;
+    }
+  }
+
   /* The document's own settings, opposite the studio tools. */
   .collage-format {
     position: relative;
@@ -738,6 +758,7 @@ ${COLLAGE_PIECE_TOOL_STYLES}
     margin: 2px 0 0;
   }
 
+${COLLAGE_CHIP_STYLES}
   .collage-format__row {
     display: flex;
     flex-wrap: wrap;

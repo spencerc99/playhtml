@@ -27,6 +27,7 @@ import {
   resolveBackThumbnails,
   type BackAssets,
 } from "./bakeCollageBack";
+import { inertWhen } from "./inertWhen";
 import { paperBackground } from "./paperGrain";
 
 interface CollageBackFaceProps {
@@ -215,7 +216,7 @@ export function CollageBackFace({
   return (
     <section
       className="collage-back"
-      inert={!showing}
+      ref={inertWhen(!showing)}
       aria-label={`The back of ${name}`}
       style={{
         width: frame.width,

@@ -8,10 +8,14 @@ import type { ScrapSource } from '@movement/utils/scrapPhotoGroups'
 import { LocalEventStore } from '../storage/LocalEventStore'
 import { ImageFingerprints } from '../storage/imageFingerprints'
 import { ImageCopier } from '../storage/ImageCopier'
+import { WalkingRecordLoader } from '../history/WalkingRecordLoader'
+import type { WalkingRecordProgressMessage } from '../history/loadWalkingRecord'
 import type {
-  QueryOptions,
-  WalkingRecordTraceTarget,
-} from '../storage/LocalEventStore'
+  WalkingRecordPeriod,
+  WalkingRecordRange,
+} from '../history/walkingRecord'
+import type { QueryOptions } from '../storage/LocalEventStore'
+import { hourBucketsForSessions } from '../storage/screenTimeSessions'
 import { uploadEvents } from '../storage/sync'
 import { restoreEventsFromServer } from '../storage/restore'
 import {
@@ -30,6 +34,7 @@ import { getScrapKey } from '../collectors/scrapUtils'
 import {
   collectionModeStorageKey,
   normalizeCollectionMode,
+  readCollectionModes,
   supportsSharedCollection,
 } from '../collectors/modes'
 import {
@@ -45,6 +50,7 @@ import {
   getPlayerProfile,
   getPublicPlayerIdentity,
   getStoredPlayerIdentity,
+  forgetDiscoveredSites,
   recordDiscoveredSite,
 } from '../storage/playerIdentity'
 import { syncStoredPlayerColor } from '../storage/playerColor'
@@ -285,13 +291,60 @@ function toScrapRecord(event: CollectionEvent): ScrapRecord | undefined {
   }
 }
 
+// Hydrate cursor_color onto locally-stored events from the user's identity.
+// All events in the local store are from this user (possibly under different
+// pids due to identity migration), so we apply the color unconditionally.
+async function hydrateCursorColor(
+  events: CollectionEvent[],
+): Promise<CollectionEvent[]> {
+  if (events.length === 0) return events
+  const playerIdentity = await getPublicPlayerIdentity()
+  const cursorColor = playerIdentity?.playerStyle?.colorPalette?.[0]
+  if (!cursorColor) return events
+  for (const evt of events) {
+    evt.meta.cursor_color = cursorColor
+  }
+  return events
+}
+
 const store = new LocalEventStore()
+const walkingRecords = new WalkingRecordLoader(
+  store,
+  hydrateCursorColor,
+  (key, progress) => {
+    browser.runtime
+      .sendMessage({
+        type: 'WALKING_RECORD_PROGRESS',
+        key,
+        progress,
+      } satisfies WalkingRecordProgressMessage)
+      // Nobody is listening once the history page is closed.
+      .catch(() => {})
+  },
+)
 const imageCopier = new ImageCopier(store)
 // The fingerprint pass hands its downloads to the copier, so a new image
 // scrap is downloaded once for both.
 const imageFingerprints = new ImageFingerprints(store, (src, image) =>
   imageCopier.handDownload(src, image),
 )
+
+/** Tells every open scraps page to list the scraps again. */
+function notifyScrapsChanged(): void {
+  browser.runtime
+    .sendMessage({ type: 'SCRAP_PHOTOS_UPDATED' })
+    // Nobody is listening when no scraps page is open.
+    .catch(() => {})
+}
+
+/** Drops the local pictures of deleted scraps; a failure never fails the delete. */
+async function forgetScrapPictures(imageSrcs: string[]): Promise<void> {
+  await imageCopier
+    .forgetDeleted(imageSrcs)
+    .catch((e) =>
+      console.warn('[Background] could not drop scrap pictures:', e),
+    )
+}
 
 const LOCAL_RAW_EVENT_RETENTION_ENABLED = false
 const LOCAL_RAW_EVENT_RETENTION_DAYS = 30
@@ -369,37 +422,83 @@ function flushPendingUploads(): Promise<void> {
   return uploadFlushFollowUp
 }
 
+let uploadHolds = 0
+
+/**
+ * Runs a deletion with no upload under way, so an event already read for
+ * uploading can't reach the server after its deletion there.
+ */
+async function withUploadsHeld<T>(run: () => Promise<T>): Promise<T> {
+  uploadHolds++
+  try {
+    await uploadFlush
+    return await run()
+  } finally {
+    uploadHolds--
+    void flushPendingUploads()
+  }
+}
+
+/** Which of these events may leave this device under the choices in place now. */
+async function sharingFor(
+  events: CollectionEvent[],
+): Promise<(event: CollectionEvent) => boolean> {
+  const types = Array.from(new Set(events.map((e) => e.type)))
+  const keys = types.map((t) => collectionModeStorageKey(t))
+  const result = await browser.storage.local.get([...keys, SITE_SETTINGS_KEY])
+  const siteSettings = parseSiteSettings(result[SITE_SETTINGS_KEY])
+  return (e) => {
+    if (!supportsSharedCollection(e.type)) return false
+    // Sites set to "just me" (or off) keep their events on this device.
+    if (siteLevelFor(siteSettings, e.meta?.url ?? '') !== 'everyone') {
+      return false
+    }
+    const mode = normalizeCollectionMode(
+      e.type,
+      result[collectionModeStorageKey(e.type)],
+    )
+    return mode === 'shared'
+  }
+}
+
+/**
+ * Stores newly collected events. One kept on this device is settled as it is
+ * stored: left pending, it would be sent if uploads were failing and sharing
+ * was turned on before they recovered.
+ */
+async function storeCollectedEvents(
+  events: CollectionEvent[],
+): Promise<CollectionEvent[]> {
+  const isShared = await sharingFor(events)
+  return store.addEvents(
+    events.map((event) =>
+      isShared(event) ? event : { ...event, uploaded: true },
+    ),
+  )
+}
+
 async function drainPendingUploads(): Promise<void> {
+  if (uploadHolds > 0) return
   try {
     const pending = await store.getPendingEvents(500)
     if (pending.length === 0) return
 
-    const types = Array.from(new Set(pending.map((e) => e.type)))
-    const keys = types.map((t) => collectionModeStorageKey(t))
-    const result = await browser.storage.local.get([...keys, SITE_SETTINGS_KEY])
+    const isShared = await sharingFor(pending)
+    const uploadable = pending.filter(isShared)
 
-    const siteSettings = parseSiteSettings(result[SITE_SETTINGS_KEY])
-    const uploadable = pending.filter((e) => {
-      if (!supportsSharedCollection(e.type)) return false
-      // Sites set to "just me" (or off) keep their events on this device.
-      if (siteLevelFor(siteSettings, e.meta?.url ?? '') !== 'everyone') {
-        return false
-      }
-      const mode = normalizeCollectionMode(
-        e.type,
-        result[collectionModeStorageKey(e.type)],
-      )
-      return mode === 'shared'
-    })
-
-    if (uploadable.length > 0) {
-      await uploadEvents(uploadable)
+    // Settled before the upload, which can fail for hours: an event kept local
+    // now must not be sent when the person starts sharing later.
+    const uploadableIds = new Set(uploadable.map((e) => e.id))
+    const keptLocal = pending.filter((e) => !uploadableIds.has(e.id))
+    if (keptLocal.length > 0) {
+      await store.markEventsAsUploaded(keptLocal.map((e) => e.id))
     }
+    if (uploadable.length === 0) return
 
-    // Mark all pending events uploaded. Local-mode events and batches the
-    // worker rejected outright are marked too: they stay in local history
-    // but are not sent again.
-    await store.markEventsAsUploaded(pending.map((e) => e.id))
+    await uploadEvents(uploadable)
+    // Batches the worker rejected outright are marked too: they stay in local
+    // history but are not sent again.
+    await store.markEventsAsUploaded([...uploadableIds])
   } catch (e) {
     console.error('[Background] flushPendingUploads error:', e)
   }
@@ -545,7 +644,8 @@ export default defineBackground(() => {
   ensureAlarm('checkMilestones', { periodInMinutes: 5 })
   ensureAlarm(FEATURE_ACCESS_REFRESH_ALARM, { periodInMinutes: 60 })
   // Copies images for scraps collected before local copies existed. The pass
-  // finishes once; later alarms only read that it is done.
+  // finishes once; later alarms only pick up pictures the browser stopped
+  // the background before copying.
   ensureAlarm(IMAGE_COPY_BACKFILL_ALARM, {
     delayInMinutes: 1,
     periodInMinutes: 10,
@@ -581,6 +681,8 @@ export default defineBackground(() => {
     }
 
     if (alarm.name === IMAGE_COPY_BACKFILL_ALARM) {
+      await imageCopier.dropLeftovers()
+      await imageCopier.resumeWaiting()
       await imageCopier.backfill()
       return
     }
@@ -660,20 +762,18 @@ export default defineBackground(() => {
     } catch {}
   }
 
-  async function updateExperimentBadge() {
+  async function updateActionTitle() {
     if (!browser.action) return
     const states = await getAllFeatureStates()
     const experimentsActive = FEATURE_IDS.some(
       (feature) =>
         states[feature].source !== 'released' && states[feature].enabled,
     )
-    await browser.action.setBadgeText({ text: experimentsActive ? 'LAB' : '' })
-    if (experimentsActive) {
-      await browser.action.setBadgeBackgroundColor({ color: '#b85c38' })
-      await browser.action.setTitle({ title: 'we were online · experiments active' })
-    } else {
-      await browser.action.setTitle({ title: 'we were online' })
-    }
+    await browser.action.setTitle({
+      title: experimentsActive
+        ? 'we were online · experiments active'
+        : 'we were online',
+    })
   }
 
   async function refreshExperimentAccess() {
@@ -681,13 +781,13 @@ export default defineBackground(() => {
     if (import.meta.env.MODE !== 'development' && identity?.publicKey) {
       await refreshFeatureAccess(identity.publicKey)
     }
-    await updateExperimentBadge()
+    await updateActionTitle()
   }
 
   async function initializeIdentityServices() {
     await Promise.all([
       syncIdentityToServer(),
-      refreshExperimentAccess().catch(() => updateExperimentBadge()),
+      refreshExperimentAccess().catch(() => updateActionTitle()),
     ])
   }
 
@@ -700,13 +800,13 @@ export default defineBackground(() => {
     try {
       const result = await syncDevices(store, options)
       if (!result) return null
+      imageCopier.finishDeletions()
       if (result.adoptedIdentity) await initializeIdentityServices()
       if (result.importedScraps.length > 0) {
+        void imageCopier.expect(result.importedScraps)
         imageCopier.noteCollected(result.importedScraps)
         await imageFingerprints.process(result.importedScraps).catch(() => {})
-        await browser.runtime
-          .sendMessage({ type: 'SCRAP_PHOTOS_UPDATED' })
-          .catch(() => {})
+        notifyScrapsChanged()
       }
       return result
     } catch (e) {
@@ -715,7 +815,7 @@ export default defineBackground(() => {
     }
   }
 
-  updateExperimentBadge().catch(() => {})
+  updateActionTitle().catch(() => {})
 
   browser.storage.onChanged?.addListener((changes, areaName) => {
     if (
@@ -723,7 +823,7 @@ export default defineBackground(() => {
       (changes[FEATURE_ACCESS_STORAGE_KEY] ||
         changes[FEATURE_OVERRIDES_STORAGE_KEY])
     ) {
-      updateExperimentBadge().catch(() => {})
+      updateActionTitle().catch(() => {})
     }
     // Finishing setup here is what the other copy of the extension on this
     // iPhone waits for, so it hears now rather than on the next alarm.
@@ -731,22 +831,6 @@ export default defineBackground(() => {
       runDeviceSyncPass().catch(() => {})
     }
   })
-
-  // Hydrate cursor_color onto locally-stored events from the user's identity.
-  // All events in the local store are from this user (possibly under different
-  // pids due to identity migration), so we apply the color unconditionally.
-  async function hydrateCursorColor(
-    events: CollectionEvent[],
-  ): Promise<CollectionEvent[]> {
-    if (events.length === 0) return events
-    const playerIdentity = await getPublicPlayerIdentity()
-    const cursorColor = playerIdentity?.playerStyle?.colorPalette?.[0]
-    if (!cursorColor) return events
-    for (const evt of events) {
-      evt.meta.cursor_color = cursorColor
-    }
-    return events
-  }
 
   // Cross-site messaging coordination
   browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -851,7 +935,14 @@ export default defineBackground(() => {
     }
 
     if (message.type === 'UPDATE_SITE_DISCOVERY') {
-      recordDiscoveredSite(message.domain).then(reply)
+      readCollectionModes(getValidEventTypes())
+        .then((modes) => {
+          // With nothing being collected, visited sites are not listed either.
+          if (Object.values(modes).every((mode) => mode === 'off')) return
+          return recordDiscoveredSite(message.domain)
+        })
+        .then(() => reply())
+        .catch(() => reply())
       return true
     }
 
@@ -886,18 +977,16 @@ export default defineBackground(() => {
 
     if (message.type === 'STORE_EVENTS') {
       const events = (message.events || []) as CollectionEvent[]
-      store
-        .addEvents(events)
+      storeCollectedEvents(events)
         .then((inserted) => {
+          void imageCopier.expect(inserted)
           // Copies are queued once fingerprinting has handed over its
           // downloads, whether or not it succeeded.
           void imageFingerprints
             .process(inserted)
-            .then(({ checked }) => {
-              if (checked > 0)
-                return browser.runtime
-                  .sendMessage({ type: 'SCRAP_PHOTOS_UPDATED' })
-                  .catch(() => {})
+            .then(() => {
+              if (inserted.some((event) => event.type === 'element'))
+                notifyScrapsChanged()
             })
             .catch((error) =>
               console.warn(
@@ -1041,12 +1130,15 @@ export default defineBackground(() => {
         return true
       }
       store
-        .deleteScrapEvents(ids)
-        .then(async (deleted) => {
-          await recordScrapDeletions(ids).catch((e) =>
-            console.warn('[Background] could not record scrap deletions:', e),
+        .deleteScrapEvents(ids, { everyEncounter: true })
+        .then(async (removed) => {
+          await recordScrapDeletions([...new Set([...ids, ...removed.ids])]).catch(
+            (e) =>
+              console.warn('[Background] could not record scrap deletions:', e),
           )
-          reply({ deleted })
+          await forgetScrapPictures(removed.imageSrcs)
+          reply({ deleted: removed.ids.length, ids: removed.ids })
+          notifyScrapsChanged()
           // Tells the other copy of the extension on this iPhone right away.
           runDeviceSyncPass().catch(() => {})
         })
@@ -1179,9 +1271,10 @@ export default defineBackground(() => {
     }
 
     if (message.type === 'GET_GLOBAL_STATS') {
-      store
-        .getGlobalStats()
-        .then((agg) => {
+      // Tabs report on their own schedule, so the running total sees one tab's
+      // focus before another's blur and loses time. Read it from the events.
+      Promise.all([store.getGlobalStats(), store.getScreenTime()])
+        .then(([agg, screenTime]) => {
           if (!agg) {
             reply({ success: true, stats: null })
             return
@@ -1189,9 +1282,9 @@ export default defineBackground(() => {
           reply({
             success: true,
             stats: {
-              totalTimeMs: agg.totalTimeMs,
-              hourBuckets: agg.hourBuckets,
-              sessionCount: agg.sessionCount,
+              totalTimeMs: screenTime.totalMs,
+              hourBuckets: hourBucketsForSessions(screenTime.sessions),
+              sessionCount: screenTime.sessions.length,
               eventsByType: agg.eventsByType,
               firstVisit: agg.firstVisit,
               lastVisit: agg.lastVisit,
@@ -1225,9 +1318,19 @@ export default defineBackground(() => {
     }
 
     if (message.type === 'CLEAR_ALL_EVENTS') {
-      store
-        .clearAll()
-        .then(() => reply({ success: true }))
+      walkingRecords.rewriteHistory(() => store.clearAll())
+        .then(async () => {
+          await Promise.all([
+            forgetDiscoveredSites(() => true),
+            imageCopier
+              .forgetAll()
+              .catch((e) =>
+                console.warn('[Background] could not drop scrap pictures:', e),
+              ),
+          ])
+          reply({ success: true })
+          notifyScrapsChanged()
+        })
         .catch((e) => {
           console.error('[Background] CLEAR_ALL_EVENTS error:', e)
           reply({ success: false })
@@ -1253,7 +1356,7 @@ export default defineBackground(() => {
         QueryOptions,
         'startTs' | 'endTs'
       >
-      store
+      walkingRecords
         .getScreenTime(options)
         .then((result) => reply({ success: true, ...result }))
         .catch((e) => {
@@ -1284,46 +1387,20 @@ export default defineBackground(() => {
       return true
     }
 
-    if (message.type === 'GET_WALKING_RECORD_EVENTS') {
-      const options = (message.options || {}) as Pick<
-        QueryOptions,
-        'startTs' | 'endTs'
-      >
-      store
-        .getWalkingRecordEvents(options)
-        .then((result) => reply({ success: true, ...result }))
+    if (message.type === 'LOAD_WALKING_RECORD') {
+      const load = walkingRecords.load(
+        message.period as WalkingRecordPeriod,
+        message.range as WalkingRecordRange,
+        message.baseColor as string,
+      )
+      ;(message.stage === 'base' ? load.base : load.full)
+        .then((record) => reply({ success: true, record }))
         .catch((e) => {
-          console.error('[Background] GET_WALKING_RECORD_EVENTS error:', e)
+          console.error('[Background] LOAD_WALKING_RECORD error:', e)
           reply({
             success: false,
             error:
               e instanceof Error ? e.message : 'Local activity is unavailable.',
-            events: [],
-            cursorDistancePx: 0,
-            activity: [],
-            sessions: [],
-          })
-        })
-      return true
-    }
-
-    if (message.type === 'GET_WALKING_RECORD_MOVEMENT') {
-      const targets = (message.targets || []) as WalkingRecordTraceTarget[]
-      store
-        .getWalkingRecordMovement(targets)
-        .then(async (movement) => ({
-          ...movement,
-          landscapePaths: await Promise.all(
-            movement.landscapePaths.map(hydrateCursorColor),
-          ),
-        }))
-        .then((movement) => reply({ success: true, ...movement }))
-        .catch((e) => {
-          console.error('[Background] GET_WALKING_RECORD_MOVEMENT error:', e)
-          reply({
-            success: false,
-            traces: [],
-            landscapePaths: [],
           })
         })
       return true
@@ -1427,19 +1504,19 @@ export default defineBackground(() => {
           // Report to the settings page at most four times a second, and on every step change.
           let lastStep = ''
           let lastSentAt = 0
-          await store.finishImport((progress) => {
-            const now = Date.now()
-            if (progress.step === lastStep && now - lastSentAt < 250) return
-            lastStep = progress.step
-            lastSentAt = now
-            browser.runtime
-              .sendMessage({ type: 'IMPORT_STATS_PROGRESS', ...progress })
-              .catch(() => {})
-          })
+          await walkingRecords.rewriteHistory(() =>
+            store.finishImport((progress) => {
+              const now = Date.now()
+              if (progress.step === lastStep && now - lastSentAt < 250) return
+              lastStep = progress.step
+              lastSentAt = now
+              browser.runtime
+                .sendMessage({ type: 'IMPORT_STATS_PROGRESS', ...progress })
+                .catch(() => {})
+            }),
+          )
           if (message.scrapsAdded) {
-            await browser.runtime
-              .sendMessage({ type: 'SCRAP_PHOTOS_UPDATED' })
-              .catch(() => {})
+            notifyScrapsChanged()
           }
           // The imported person's color and beta features apply right away
           // instead of on the next hourly refresh.
@@ -1470,22 +1547,32 @@ export default defineBackground(() => {
       }
       ;(async () => {
         try {
-          // Server first: if it fails, the local copy is still there to retry from.
-          let serverDeleted = 0
-          const identity = await getStoredPlayerIdentity()
-          if (identity) {
-            serverDeleted = await deleteSiteEventsFromServer(
-              {
-                publicKey: identity.public.publicKey,
-                privateKey: identity.privateKey,
-              },
-              host,
-            )
-          }
-          const { deleted, scrapIds } = await store.deleteEventsForSite(
-            (domain) => siteCovers(host, domain),
-          )
+          const { serverDeleted, deleted, scrapIds, imageSrcs } =
+            await withUploadsHeld(async () => {
+              // Server first: if it fails, the local copy is still there to
+              // retry from.
+              let serverDeleted = 0
+              const identity = await getStoredPlayerIdentity()
+              if (identity) {
+                serverDeleted = await deleteSiteEventsFromServer(
+                  {
+                    publicKey: identity.public.publicKey,
+                    privateKey: identity.privateKey,
+                  },
+                  host,
+                )
+              }
+              const local = await walkingRecords.rewriteHistory(() =>
+                store.deleteEventsForSite((domain) =>
+                  siteCovers(host, domain),
+                ),
+              )
+              return { serverDeleted, ...local }
+            })
+          await forgetDiscoveredSites((domain) => siteCovers(host, domain))
+          await forgetScrapPictures(imageSrcs)
           if (scrapIds.length > 0) {
+            notifyScrapsChanged()
             await recordScrapDeletions(scrapIds).catch((e) =>
               console.warn('[Background] could not record scrap deletions:', e),
             )
@@ -1512,12 +1599,14 @@ export default defineBackground(() => {
             '[Background] RESTORE_FROM_SERVER starting, pid:',
             identity.public.publicKey.slice(0, 20) + '...',
           )
-          const { imported, countsByType } = await restoreEventsFromServer(
-            {
-              publicKey: identity.public.publicKey,
-              privateKey: identity.privateKey,
-            },
-            (events) => store.addRestoredEvents(events),
+          const { imported, countsByType } = await walkingRecords.rewriteHistory(() =>
+            restoreEventsFromServer(
+              {
+                publicKey: identity.public.publicKey,
+                privateKey: identity.privateKey,
+              },
+              (events) => store.addRestoredEvents(events),
+            ),
           )
           console.log('[Background] RESTORE_FROM_SERVER complete')
           reply({ success: true, imported, countsByType })

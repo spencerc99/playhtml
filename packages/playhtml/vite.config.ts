@@ -1,7 +1,8 @@
 // ABOUTME: Builds the core playhtml package and generated declaration bundle.
 // ABOUTME: Keeps public declarations pointed at package imports, not workspace paths.
-import path from "path";
-import { defineConfig } from "vite";
+import { createRequire } from "module";
+import path from "node:path";
+import { defineConfig, type Plugin } from "vite";
 import dts from "vite-plugin-dts";
 
 // The declaration bundler follows the alias below and writes paths into the
@@ -11,8 +12,24 @@ const commonSourceImport =
 const commonSourceDynamicImport =
   /import\(["'](?:\.\.\/)+common\/src(?:\/index(?:\.ts)?)?["']\)/g;
 
+const require = createRequire(import.meta.url);
+
+/**
+ * Bundles lit-html's Node build, which is the browser build plus a check for a
+ * missing `document`. The browser build reads `document` while loading, so
+ * importing playhtml would throw during server rendering (Next.js, Astro).
+ */
+const litHtmlForServerImport: Plugin = {
+  name: "lit-html-for-server-import",
+  enforce: "pre",
+  resolveId(id) {
+    return /^lit-html($|\/)/.test(id) ? require.resolve(id) : undefined;
+  },
+};
+
 export default defineConfig({
   plugins: [
+    litHtmlForServerImport,
     dts({
       rollupTypes: true,
       beforeWriteFile(filePath, content) {

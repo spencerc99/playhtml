@@ -6,6 +6,7 @@ import {
   parseCollageRecord,
   summarizeCollage,
   type CollageEntry,
+  type CollagePublication,
   type CollageRecord,
   type UnreadableCollage,
 } from "./collageRecord";
@@ -41,7 +42,9 @@ async function withStore<T>(
     return await new Promise<T>((resolve, reject) => {
       const transaction = db.transaction(STORE_NAME, mode);
       const request = run(transaction.objectStore(STORE_NAME));
-      request.onsuccess = () => resolve(request.result);
+      // Only a finished transaction is on disk: a full disk fails it after the
+      // request itself succeeded.
+      transaction.oncomplete = () => resolve(request.result);
       request.onerror = () =>
         reject(request.error ?? new Error("Collage database request failed"));
       transaction.onabort = () =>
@@ -52,8 +55,171 @@ async function withStore<T>(
   }
 }
 
+/** A stored row as it stands, before it is parsed. */
+type StoredRow = Record<string, unknown>;
+
+/**
+ * Rewrites one stored collage from what the drawer holds right now, in a
+ * single transaction, so nothing written to it in between is lost. `change`
+ * gets the row, or undefined when there is none, and returns what to store in
+ * its place, or null to leave it alone. Returns whether anything was written.
+ */
+async function rewriteCollage(
+  id: string,
+  change: (row: StoredRow | undefined) => object | null,
+): Promise<boolean> {
+  const db = await openDatabase();
+  try {
+    return await new Promise<boolean>((resolve, reject) => {
+      const transaction = db.transaction(STORE_NAME, "readwrite");
+      const store = transaction.objectStore(STORE_NAME);
+      let written = false;
+      const read = store.get(id);
+      read.onsuccess = () => {
+        const next = change(read.result as StoredRow | undefined);
+        if (!next) return;
+        store.put(next);
+        written = true;
+      };
+      transaction.oncomplete = () => resolve(written);
+      transaction.onerror = () =>
+        reject(
+          transaction.error ?? new Error("Collage database request failed"),
+        );
+      transaction.onabort = () =>
+        reject(transaction.error ?? new Error("Collage transaction aborted"));
+    });
+  } finally {
+    db.close();
+  }
+}
+
 export async function saveCollage(record: CollageRecord): Promise<void> {
   await withStore("readwrite", (store) => store.put(record));
+  tellOtherPages(record.id);
+}
+
+const CHANGES_CHANNEL = "wwo-scrap-collages";
+/** This page's end of the channel, open while something here listens to it. */
+let changes: BroadcastChannel | null = null;
+const elsewhereListeners = new Set<(id: string) => void>();
+
+/** Lets a studio in another tab know the collage it holds was stored anew. */
+function tellOtherPages(id: string): void {
+  if (typeof BroadcastChannel === "undefined") return;
+  if (changes) {
+    changes.postMessage(id);
+    return;
+  }
+  const channel = new BroadcastChannel(CHANGES_CHANNEL);
+  channel.postMessage(id);
+  channel.close();
+}
+
+/**
+ * Calls back with a collage's id each time another tab, or the background,
+ * stores it. What this page stores itself is not reported.
+ */
+export function onCollageStoredElsewhere(
+  listener: (id: string) => void,
+): () => void {
+  if (typeof BroadcastChannel === "undefined") return () => {};
+  elsewhereListeners.add(listener);
+  if (!changes) {
+    changes = new BroadcastChannel(CHANGES_CHANNEL);
+    changes.onmessage = (event: MessageEvent<unknown>) => {
+      if (typeof event.data !== "string") return;
+      for (const each of elsewhereListeners) each(event.data);
+    };
+  }
+  return () => {
+    elsewhereListeners.delete(listener);
+    if (elsewhereListeners.size > 0) return;
+    changes?.close();
+    changes = null;
+  };
+}
+
+/**
+ * Stores a collage as a studio has it, without losing a link the studio does
+ * not know about. A share can finish uploading after its studio closed, and
+ * is then put on the stored collage; the delete token in it is the only way
+ * to take the link down, so a studio opened since keeps it, unless
+ * `unsharedId` says it is the very link this studio took down. Returns the
+ * link that was kept, for the studio to show.
+ */
+export async function saveStudioCollage(
+  record: CollageRecord,
+  unsharedId: string | null,
+): Promise<CollagePublication | undefined> {
+  let kept: CollagePublication | undefined;
+  await rewriteCollage(record.id, (row) => {
+    const stored = row?.publication as CollagePublication | undefined;
+    kept =
+      record.publication || !stored || stored.id === unsharedId
+        ? undefined
+        : stored;
+    return kept ? { ...record, publication: kept } : record;
+  });
+  tellOtherPages(record.id);
+  return kept;
+}
+
+/**
+ * Puts a newly made share on a stored collage, leaving everything else as it
+ * stands. Returns false when the collage is no longer stored, or holds another
+ * link by now, so the caller knows nothing keeps this one.
+ */
+export async function keepCollageLink(
+  id: string,
+  publication: CollagePublication,
+): Promise<boolean> {
+  const kept = await rewriteCollage(id, (row) =>
+    row && !row.publication ? { ...row, publication } : null,
+  );
+  if (kept) tellLinkListeners(id, publication);
+  return kept;
+}
+
+/**
+ * Notes on a stored collage that the link it holds was brought up to date, or
+ * taken down when `next` is undefined. A collage holding any other link, or
+ * none, is left alone.
+ */
+export async function changeCollageLink(
+  id: string,
+  linkId: string,
+  next: CollagePublication | undefined,
+): Promise<void> {
+  const changed = await rewriteCollage(id, (row) => {
+    const stored = row?.publication as CollagePublication | undefined;
+    if (!row || stored?.id !== linkId) return null;
+    const { publication: _old, ...rest } = row;
+    return next ? { ...rest, publication: next } : rest;
+  });
+  if (changed) tellLinkListeners(id, next);
+}
+
+type LinkListener = (
+  id: string,
+  publication: CollagePublication | undefined,
+) => void;
+const linkListeners = new Set<LinkListener>();
+
+function tellLinkListeners(
+  id: string,
+  publication: CollagePublication | undefined,
+): void {
+  for (const listener of linkListeners) listener(id, publication);
+  tellOtherPages(id);
+}
+
+/** Tells a studio when its stored collage's link changed without it. */
+export function onCollageLinkChanged(listener: LinkListener): () => void {
+  linkListeners.add(listener);
+  return () => {
+    linkListeners.delete(listener);
+  };
 }
 
 /**
@@ -69,28 +235,11 @@ export async function saveCollagePreview(
   arrangedAt: number,
   image: Blob,
 ): Promise<boolean> {
-  const db = await openDatabase();
-  try {
-    return await new Promise<boolean>((resolve, reject) => {
-      const transaction = db.transaction(STORE_NAME, "readwrite");
-      const store = transaction.objectStore(STORE_NAME);
-      let written = false;
-      const read = store.get(id);
-      read.onsuccess = () => {
-        const row = read.result as { updatedAt?: unknown } | undefined;
-        if (!row || row.updatedAt !== arrangedAt) return;
-        store.put({ ...row, preview: { drawn: true, image } });
-        written = true;
-      };
-      transaction.oncomplete = () => resolve(written);
-      transaction.onerror = () =>
-        reject(transaction.error ?? new Error("Collage database request failed"));
-      transaction.onabort = () =>
-        reject(transaction.error ?? new Error("Collage transaction aborted"));
-    });
-  } finally {
-    db.close();
-  }
+  return rewriteCollage(id, (row) =>
+    row && row.updatedAt === arrangedAt
+      ? { ...row, preview: { drawn: true, image } }
+      : null,
+  );
 }
 
 export async function loadCollage(id: string): Promise<CollageRecord | null> {
@@ -155,4 +304,5 @@ function unreadableEntry(value: unknown, error: unknown): UnreadableCollage {
 
 export async function deleteCollage(id: string): Promise<void> {
   await withStore("readwrite", (store) => store.delete(id));
+  tellOtherPages(id);
 }

@@ -11,6 +11,8 @@ const STORAGE_KEY = "wwoScrapDrawer";
 export const DRAWER_COLUMN_TARGET = 128;
 
 export const DRAWER_DEFAULT_COLUMNS = 3;
+/** A collage made together starts with a narrower drawer, to leave it more room. */
+export const DRAWER_SHARED_COLUMNS = 2;
 export const DRAWER_MIN_COLUMNS = 1;
 /** Width of the rail the drawer tucks into when collapsed. */
 export const DRAWER_RAIL_WIDTH = 26;
@@ -20,9 +22,9 @@ export interface DrawerPreference {
   collapsed: boolean;
 }
 
-/** The default width shows three columns at the target size. */
-export function defaultDrawerWidth(): number {
-  return DRAWER_DEFAULT_COLUMNS * DRAWER_COLUMN_TARGET;
+/** The default width shows three columns at the target size, unless told otherwise. */
+export function defaultDrawerWidth(columns = DRAWER_DEFAULT_COLUMNS): number {
+  return columns * DRAWER_COLUMN_TARGET;
 }
 
 export function minDrawerWidth(): number {
@@ -52,9 +54,11 @@ export function drawerColumns(width: number): number {
   );
 }
 
-export function readDrawerPreference(): DrawerPreference {
+export function readDrawerPreference(
+  defaultWidth = defaultDrawerWidth(),
+): DrawerPreference {
   const fallback: DrawerPreference = {
-    width: defaultDrawerWidth(),
+    width: defaultWidth,
     collapsed: false,
   };
   try {

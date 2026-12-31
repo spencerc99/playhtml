@@ -196,7 +196,7 @@ Each built-in capability has a typed wrapper. All of them accept the shared `dat
 | `<CanHoverElement>` | `can-hover` | sets `[data-playhtml-hover]` on its child while anyone hovers; style that attribute instead of `:hover`. |
 | `<CanDuplicateElement>` | `can-duplicate` | `elementToDuplicate: RefObject<HTMLElement>` (required), `canDuplicateTo?: RefObject<HTMLElement>`. |
 
-`CanDuplicateElement` takes refs rather than selector strings, since React owns the DOM:
+`CanDuplicateElement` takes refs rather than selector strings, since React owns the DOM. Both elements need a stable `id`:
 
 ```tsx
 import { CanDuplicateElement } from "@playhtml/react";
@@ -209,7 +209,7 @@ const bin = useRef<HTMLDivElement>(null);
   <CanDuplicateElement elementToDuplicate={template} canDuplicateTo={bin}>
     <button>clone a bunny</button>
   </CanDuplicateElement>
-  <div ref={bin} />
+  <div ref={bin} id="bunny-bin" />
 </>;
 ```
 
