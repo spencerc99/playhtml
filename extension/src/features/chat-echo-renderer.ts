@@ -15,6 +15,8 @@ interface MinimalCursorClient {
   >;
 }
 
+type CursorPresences = ReturnType<MinimalCursorClient["getCursorPresences"]>;
+
 interface EchoEntry {
   expiresAt: number;
   node: HTMLElement;
@@ -98,7 +100,8 @@ export class ChatEchoRenderer {
     bubble.style.color = color;
     bubble.style.borderColor = color;
     bubble.textContent = msg;
-    if (!this.place(pid, bubble)) return;
+    const cursors = this.cursorClient.getCursorPresences();
+    if (!this.place(pid, bubble, cursors)) return;
     this.entries.set(pid, {
       expiresAt: Date.now() + ECHO_TTL_MS,
       node: bubble,
@@ -128,8 +131,12 @@ export class ChatEchoRenderer {
    * typing right after opening the page has not moved yet. Returns whether
    * there was a place for it.
    */
-  private place(pid: string, bubble: HTMLElement): boolean {
-    const cursor = this.cursorClient.getCursorPresences().get(pid)?.cursor;
+  private place(
+    pid: string,
+    bubble: HTMLElement,
+    cursors: CursorPresences,
+  ): boolean {
+    const cursor = cursors.get(pid)?.cursor;
     if (!cursor && !this.allowCorner(pid)) return false;
     const parent = cursor ? this.layer : this.corner;
     if (bubble.parentElement !== parent) parent.appendChild(bubble);
@@ -146,8 +153,9 @@ export class ChatEchoRenderer {
       this.rafId = null;
       if (this.destroyed) return;
       const now = Date.now();
+      const cursors = this.cursorClient.getCursorPresences();
       for (const [pid, entry] of [...this.entries]) {
-        if (now >= entry.expiresAt || !this.place(pid, entry.node)) {
+        if (now >= entry.expiresAt || !this.place(pid, entry.node, cursors)) {
           this.remove(pid);
         }
       }

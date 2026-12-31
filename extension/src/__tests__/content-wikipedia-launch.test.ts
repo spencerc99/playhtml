@@ -74,10 +74,23 @@ vi.mock("../collectors/KeyboardCollector", () => ({
   KeyboardCollector: class {},
 }));
 
-const { anyGlobalFeatureActive } = await import("../features/global");
+const { anyGlobalFeatureActive, initGlobalFeatures } = await import("../features/global");
 
 describe("Wikipedia launch contract", () => {
+  let listeners: AbortController;
+
   beforeEach(() => {
+    // Take each page's window listeners off again, so scripts started by
+    // earlier tests don't answer pageshow.
+    listeners = new AbortController();
+    const addListener = window.addEventListener.bind(window);
+    vi.spyOn(window, "addEventListener").mockImplementation(
+      (type: string, listener: any, options?: any) =>
+        addListener(type, listener, {
+          ...(typeof options === "object" ? options : { capture: options }),
+          signal: listeners.signal,
+        }),
+    );
     vi.resetModules();
     vi.stubGlobal("defineContentScript", (definition: unknown) => definition);
     document.documentElement.removeAttribute("data-playhtml");
@@ -116,6 +129,7 @@ describe("Wikipedia launch contract", () => {
   });
 
   afterEach(() => {
+    listeners.abort();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -131,7 +145,6 @@ describe("Wikipedia launch contract", () => {
   const pageTransition = (type: string) =>
     window.dispatchEvent(new PageTransitionEvent(type, { persisted: true }));
 
-  // Runs first: scripts started by other tests would also answer pageshow.
   it("runs once after leaving and returning during startup", async () => {
     let running = 0;
     initWikipedia.mockImplementation(async () => {
@@ -203,6 +216,44 @@ describe("Wikipedia launch contract", () => {
     await vi.waitFor(() => expect(anyGlobalFeatureActive).toHaveBeenCalled());
     const { savedData } = initWikipedia.mock.calls[0][0];
     await expect(savedData).resolves.toBeUndefined();
+  }, 12_000);
+
+  it("starts bottles once when the page is left and restored while they start late", async () => {
+    let loadSavedData!: () => void;
+    playhtml.init.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        loadSavedData = resolve;
+      }),
+    );
+    let running = 0;
+    const starts: (() => void)[] = [];
+    vi.mocked(anyGlobalFeatureActive).mockResolvedValue(true);
+    vi.mocked(initGlobalFeatures).mockImplementation(async () => {
+      await new Promise<void>((resolve) => starts.push(resolve));
+      running += 1;
+      return () => {
+        running -= 1;
+      };
+    });
+    await start(vi.fn());
+    await vi.waitFor(
+      () => expect(maybeInjectAnnouncementToast).toHaveBeenCalled(),
+      { timeout: 9_000 },
+    );
+    loadSavedData();
+    await vi.waitFor(() => expect(starts).toHaveLength(1));
+
+    pageTransition("pagehide");
+    pageTransition("pageshow");
+    // Give a second start running alongside the first the chance to begin.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    starts[0]();
+    await vi.waitFor(() => expect(starts).toHaveLength(2));
+    starts[1]();
+    await vi.waitFor(() =>
+      expect(maybeInjectAnnouncementToast).toHaveBeenCalledTimes(2),
+    );
+    expect(running).toBe(1);
   }, 12_000);
 
   it("keeps running when a navigation is cancelled", async () => {

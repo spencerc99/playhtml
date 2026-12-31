@@ -104,6 +104,20 @@ describe("ChatEchoRenderer", () => {
     expect(queryBubbles()[0].closest(".layer")).not.toBeNull();
   });
 
+  it("reads the cursors once per frame however many bubbles are showing", () => {
+    const cursorClient = makeFakeCursorClient({
+      "peer-1": { x: 100, y: 100 },
+      "peer-2": { x: 200, y: 200 },
+    });
+    renderer = new ChatEchoRenderer(cursorClient, () => true);
+    renderer.setEcho("peer-1", "hello", "#c4724e", "Ada");
+    renderer.setEcho("peer-2", "hi", "#4a9a8a", "Ben");
+    renderer.setEcho("still-peer", "hey", "#c4724e", "Cam");
+    const read = vi.spyOn(cursorClient, "getCursorPresences");
+    vi.advanceTimersToNextFrame();
+    expect(read).toHaveBeenCalledOnce();
+  });
+
   it("shows nothing without a cursor when the corner is not allowed", () => {
     const cursorClient = makeFakeCursorClient({});
     renderer = new ChatEchoRenderer(cursorClient, () => false);

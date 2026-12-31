@@ -1134,13 +1134,20 @@ export default defineContentScript({
           await this.ensureGlobalFeatures();
         } else {
           // Don't hold up the rest of the page for data that may never load.
-          this.savedData.then(
-            () => {
-              if (visit === this.visit) void this.ensureGlobalFeatures();
-            },
-            (error) =>
+          // Joins the setup queue, so leaving and coming back clears it first.
+          this.savedData
+            .then(() => {
+              this.collaborationSetup = this.collaborationSetup
+                .then(async () => {
+                  if (visit === this.visit) await this.ensureGlobalFeatures();
+                })
+                .catch((error) =>
+                  console.error("[we-were-online] bottles failed:", error),
+                );
+            })
+            .catch((error) =>
               console.error("[we-were-online] saved data failed:", error),
-          );
+            );
         }
 
         // Surface any pending announcements as a toast (no-op if all seen / no match)
