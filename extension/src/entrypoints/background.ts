@@ -8,11 +8,13 @@ import type { ScrapSource } from '@movement/utils/scrapPhotoGroups'
 import { LocalEventStore } from '../storage/LocalEventStore'
 import { ImageFingerprints } from '../storage/imageFingerprints'
 import { ImageCopier } from '../storage/ImageCopier'
-import { clearWalkingRecordCache } from '../history/walkingRecordCache'
+import { WalkingRecordLoader } from '../history/WalkingRecordLoader'
+import type { WalkingRecordProgressMessage } from '../history/loadWalkingRecord'
 import type {
-  QueryOptions,
-  WalkingRecordTraceTarget,
-} from '../storage/LocalEventStore'
+  WalkingRecordPeriod,
+  WalkingRecordRange,
+} from '../history/walkingRecord'
+import type { QueryOptions } from '../storage/LocalEventStore'
 import { hourBucketsForSessions } from '../storage/screenTimeSessions'
 import { uploadEvents } from '../storage/sync'
 import { restoreEventsFromServer } from '../storage/restore'
@@ -289,19 +291,37 @@ function toScrapRecord(event: CollectionEvent): ScrapRecord | undefined {
   }
 }
 
-/**
- * Runs work that rewrites stored history and drops the history page's saved
- * snapshots on both sides of it: before, so an interrupted run can't leave a
- * deleted site showing, and after, in case an open page saved one meanwhile.
- */
-async function rewriteHistory<T>(work: () => Promise<T>): Promise<T> {
-  await clearWalkingRecordCache()
-  const result = await work()
-  await clearWalkingRecordCache()
-  return result
+// Hydrate cursor_color onto locally-stored events from the user's identity.
+// All events in the local store are from this user (possibly under different
+// pids due to identity migration), so we apply the color unconditionally.
+async function hydrateCursorColor(
+  events: CollectionEvent[],
+): Promise<CollectionEvent[]> {
+  if (events.length === 0) return events
+  const playerIdentity = await getPublicPlayerIdentity()
+  const cursorColor = playerIdentity?.playerStyle?.colorPalette?.[0]
+  if (!cursorColor) return events
+  for (const evt of events) {
+    evt.meta.cursor_color = cursorColor
+  }
+  return events
 }
 
 const store = new LocalEventStore()
+const walkingRecords = new WalkingRecordLoader(
+  store,
+  hydrateCursorColor,
+  (key, progress) => {
+    browser.runtime
+      .sendMessage({
+        type: 'WALKING_RECORD_PROGRESS',
+        key,
+        progress,
+      } satisfies WalkingRecordProgressMessage)
+      // Nobody is listening once the history page is closed.
+      .catch(() => {})
+  },
+)
 const imageCopier = new ImageCopier(store)
 // The fingerprint pass hands its downloads to the copier, so a new image
 // scrap is downloaded once for both.
@@ -812,22 +832,6 @@ export default defineBackground(() => {
     }
   })
 
-  // Hydrate cursor_color onto locally-stored events from the user's identity.
-  // All events in the local store are from this user (possibly under different
-  // pids due to identity migration), so we apply the color unconditionally.
-  async function hydrateCursorColor(
-    events: CollectionEvent[],
-  ): Promise<CollectionEvent[]> {
-    if (events.length === 0) return events
-    const playerIdentity = await getPublicPlayerIdentity()
-    const cursorColor = playerIdentity?.playerStyle?.colorPalette?.[0]
-    if (!cursorColor) return events
-    for (const evt of events) {
-      evt.meta.cursor_color = cursorColor
-    }
-    return events
-  }
-
   // Cross-site messaging coordination
   browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const reply = sendResponse as (response?: any) => void
@@ -1314,7 +1318,7 @@ export default defineBackground(() => {
     }
 
     if (message.type === 'CLEAR_ALL_EVENTS') {
-      rewriteHistory(() => store.clearAll())
+      walkingRecords.rewriteHistory(() => store.clearAll())
         .then(async () => {
           await Promise.all([
             forgetDiscoveredSites(() => true),
@@ -1352,7 +1356,7 @@ export default defineBackground(() => {
         QueryOptions,
         'startTs' | 'endTs'
       >
-      store
+      walkingRecords
         .getScreenTime(options)
         .then((result) => reply({ success: true, ...result }))
         .catch((e) => {
@@ -1383,46 +1387,20 @@ export default defineBackground(() => {
       return true
     }
 
-    if (message.type === 'GET_WALKING_RECORD_EVENTS') {
-      const options = (message.options || {}) as Pick<
-        QueryOptions,
-        'startTs' | 'endTs'
-      >
-      store
-        .getWalkingRecordEvents(options)
-        .then((result) => reply({ success: true, ...result }))
+    if (message.type === 'LOAD_WALKING_RECORD') {
+      const load = walkingRecords.load(
+        message.period as WalkingRecordPeriod,
+        message.range as WalkingRecordRange,
+        message.baseColor as string,
+      )
+      ;(message.stage === 'base' ? load.base : load.full)
+        .then((record) => reply({ success: true, record }))
         .catch((e) => {
-          console.error('[Background] GET_WALKING_RECORD_EVENTS error:', e)
+          console.error('[Background] LOAD_WALKING_RECORD error:', e)
           reply({
             success: false,
             error:
               e instanceof Error ? e.message : 'Local activity is unavailable.',
-            events: [],
-            cursorDistancePx: 0,
-            activity: [],
-            sessions: [],
-          })
-        })
-      return true
-    }
-
-    if (message.type === 'GET_WALKING_RECORD_MOVEMENT') {
-      const targets = (message.targets || []) as WalkingRecordTraceTarget[]
-      store
-        .getWalkingRecordMovement(targets)
-        .then(async (movement) => ({
-          ...movement,
-          landscapePaths: await Promise.all(
-            movement.landscapePaths.map(hydrateCursorColor),
-          ),
-        }))
-        .then((movement) => reply({ success: true, ...movement }))
-        .catch((e) => {
-          console.error('[Background] GET_WALKING_RECORD_MOVEMENT error:', e)
-          reply({
-            success: false,
-            traces: [],
-            landscapePaths: [],
           })
         })
       return true
@@ -1526,7 +1504,7 @@ export default defineBackground(() => {
           // Report to the settings page at most four times a second, and on every step change.
           let lastStep = ''
           let lastSentAt = 0
-          await rewriteHistory(() =>
+          await walkingRecords.rewriteHistory(() =>
             store.finishImport((progress) => {
               const now = Date.now()
               if (progress.step === lastStep && now - lastSentAt < 250) return
@@ -1584,7 +1562,7 @@ export default defineBackground(() => {
                   host,
                 )
               }
-              const local = await rewriteHistory(() =>
+              const local = await walkingRecords.rewriteHistory(() =>
                 store.deleteEventsForSite((domain) =>
                   siteCovers(host, domain),
                 ),
@@ -1621,7 +1599,7 @@ export default defineBackground(() => {
             '[Background] RESTORE_FROM_SERVER starting, pid:',
             identity.public.publicKey.slice(0, 20) + '...',
           )
-          const { imported, countsByType } = await rewriteHistory(() =>
+          const { imported, countsByType } = await walkingRecords.rewriteHistory(() =>
             restoreEventsFromServer(
               {
                 publicKey: identity.public.publicKey,
