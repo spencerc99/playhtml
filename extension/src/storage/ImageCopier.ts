@@ -12,6 +12,7 @@ import {
   listCollagePins,
   listDeletedSources,
   listImageSources,
+  listEvictedSources,
   listImageSourcesStoredBefore,
   listWaitingSources,
   noteDeletedSources,
@@ -69,7 +70,11 @@ export class ImageCopier {
   /** Images this run of the background has taken on, so they are not resumed too. */
   private expected = new Set<string>();
 
-  constructor(private store: LocalEventStore) {}
+  /** `onSettled` runs each time the queue has been worked through. */
+  constructor(
+    private store: LocalEventStore,
+    private onSettled?: () => void,
+  ) {}
 
   /**
    * Keeps an image's already-downloaded bytes for its copy, so collecting a
@@ -167,7 +172,11 @@ export class ImageCopier {
 
   /** The same for a cleared history: every copy no collage holds goes. */
   async forgetAll(): Promise<void> {
-    await this.forgetDeleted((await listImageSources()).map((row) => row.src));
+    const [sources, evicted] = await Promise.all([
+      listImageSources(),
+      listEvictedSources(),
+    ]);
+    await this.forgetDeleted([...sources.map((row) => row.src), ...evicted]);
   }
 
   /** Drops copies noted as deleted, between downloads so the two never overlap. */
@@ -264,6 +273,7 @@ export class ImageCopier {
         } while (this.queue.length > 0 || this.dropWanted);
       } finally {
         this.running = false;
+        this.onSettled?.();
       }
     })();
   }

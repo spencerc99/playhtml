@@ -18,3 +18,5 @@ extension/website/public/changelog/media/ and reference them here:
 ![Screenshot title](/changelog/media/file.png)
 ![video: Demo title](/changelog/media/file.mp4)
 -->
+
+- A picture you come across at several sizes on one site, like a Google Images thumbnail and its original, now shows as one scrap.

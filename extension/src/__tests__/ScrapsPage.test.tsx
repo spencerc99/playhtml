@@ -10,6 +10,9 @@ import type { ScrapRecord } from "../entrypoints/scraps/scrapItems";
 
 /** Every list of scraps the archive was drawn with, in order. */
 const drawn: string[][] = [];
+/** Which picture each image address shows, as the background last worked out. */
+let pictures: Record<string, string> = {};
+let shown: ScrapItem[] = [];
 let deleteFromArchive: ((items: ScrapItem[]) => Promise<void>) | undefined;
 
 vi.mock("@movement/components/ScrapCollage", async (importOriginal) => ({
@@ -21,6 +24,7 @@ vi.mock("@movement/components/ScrapCollage", async (importOriginal) => ({
     onDeleteScraps?: (items: ScrapItem[]) => Promise<void>;
   }) => {
     drawn.push(props.items.map((item) => item.id));
+    shown = props.items;
     deleteFromArchive = props.onDeleteScraps;
     return null;
   },
@@ -29,6 +33,13 @@ vi.mock("../entrypoints/scraps/localScrapImages", () => ({
   serveLocalScrapImages: vi.fn(),
   keepCollageImages: vi.fn(),
   inBackground: vi.fn(),
+}));
+vi.mock("../storage/ScrapImageCopies", () => ({
+  readPictures:
+    async () => (image: { src: string; contentHash?: string }) => {
+      const picture = pictures[image.src];
+      return picture && { hash: image.contentHash, storedAt: 0, picture };
+    },
 }));
 vi.mock("../components/ExtensionPageNav", () => ({
   ExtensionPageNav: () => null,
@@ -45,6 +56,22 @@ function heading(id: string, ts: number): ScrapRecord {
     pageTitle: "",
     domain: "example.com",
     pageUrl: "https://example.com/",
+    ts,
+  };
+}
+
+function image(id: string, ts: number, width: number): ScrapRecord {
+  return {
+    kind: "image",
+    id,
+    key: id,
+    src: `https://images.test/${id}`,
+    contentHash: id.repeat(64),
+    naturalWidth: width,
+    naturalHeight: width,
+    pageTitle: "",
+    domain: "example.com",
+    pageUrl: `https://example.com/${id}`,
     ts,
   };
 }
@@ -106,6 +133,7 @@ beforeEach(async () => {
     globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
   ).IS_REACT_ACT_ENVIRONMENT = true;
   drawn.length = 0;
+  pictures = {};
   holdNextPage = null;
   stored = [5, 4, 3, 2, 1].map((n) => heading(`s${n}`, n));
   vi.mocked(browser.runtime.onMessage.addListener).mockClear();
@@ -124,6 +152,33 @@ afterEach(() => {
 });
 
 describe("the open scraps page", () => {
+  it("folds a thumbnail into its original from the same site once matched, and deletes both", async () => {
+    // The last one looks the same but was met on another site.
+    stored = [
+      image("a", 9, 200),
+      image("b", 8, 900),
+      { ...image("c", 7, 400), domain: "elsewhere.test" },
+      heading("s1", 1),
+    ];
+    scrapsChanged();
+    await settle();
+    expect(drawn.at(-1)).toEqual(["a", "b", "c", "s1"]);
+
+    pictures = {
+      "https://images.test/a": "b".repeat(64),
+      "https://images.test/b": "b".repeat(64),
+      "https://images.test/c": "b".repeat(64),
+    };
+    scrapsChanged();
+    await settle();
+    expect(drawn.at(-1)).toEqual(["a", "c", "s1"]);
+    expect(shown[0]).toMatchObject({ src: "https://images.test/b" });
+
+    await act(async () => deleteFromArchive!([shown[0]]));
+    expect(stored.map((record) => record.id)).toEqual(["c", "s1"]);
+    expect(drawn.at(-1)).toEqual(["c", "s1"]);
+  });
+
   it("adds a scrap kept in another tab without dropping back to the first page", async () => {
     expect(drawn.at(-1)).toHaveLength(5);
     drawn.length = 0;

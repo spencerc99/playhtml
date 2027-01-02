@@ -23,6 +23,8 @@ export interface SessionScrapCandidate {
   naturalWidth: number;
   naturalHeight: number;
   contentHash?: string;
+  /** The picture it shows, shared by versions of it from the same site. */
+  picture?: string;
 }
 
 /** A break this long between two scraps ends a browsing session. */
@@ -103,7 +105,7 @@ export function selectSessionScraps(
   const seen = new Set<string>();
   const scraps: SessionScrap[] = [];
   for (const scrap of session) {
-    const key = scrap.contentHash ?? scrap.src;
+    const key = scrap.picture ?? scrap.contentHash ?? scrap.src;
     if (seen.has(key)) continue;
     seen.add(key);
     scraps.push({

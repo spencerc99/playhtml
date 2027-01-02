@@ -68,6 +68,49 @@ describe("photo encounters", () => {
     expect(photos[0]).not.toHaveProperty("sources");
   });
 
+  it("folds copies of one picture together and shows the largest", () => {
+    const thumbnail = {
+      ...photo(
+        "thumbnail",
+        "https://thumbs.example/a",
+        "https://search.example/?q=art",
+        3,
+        "a".repeat(64),
+      ),
+      picture: "a".repeat(64),
+      naturalWidth: 300,
+      naturalHeight: 200,
+    } as ScrapItem;
+    const original = {
+      ...photo(
+        "original",
+        "https://museum.example/a.jpg",
+        "https://museum.example/a",
+        2,
+        "b".repeat(64),
+      ),
+      picture: "a".repeat(64),
+    } as ScrapItem;
+    for (const photos of [
+      [thumbnail, original],
+      [original, thumbnail],
+    ]) {
+      const grouped = curateScraps(photos, options);
+      expect(grouped).toHaveLength(1);
+      expect(grouped[0]).toMatchObject({
+        id: "thumbnail",
+        ts: 3,
+        src: "https://museum.example/a.jpg",
+        contentHash: "b".repeat(64),
+        naturalWidth: 600,
+      });
+      expect(grouped[0].sources?.map((source) => source.domain)).toEqual([
+        "search.example",
+        "museum.example",
+      ]);
+    }
+  });
+
   it("keeps unchecked encounters separate from fingerprints even at a known URL", () => {
     const grouped = curateScraps(
       [

@@ -7,6 +7,9 @@ import { scrapEncounterDay } from '@movement/utils/scrapEncounterDay'
 import type { ScrapSource } from '@movement/utils/scrapPhotoGroups'
 import { LocalEventStore } from '../storage/LocalEventStore'
 import { ImageFingerprints } from '../storage/imageFingerprints'
+import { PictureMatcher } from '../storage/PictureMatcher'
+import { nameSamePictures } from '../storage/samePictures'
+import { readPictures } from '../storage/ScrapImageCopies'
 import { ImageCopier } from '../storage/ImageCopier'
 import { WalkingRecordLoader } from '../history/WalkingRecordLoader'
 import type { WalkingRecordProgressMessage } from '../history/loadWalkingRecord'
@@ -196,7 +199,7 @@ async function readSessionScraps(
 ): Promise<SessionScrapsAnswer> {
   const now = Date.now()
   const floor = now - SESSION_LOOKBACK_MS
-  const candidates: SessionScrapCandidate[] = []
+  const candidates: (SessionScrapCandidate & { domain: string })[] = []
   let cursor: { ts: number; id: string } | undefined
   for (;;) {
     const page = await store.queryEventPage('element', 500, cursor)
@@ -212,7 +215,12 @@ async function readSessionScraps(
     if (reachedFloor || !page.nextCursor) break
     cursor = page.nextCursor
   }
-  return selectSessionScraps(candidates, { now, since, until })
+  const lookup = await readPictures().catch(() => () => undefined)
+  const names = nameSamePictures(candidates, lookup)
+  return selectSessionScraps(
+    candidates.map((scrap, index) => ({ ...scrap, picture: names[index] })),
+    { now, since, until },
+  )
 }
 
 function toScrapRecord(event: CollectionEvent): ScrapRecord | undefined {
@@ -322,12 +330,18 @@ const walkingRecords = new WalkingRecordLoader(
       .catch(() => {})
   },
 )
-const imageCopier = new ImageCopier(store)
+const pictureMatcher = new PictureMatcher()
+const imageCopier = new ImageCopier(store, () => void matchPictures())
 // The fingerprint pass hands its downloads to the copier, so a new image
 // scrap is downloaded once for both.
 const imageFingerprints = new ImageFingerprints(store, (src, image) =>
   imageCopier.handDownload(src, image),
 )
+
+/** Finds which newly copied pictures are ones already saved, at another size or address. */
+async function matchPictures(): Promise<void> {
+  if (await pictureMatcher.run()) notifyScrapsChanged()
+}
 
 /** Tells every open scraps page to list the scraps again. */
 function notifyScrapsChanged(): void {
@@ -683,7 +697,10 @@ export default defineBackground(() => {
     if (alarm.name === IMAGE_COPY_BACKFILL_ALARM) {
       await imageCopier.dropLeftovers()
       await imageCopier.resumeWaiting()
+      // Before the backfill, which can take longer than the background lives.
+      await matchPictures()
       await imageCopier.backfill()
+      await matchPictures()
       return
     }
 

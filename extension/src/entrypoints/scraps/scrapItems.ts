@@ -24,6 +24,8 @@ export type ScrapRecord = ScrapRecordBase &
         kind: "image";
         src: string;
         contentHash?: string;
+        /** The picture it shows, shared by versions of it from the same site. */
+        picture?: string;
         alt?: string;
         naturalWidth: number;
         naturalHeight: number;
@@ -83,6 +85,7 @@ export function toScrapItem(record: ScrapRecord): ScrapItem {
         kind: record.kind,
         src: record.src,
         ...(record.contentHash ? { contentHash: record.contentHash } : {}),
+        ...(record.picture ? { picture: record.picture } : {}),
         ...(record.alt !== undefined ? { alt: record.alt } : {}),
         naturalWidth: record.naturalWidth,
         naturalHeight: record.naturalHeight,

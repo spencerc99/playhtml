@@ -39,6 +39,8 @@ import {
   keepCollageImages,
   serveLocalScrapImages,
 } from "./localScrapImages";
+import { nameSamePictures, type CopyLookup } from "../../storage/samePictures";
+import { readPictures } from "../../storage/ScrapImageCopies";
 import { followTheme } from "../../utils/theme";
 
 serveLocalScrapImages();
@@ -76,6 +78,14 @@ async function fetchScrapsPage(
   return response;
 }
 
+/** Which pictures look the same; without it scraps still match by exact file. */
+async function fetchPictures(): Promise<CopyLookup> {
+  return readPictures().catch((error: unknown) => {
+    console.warn("Could not read which scraps show the same picture:", error);
+    return () => undefined;
+  });
+}
+
 const centeredMessageStyle: React.CSSProperties = {
   position: "absolute",
   inset: 0,
@@ -96,7 +106,20 @@ const SCRAPS_PAGE_SIZE = 500;
 const HISTORY_PAGE_SIZE = 1_000;
 
 export function ScrapsPage() {
-  const [records, setRecords] = useState<ScrapRecord[]>([]);
+  const [listed, setListed] = useState<ScrapRecord[]>([]);
+  const [copyLookup, setCopyLookup] = useState<CopyLookup>(
+    () => () => undefined,
+  );
+  /** The listed scraps, with each image told which picture it shows. */
+  const records = useMemo(() => {
+    const images = listed.filter((record) => record.kind === "image");
+    const names = nameSamePictures(images, copyLookup);
+    const nameOf = new Map(images.map(({ id }, index) => [id, names[index]]));
+    return listed.map((record) => {
+      const picture = nameOf.get(record.id);
+      return picture ? { ...record, picture } : record;
+    });
+  }, [listed, copyLookup]);
   const [nextCursor, setNextCursor] = useState<ScrapsResponse["nextCursor"]>(null);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -157,7 +180,7 @@ export function ScrapsPage() {
       // Encounters kept since this page last listed the scraps went too.
       const removed = new Set([...ids, ...(response.ids ?? [])]);
       for (const id of removed) deletedIdsRef.current.add(id);
-      setRecords((current) =>
+      setListed((current) =>
         current.filter((record) => !removed.has(record.id)),
       );
     },
@@ -457,6 +480,7 @@ export function ScrapsPage() {
     try {
       do {
         refresh.again = false;
+        const pictures = fetchPictures();
         const fresh: ScrapRecord[] = [];
         let cursor: ScrapsResponse["nextCursor"] = null;
         do {
@@ -464,10 +488,12 @@ export function ScrapsPage() {
           fresh.push(...page.scraps);
           cursor = page.nextCursor;
         } while (cursor && mountedRef.current);
+        const freshPictures = await pictures;
         if (!mountedRef.current) return;
         // Anything the first load was still gathering is in this list.
         requestGeneration.current += 1;
-        setRecords(
+        setCopyLookup(() => freshPictures);
+        setListed(
           fresh.filter((record) => !deletedIdsRef.current.has(record.id)),
         );
         setNextCursor(null);
@@ -496,9 +522,13 @@ export function ScrapsPage() {
     setNextCursor(null);
     const loadScraps = async () => {
       try {
-        const response = await fetchScrapsPage(SCRAPS_PAGE_SIZE);
+        const [response, pictures] = await Promise.all([
+          fetchScrapsPage(SCRAPS_PAGE_SIZE),
+          fetchPictures(),
+        ]);
         if (!cancelled) {
-          setRecords(response.scraps);
+          setCopyLookup(() => pictures);
+          setListed(response.scraps);
           setNextCursor(response.nextCursor);
           setError(null);
           setGathered(true);
@@ -539,7 +569,7 @@ export function ScrapsPage() {
           cursor = page.nextCursor;
         }
         if (!cancelled && generation === requestGeneration.current) {
-          setRecords((current) => [...current, ...olderRecords]);
+          setListed((current) => [...current, ...olderRecords]);
           setNextCursor(cursor);
           setHistoryError(null);
         }
